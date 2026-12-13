@@ -1,3 +1,10 @@
+# TamaNest 1.8.1
+
+- **Pokémon Breeder mini:** the left and middle keys are swapped. The left key is now A and the middle key is B.
+  Before, carrying the egg meant holding the middle key, and on the AMOLED 2.16 holding that key switches the device
+  off.
+- Fixed a crash that could happen when waking TamaNest from menu sleep after playing a game.
+
 # TamaNest 1.8.0
 
 ## Thank you, Rurounik

@@ -54,7 +54,7 @@ English and Japanese dumps both work. Special editions are recognised automatica
 | Tamagotchi Friends | Friends link: in the game's connection menu (EXCHANGE, BFF, VISIT, SPECIAL) TamaNest shows a list instead of the radio: meet a new friend or one you have met before. No second toy needed. Quick menu > GAME > BUMP LIMIT lifts the daily limit |
 | Tamagotchi Tama-Go | Figures: put your figure dumps in `dlc/TAMAGO/`, then quick menu > DLC |
 | Digimon D-Power (EU 1.01) (beta) | Walk with the device to count steps (motion sensor). Touch the top, bottom, left or right of the screen for its arrow buttons. When it asks for a card, swipe down from the top of the screen |
-| Pokémon Breeder mini (English) (beta) | Left key = B, middle key = A, right key = C; touch near an edge of the screen for the D-pad. Put the Pokémon mini BIOS (`.min`, 4 KB) in `roms/` too; without it PokeMini's free BIOS is used |
+| Pokémon Breeder mini (English) (beta) | Left key = A, middle key = B, right key = C; touch near an edge of the screen for the D-pad. Put the Pokémon mini BIOS (`.min`, 4 KB) in `roms/` too; without it PokeMini's free BIOS is used |
 
 Put the ROM files (12 KB to 768 KB `.bin`, `.min` for the Pokémon mini) in `roms/` like the others; TamaNest recognises
 these exact dumps and lists them under CLASSIC TMGC in the main menu. English patches of the classic Tamagotchis and

@@ -4518,6 +4518,8 @@ static void emu_task(void *arg)
 
     s_tone_hz = 0;
     pm_hold(s_pm_emu, false);
+    s_emu_task_h = NULL;                          /* (2026-12-13) before it goes: the keys' interrupt notifies this handle,
+                                                   * and a key in menu sleep after a game crashed TamaNest (freed task) */
     s_emu_task_alive = false;
     vTaskDelete(NULL);
 }
@@ -4789,6 +4791,8 @@ static void t18_emu_task(void *arg)
     }
     s_tone_hz = 0;
     pm_hold(s_pm_emu, false);
+    s_emu_task_h = NULL;                          /* (2026-12-13) before it goes: the keys' interrupt notifies this handle,
+                                                   * and a key in menu sleep after a game crashed TamaNest (freed task) */
     s_emu_task_alive = false;
     vTaskDelete(NULL);
 }
@@ -5323,6 +5327,8 @@ static void cls_emu_task(void *arg)
     }
     motion_off();
     pm_hold(s_pm_emu, false);
+    s_emu_task_h = NULL;                          /* (2026-12-13) before it goes: the keys' interrupt notifies this handle,
+                                                   * and a key in menu sleep after a game crashed TamaNest (freed task) */
     s_emu_task_alive = false;
     vTaskDelete(NULL);
 }

@@ -692,15 +692,16 @@ static void dp_run_us_keys(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, 
     }
 }
 /* Pokemon mini: whole 72 Hz frames as the game time passes; its sound goes to pmmini_core's sample ring (main.c's
- * audio task reads it), not through tone(). Keys: our A (left) = its B, our B = its A (the buttons sit the same way
- * round on the toy), C = C; the D-pad comes from the touch screen. */
+ * audio task reads it), not through tone(). Keys: our A (left) = its A, our B (middle) = its B, C = C; the D-pad comes
+ * from the touch screen. (2026-12-13: was A/B crossed; Breeder needs A held to carry the egg, and on the 2.16 holding
+ * the middle key powers the board off in the power chip, so A must not be the middle key.) */
 void cls_pm_bios(const uint8_t *bios) { s_pm_bios = bios; }
 void cls_pm_touch(uint8_t bits) { s_pm_touch = bits & (CLS_PM_UP | CLS_PM_DOWN | CLS_PM_LEFT | CLS_PM_RIGHT); }
 void cls_pm_layout(int n) { if (n >= 96 && n <= 128 && n != s_pm_n) { s_pm_n = n; s_force = true; } }
 bool cls_is_pmini(void) { return s_pm; }
 static void pm_run_us(uint32_t us, uint8_t keys)
 {
-    const uint8_t k = (uint8_t)((keys & 1 ? 2 : 0) | (keys & 2 ? 1 : 0) | (keys & 4 ? 4 : 0) | s_pm_touch);
+    const uint8_t k = (uint8_t)((keys & 7) | s_pm_touch);
     if (k != s_pm_keys) { s_pm_keys = k; pmm_core_keys(k); }
     s_us += us;
     const uint64_t due = s_us * 72u / 1000000u;
