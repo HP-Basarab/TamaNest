@@ -42,20 +42,23 @@ English and Japanese dumps both work. Special editions are recognised automatica
 | Toy | Notes |
 |---|---|
 | Tamagotchi P1, P1 (Japan), P2 | |
-| Tamagotchi Angel, Morino, Umino | Press A and C together for the toy's fourth input, or tap the device (motion sensor; what the games use it for is still being tested) |
-| Tamagotchi Genjintchi | Press A and C together for the toy's fourth input |
+| Tamagotchi Angel, Morino, Umino | Press A, B and C together for the toy's fourth input, or tap the device (motion sensor; what the games use it for is still being tested). A+B and A+C reach the game as on the toy |
+| Tamagotchi Genjintchi | Press A, B and C together for the toy's fourth input |
 | Tamagotchi Mothra | |
-| Tamagotchi Tamaotch | Shake the device (motion sensor), or press A and C together |
+| Tamagotchi Tamaotch | Shake the device (motion sensor), or press A, B and C together |
 | Tamagotchi Yasashii | Six lamp buttons above and below the game: tap them, or move the cursor with A and hold A to press; B and C are select and cancel |
-| Digimon V1 (English and Japanese), V2, V3, V4 | Battles: choose connect in the battle menu, then tap the screen to fight one of your other Digimon ROMs |
+| Digimon V1 (English and Japanese), V2, V3, V4 | Battles: choose connect in the battle menu, then tap the screen to fight one of your other Digimon ROMs. With the English patches the opponent is drawn as it looks in its own version |
 | Tamagotchi Mini (2017) | |
 | Digimon D-Tector (US v2) (beta) | Walk with the device to count steps (motion sensor). Touch the left half of the screen for the light sensor, the right half for the trigger. The step counter, light sensor and trigger were reworked in 1.6.0 and are still untested |
 | Tamagotchi Connection V3 | |
 | Tamagotchi Friends | Friends link: in the game's connection menu (EXCHANGE, BFF, VISIT, SPECIAL) TamaNest shows a list instead of the radio: meet a new friend or one you have met before. No second toy needed. Quick menu > GAME > BUMP LIMIT lifts the daily limit |
 | Tamagotchi Tama-Go | Figures: put your figure dumps in `dlc/TAMAGO/`, then quick menu > DLC |
+| Digimon D-Power (EU 1.01) (beta) | Walk with the device to count steps (motion sensor). Touch the top, bottom, left or right of the screen for its arrow buttons. When it asks for a card, swipe down from the top of the screen |
+| Pokémon Breeder mini (English) (beta) | Left key = B, middle key = A, right key = C; touch near an edge of the screen for the D-pad. Put the Pokémon mini BIOS (`.min`, 4 KB) in `roms/` too; without it PokeMini's free BIOS is used |
 
-Put the ROM files (12 KB to 768 KB `.bin`) in `roms/` like the others; TamaNest recognises these exact dumps and lists
-them under CLASSIC TMGC in the main menu. Their clock follows the device's clock: set it once on the toy's own clock
+Put the ROM files (12 KB to 768 KB `.bin`, `.min` for the Pokémon mini) in `roms/` like the others; TamaNest recognises
+these exact dumps and lists them under CLASSIC TMGC in the main menu. English patches of the classic Tamagotchis and
+Digimon work too (beta): a file named like `TamagotchiP1_EN.bin` is listed with EN, other patched copies with MOD. Their clock follows the device's clock: set it once on the toy's own clock
 screen and it jumps to the right time. Saves work as for the colour toys (no status bars, EZTOOLS or export). Quick menu >
 DISPLAY > PALETTE gives the LCD other colours (22 sets, or your own).
 
@@ -149,8 +152,8 @@ size, they are scaled to fit):
 
 - `shell.png` - the border around the game (480x480 fits exactly; the middle is hidden under the game). Transparent
   parts show the game's normal shell colour. It is used while SHELL is set to PICTURE (the first choice).
-- `screen.png` - classic toys only: the picture behind the LCD dots (128x128 fits exactly).
-- `icons.png` - classic toys with 8 icons only (not the Mini, D-Tector, Connection V3, Friends or Tama-Go): the 8 icons,
+- `screen.png` - classic toys only (not the Pokémon mini): the picture behind the LCD dots (128x128 fits exactly).
+- `icons.png` - classic toys with 8 icons only (not the Mini, D-Tector, D-Power, Connection V3, Friends, Tama-Go or Pokémon mini): the 8 icons,
   either one row of 8 (128x16) or two rows of 4 (64x32), in the toy's
   order. Dark pixels make the icon; light or transparent pixels are left out.
 - `buttons.png` - Tamagotchi Yasashii only: its six buttons as a grid of 3 columns and 4 rows (192x256 fits
@@ -182,7 +185,7 @@ top to bottom).
 | **ROM folders** | Put ROMs loose in `roms/` or in folders of your own (one level). TamaNest offers once to sort known ROMs into one folder per toy (SETTINGS > ROM FOLDERS: AUTO / OFF). If a ROM file changes, TamaNest notices, reads it again and asks before loading a save made with the old file (SAVE CHECK). |
 | **Shell colours** | Quick menu > BORDER > SHELL, for each game: AUTO (the toy's own colour), OFF, 17 built-in colours or your own (see below). At the normal size the colour changes live around the game. |
 | **Friends link** | Tamagotchi Friends: EXCHANGE, BFF, VISIT and SPECIAL without a second toy. In the game's connection menu TamaNest lists a new friend to meet, or friends you have met before with their friendship level. |
-| **Classic toys** | The original Tamagotchi (P1, P2, Angel, Morino, Umino, Genjintchi, Mothra, Tamaotch, Yasashii), Tamagotchi Mini (2017), Connection V3, Friends and Tama-Go, and Digimon V1-V4 and the D-Tector (beta) in their own CLASSIC TMGC menu, with the LCD drawn dot by dot. |
+| **Classic toys** | The original Tamagotchi (P1, P2, Angel, Morino, Umino, Genjintchi, Mothra, Tamaotch, Yasashii), Tamagotchi Mini (2017), Connection V3, Friends and Tama-Go, Digimon V1-V4, the D-Tector (beta) and the D-Power (beta), and the Pokémon Breeder mini (beta) in their own CLASSIC TMGC menu, with the LCD drawn dot by dot. |
 | **Skins** | Your own pictures for a game's shell, and for the classic toys the screen behind the LCD and the icons (see Skins below). |
 | **LCD effect** | SETTINGS > SCREEN > LCD EFFECT, or quick menu > DISPLAY: OFF (true colours), GRID (soft LCD colours and a fine pixel grid), MATRIX (the default: LCD colours with dark gaps between the pixels, like the real screens) or STRIPE (a red and a blue edge on each pixel), each explained on screen. INTENSITY (B steps 1X, 2X, 3X) sets how strong the pattern is. The pattern also covers the shell, status bars, battery and clock at the normal size. Classic toys draw their own LCD dots, so it does not apply to them. |
 | **Menu colour** | SETTINGS > SCREEN > THEME: TamaNest's menus in green, mint, sea glass, blue, lavender, pastel pink, pink, berry, amber or grey. |
@@ -232,8 +235,10 @@ TamaNest is free software under the **GNU GPL-3.0**.
 - Classic cores: the E0C6200 and GPL191X interpreters by **Rurounik**, written after **BrickEmuPy** by azya52
   (https://github.com/azya52/BrickEmuPy, CC0); the Connection V3 and Tama-Go / Friends cores of **Paramix Studio**
   by mameise (GPL-3.0; the V3 core after BrickEmuPy, the Tama-Go core a port of **tamago** by asterick), and
-  mameise's icons for those three toys.
-- Thanks to **Rurounik** for the classic toys and their extras (Digimon battles, Tama-Go figures, Friends Bump and the Friends link, the
+  mameise's icons for those three toys; the D-Power core by **Rurounik** (from VPetGO); the Pokémon mini emulator
+  **PokeMini** by JustBurn (GPL-3.0), through Rurounik's port.
+- Thanks to **Rurounik** for the classic toys and their extras (the D-Power, the Pokémon mini port, English patch
+  support, Digimon battles and their English-patch pictures, Tama-Go figures, Friends Bump and the Friends link, the
   AUDIO modes, the classic palettes, case taps, the Connection V3 restart, the D-Tector's step counter and touch
   inputs), the MyMeets Bluetooth design, the button queue idea, the Meets/On drawing and speed-up ideas, the MATRIX
   and STRIPE patterns of LCD EFFECT, the safer Meets/On start, the Wi-Fi retries, and findings and faster screen

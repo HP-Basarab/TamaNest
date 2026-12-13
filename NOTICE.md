@@ -34,11 +34,13 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
 ## Classic core (`main/classic`)
 
 - **E0C6200 interpreter** (`main/classic/epson6200.h`) by **Rurounik** (TamaNest contribution of 2026-12-06, GNU GPL
-  version 3), used unchanged (their newer version of 2026-12-08, with the link pin for battles and a buzzer fix): the
+  version 3), used unchanged (their R04 version of 2026-12-12, with the link pin for battles, a buzzer fix and a bank
+  extension for the 32 KB English Digimon patches): the
   CPU and peripherals of the Epson E0C6200 family for the classic Tamagotchi and Digimon toys, based on
   **BrickEmuPy** by azya52 (https://github.com/azya52/BrickEmuPy, `E0C6200.py`, CC0 1.0).
-- **Digimon battles** (`main/classic/classic_dm_link.h`) by **Rurounik**, used unchanged: two E0C6200 cores wired
-  together on the toys' link pin. The opponents (`classic_dm_opponents.h`) are not shipped: TamaNest makes them at
+- **Digimon battles** (`main/classic/classic_dm_link.h`, `dm_battle_policy.h`, `dm_cross_sprite.h`) by **Rurounik**,
+  used unchanged (R04): two E0C6200 cores wired together on the toys' link pin; in patched ROMs that have the game's
+  role-swap routine, the opponent is drawn with its own version's picture. The opponents (`classic_dm_opponents.h`) are not shipped: TamaNest makes them at
   run time from the player's own Digimon ROMs, following Rurounik's set-up.
 - **Classic sound profiles** (`main/classic/classic_audio.h`, the AUDIO setting's FILTERED and ENHANCED) by **Rurounik**,
   used with the changes noted at the top of the file.
@@ -60,6 +62,14 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
   Rurounik's hooks for Tama-Go figures and Friends Bump (`t7_memory.c`, `t7_run.inc`, marked): a C port of the JavaScript emulator **tamago** by asterick (https://github.com/asterick/tamago,
   declared under the BSD licence; the notes in the source files stay). Built with Paramix's own ESP32 options. The
   adapter that runs it without the Paradise's file system (`tn_t7_port.c`, `.h`, `tn_6502_api.h`) is by **Rurounik**.
+- **D-Power core** (`main/classic/dpower/DPowerCore.h`) by **Rurounik**, from their VPetGO, GNU GPL version 3 (included
+  with their permission), used unchanged; its glue and inputs (`dpower_port.cpp`, `.h`, `dpower_input.h`) are
+  Rurounik's R04 files with only their names changed.
+- **Pokémon mini** (`main/classic/pokemini`): **PokeMini** by JustBurn, GNU GPL version 3 or later (its `LICENSE` and
+  notes are in the folder), the copy Rurounik's port uses, with Rurounik's two changed files (`generated/`: memory in
+  PSRAM, and their AUDIO modes) and their wrapper (`pmmini_core.c`, `.h`, `pmmini_resample.h`; TamaNest changed two
+  lines: PokeMini's own free BIOS when no BIOS file is found, and an include path). The Pokémon mini BIOS is not
+  shipped.
 - **Icons of the Connection V3, Tama-Go and Friends** (`main/classic/paramix_icons.h`): the 20x20 icons drawn by
   mameise for Paramix Studio, GNU GPL version 3 or later, used unchanged.
 - TamaNest's own: the glue and picture (`main/classic_game.c`), the icon art of the other classic toys
@@ -81,6 +91,9 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
   safer Meets/On start (memory checks before the translator runs, a save that cannot be loaded is left untouched),
   the Wi-Fi scan / connect retries, the Meets/On stable-picture and room-buffer improvements (`main/t18_game.c`) and
   the LCD 1.54's batched screen sending; and the Friends link (see Classic core).
+  Their R04 work (TamaNest 1.8.0): the D-Power and the Pokémon mini port, English patches of the classic toys (the
+  E0C6200 bank extension for the 32 KB Digimon patches), the Digimon battle update, the toys' native button
+  chords (A+B+C for the fourth input) and the dimmer low brightness settings on the LCD 1.54.
 
 ## Fonts
 

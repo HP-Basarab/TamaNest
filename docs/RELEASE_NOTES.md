@@ -1,3 +1,44 @@
+# TamaNest 1.8.0
+
+## Thank you, Rurounik
+
+This release brings **Rurounik**'s Vintage Classics work into TamaNest's classic toys: two new toys, English patches
+and a Digimon battle update. TamaNest has one classic engine for all of it, so your saves and settings work the same
+for every toy. Thank you, Rurounik!
+
+## New (beta)
+
+These are new and have only had a little testing so far. Please report anything odd on GitHub or Discord.
+
+- **Digimon D-Power (EU 1.01):** walk with the device to count steps, touch the top, bottom, left or right of the
+  screen for its arrow buttons, and swipe down from the top of the screen when it asks for a card.
+- **Pokémon Breeder mini (English)**, through the PokeMini emulator by JustBurn: left key = B, middle key = A, right
+  key = C, and touch near an edge of the screen for the D-pad. Put the Pokémon mini BIOS (`.min`, 4 KB) in `roms/`
+  as well; without it PokeMini's free BIOS is used.
+- **English patches of the classic toys:** English Tamagotchi and Digimon ROMs are listed next to the originals. A file
+  named like `TamagotchiP1_EN.bin` shows as EN, other patched copies as MOD. The 32 KB English Digimon patches work
+  too.
+- **Digimon battles:** with the English Digimon patches, an opponent from another version is drawn as it looks in its
+  own version.
+
+## Changes
+
+- **Classic toys' fourth input** (Angel, Morino, Umino, Genjintchi and Tamaotch's shake) is now A, B and C together.
+  A+B and A+C now reach the game as two buttons, as on the real toys.
+- **Classic toys' quick menu** opens only when C is held on its own, so button chords never open it.
+- **CLASSIC TMGC** can list up to 64 games (it stopped at 24).
+- **LCD 1.54:** the low brightness settings (10% to 60%) are dimmer, for playing in the dark. Holding B to power off
+  only counts when B is held on its own.
+
+## Known issues
+
+- **Pokémon Breeder mini:** its clock keeps its own time from the save; it is only set from TamaNest's clock when the
+  game starts fresh.
+- **Meets/On/Some after MyMeets (LCD 1.54):** receiving an item can still be slow, and TamaNest restarts when you leave
+  the game afterwards. Your game is saved before the restart.
+
+<br>
+
 # TamaNest 1.7.0
 
 ## Thank you, Rurounik
