@@ -1,3 +1,9 @@
+# TamaNest 1.8.2
+
+- **Classic toys:** smoother scrolling, for example the Digimon and P1 clock screens. Based on Rurounik's display
+  timing, thanks Rurounik!
+- **Classic toys with a skin** draw faster.
+
 # TamaNest 1.8.1
 
 - **Pokémon Breeder mini:** the left and middle keys are swapped. The left key is now A and the middle key is B.

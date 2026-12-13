@@ -1593,6 +1593,12 @@ static void skin_hi_build(void);
 static volatile uint32_t s_t18_pic_n;   /* Meets/On: pictures handed to the display */
 /* screen update timing (tearing investigation): updates, total/max send time, panel rows sent */
 static volatile uint32_t s_pr_n, s_pr_us, s_pr_max, s_pr_rows;
+#if TL_DEVLOG
+/* (developer builds, 2026-12-13) classic picture rhythm: pictures passed on, the gaps between them (wall clock),
+ * how many reached the screen and the send times - printed with the 3 s "classic" line */
+static volatile uint32_t s_cpd_n, s_cpd_gmin = ~0u, s_cpd_gmax, s_cpd_sent, s_cpd_smax, s_cpd_sus, s_cpd_xfer, s_cpd_px;
+static int64_t s_cpd_t;
+#endif
 static uint32_t s_sm_n, s_sm_us, s_sm_blit_us, s_sm_strips, s_sm_px, s_sm_max;
 #if !CONFIG_TAMANEST_BOARD_LCD154
 /* 2.16: the game picture goes out in two strips that take turns - the next strip is built while the panel
@@ -1660,6 +1666,9 @@ static void display_task(void *arg)
                     s_bars_wait_frame = false; s_bars_shown_loc = s_bar_loc; bars_draw();
                 }
                 s_pr_n++; s_pr_us += us; if (us > s_pr_max) s_pr_max = us;
+#if TL_DEVLOG
+                if (s_cls) { s_cpd_sent++; s_cpd_sus += us; if (us > s_cpd_smax) s_cpd_smax = us; }
+#endif
                 s_sm_n++; s_sm_us += us; if (us > s_sm_max) s_sm_max = us;
             }
         }
@@ -2185,6 +2194,44 @@ static void game_present(void)
                 const uint8_t *sicm = py >= SH && s_skin_icm ? s_skin_icm + (py - SH) * s_area : NULL;
                 const uint16_t INKC = cls_ink();
                 uint16_t inkp = fx ? s_col_lut[INKC] : INKC; inkp = (uint16_t)((inkp >> 8) | (inkp << 8));
+                /* (2026-12-13, faster: a Digimon scroll redraws ~75,000 panel pixels per picture) rows without icon
+                 * cells: one decision per game pixel, its run of panel pixels copied from the ready-made picture rows;
+                 * then the shadows only where a lit dot falls. Gives the same pixels as the loop below. */
+                const int g0 = s_srcx[lx0], g1 = s_srcx[lx0 + w - 1], gs0 = s_srcx[lx0 > SH ? lx0 - SH : 0];
+                bool icons = false;
+                for (int g = g0; g <= g1 && !icons; g++) icons = src[g] == CLS_KEY_ION || src[g] == CLS_KEY_IOFF;
+                if (ssrc) for (int g = gs0; g <= g1 && !icons; g++) icons = ssrc[g] == CLS_KEY_ION || ssrc[g] == CLS_KEY_IOFF;
+                if (!icons) {
+                    const int pe = lx0 + w;
+                    for (int g = g0, p = lx0; g <= g1; g++) {
+                        const uint16_t k = src[g];
+                        while (g < g1 && src[g + 1] == k) g++;    /* a stretch of the same kind: one copy */
+                        int e = s_pstart[g + 1]; if (e > pe) e = pe;
+                        if (k == INKC) for (int q = p; q < e; q++) lineN[q] = inkp;
+                        else if (k == CLS_KEY_BG) memcpy(lineN + p, bgl + p, (size_t)(e - p) * 2);
+                        else if (k == CLS_KEY_GH) memcpy(lineN + p, ghl + p, (size_t)(e - p) * 2);
+                        else { uint16_t c = fx ? s_col_lut[k] : k; c = (uint16_t)((c >> 8) | (c << 8)); for (int q = p; q < e; q++) lineN[q] = c; }
+                        p = e;
+                    }
+                    if (ssrc) for (int g = gs0; g <= g1; g++) {
+                        if (ssrc[g] != INKC) continue;
+                        int q = s_pstart[g] + SH, e = s_pstart[g + 1] + SH;
+                        if (q < lx0) q = lx0;
+                        if (e > pe) e = pe;
+                        for (; q < e; q++) {
+                            const uint16_t k = src[s_srcx[q]];
+                            if (k != CLS_KEY_BG && k != CLS_KEY_GH) continue;
+                            uint16_t c = (uint16_t)((lineN[q] >> 8) | (lineN[q] << 8));
+                            c = mixa565(0, c, 26);
+                            lineN[q] = (uint16_t)((c >> 8) | (c << 8));
+                        }
+                    }
+                    if (s_pad_spr) pad_overlay(yy, lineN, lx0, w);
+                    memcpy(o, lineN + lx0, (size_t)w * 2);
+                    o += w;
+                    built = -1;
+                    continue;
+                }
                 for (int p = lx0; p < lx0 + w; p++) {
                     const uint16_t k = src[s_srcx[p]];
                     uint16_t out; int a = 0;
@@ -2297,10 +2344,19 @@ static void game_present(void)
         if (s_strip2) { esp_lv_adapter_dummy_draw_blit(s_disp, X0, Y, X1, Ye, sb, false); flip ^= 1; }
         else esp_lv_adapter_dummy_draw_blit(s_disp, X0, Y, X1, Ye, sb, true);
 #endif
+#if TL_DEVLOG
+        if (s_cls) s_cpd_xfer += (uint32_t)(esp_timer_get_time() - tb);
+#endif
         s_sm_blit_us += (uint32_t)(esp_timer_get_time() - tb); s_sm_strips++; s_sm_px += (uint32_t)(w * (Ye - Y));
     }
 #if CONFIG_TAMANEST_BOARD_LCD154
-    if (!bsp_r02_frame_end(X0, Y0, X1, Y1, filter4x != 0 && !(crop & 1))) {
+    const int64_t te_ = esp_timer_get_time();
+    const bool fe_ok = bsp_r02_frame_end(X0, Y0, X1, Y1, filter4x != 0 && !(crop & 1));
+#if TL_DEVLOG
+    if (s_cls) { s_cpd_xfer += (uint32_t)(esp_timer_get_time() - te_); s_cpd_px += (uint32_t)((X1 - X0) * (Y1 - Y0)); }
+#endif
+    (void)te_;
+    if (!fe_ok) {
         s_show_all = true; s_ready_new = true;
         ESP_LOGW(TAG, "LCD transfer failed: redraw pending");
     }
@@ -4996,8 +5052,8 @@ static void cls_tone(uint64_t ns, unsigned hz)
     tone_push(ns, hz);
     if (hz) { s_cls_act = esp_timer_get_time(); s_cls_dark = false; }   /* a sound: SCREEN OFF wakes (the toy calls) */
 }
-static uint64_t s_cpic_since, s_cpic_last;
-static bool s_cpic_pend;
+static uint64_t s_cpic_since, s_cpic_last, s_cpic_shown;
+static bool s_cpic_pend, s_cpic_fluid;
 static bool cls_step(uint32_t us)                 /* one step of the game; true when its picture changed */
 {
     /* SCREEN OFF: a press while blanked only wakes the screen; any press counts as activity */
@@ -5010,20 +5066,33 @@ static bool cls_step(uint32_t us)                 /* one step of the game; true 
     }
     prev = b;
     cls_run_us(us, (uint8_t)(b & ~s_cls_wake_hide), cls_tone);
-    /* (2026-12-06, owner: P1 tears) the games draw a frame in bursts: P1 in two, ~20 ms apart (a real LCD is
-     * too slow to show the half-drawn state). Pass a picture on once the game has not drawn for 25 ms of
-     * game time, or after 100 ms of drawing without such a pause. */
+    /* (2026-12-06, owner: P1 tears; until 2026-12-13 the rule was: pass a picture on after 25 ms of game time
+     * without drawing, or after 100 ms of drawing - see below) */
+    /* (2026-12-13) Whole pictures as before: the 25 ms pause means P1 has drawn both halves (it draws a picture in
+     * two bursts ~20 ms apart; shown between them, it tears). But scrolls (P1's clock) draw almost without a pause,
+     * so that rule showed them only every 100 ms. So once the game has drawn for 40 ms without such a pause, it is
+     * "fluid" (until 120 ms without drawing) and Rurounik's DM Fluid44/Native43 rule applies: a picture is
+     * finished after 3 ms without drawing (at most 18 ms), shown at most every 25 ms (40 per second), the newest. */
     const uint64_t gt = cls_time_ns();
     const bool ch = cls_picture(&s_gram[0][0]);
     bool r02_publish=false;
     if (ch) { if (!s_cpic_pend) s_cpic_since = gt; s_cpic_pend = true; s_cpic_last = gt; }
-    if (s_cpic_pend && (cls_is_pmini() || gt - s_cpic_last >= 25000000ULL || gt - s_cpic_since >= 100000000ULL)) {   /* (Pokemon
-                                                  * mini: whole frames, shown at once) */
-        s_cpic_pend = false;
+    if (s_cpic_pend && !s_cpic_fluid && gt - s_cpic_since >= 40000000ULL && gt - s_cpic_last < 25000000ULL) s_cpic_fluid = true;
+    if (s_cpic_fluid && !s_cpic_pend && gt - s_cpic_last >= 120000000ULL) s_cpic_fluid = false;
+    if (s_cpic_pend && (cls_is_pmini()            /* (Pokemon mini: whole frames, shown at once) */
+                        || gt - s_cpic_last >= 25000000ULL
+                        || (s_cpic_fluid && (gt - s_cpic_last >= 3000000ULL || gt - s_cpic_since >= 18000000ULL)
+                            && gt - s_cpic_shown >= 25000000ULL))) {
+        s_cpic_pend = false; s_cpic_shown = gt;
         xSemaphoreTake(s_ready_mtx, portMAX_DELAY);
         memcpy(s_ready, s_gram, GRAM_W * GRAM_H * sizeof(uint16_t));
         s_ready_new = true; s_ready_t = esp_timer_get_time(); r02_publish=true;
         xSemaphoreGive(s_ready_mtx);
+#if TL_DEVLOG
+        {   const int64_t tn = esp_timer_get_time();
+            if (s_cpd_t) { const uint32_t g = (uint32_t)(tn - s_cpd_t); if (g < s_cpd_gmin) s_cpd_gmin = g; if (g > s_cpd_gmax) s_cpd_gmax = g; }
+            s_cpd_t = tn; s_cpd_n++; }
+#endif
     }
     if (!s_cls_act) s_cls_act = esp_timer_get_time();
     if (s_cls_off_min && !s_cls_dark && esp_timer_get_time() - s_cls_act > s_cls_off_min * 60000000LL) {
@@ -5204,7 +5273,7 @@ static void cls_emu_task(void *arg)
     uint64_t st_g0 = 0, ck_next = 0;
     int64_t ck_t0 = 0; uint32_t ck_b0 = 0; bool ck_ok = false;
     int64_t mot_next = 0, mot_idle = 0; uint8_t mot_keys = 0;
-    s_cpic_pend = false;
+    s_cpic_pend = false; s_cpic_shown = 0; s_cpic_fluid = false;
     while (s_emu_running) {
         int64_t now = esp_timer_get_time();
         owed += (now - last) * 1000 * s_time_warp;
@@ -5306,6 +5375,17 @@ static void cls_emu_task(void *arg)
             uint64_t g = cls_time_ns();
             ESP_LOGI(TAG, "classic %s: realtime x%.2f | ESP busy %d%%", s_cls_info->name,
                      (double)(g - st_g0) / 1000.0 / (double)(now - st_t0), (int)(100 * st_busy / (now - st_t0)));
+#if TL_DEVLOG
+            if (s_cpd_n)
+                ESP_LOGI(TAG, "CLSPIC pictures %lu, gaps %.1f..%.1f ms | sent %lu, avg %.1f max %.1f ms",
+                         (unsigned long)s_cpd_n, s_cpd_gmin / 1000.0, s_cpd_gmax / 1000.0,
+                         (unsigned long)s_cpd_sent, s_cpd_sent ? s_cpd_sus / 1000.0 / s_cpd_sent : 0.0, s_cpd_smax / 1000.0);
+            if (s_cpd_sent) ESP_LOGI(TAG, "CLSPIC per picture: %lu panel px, transfer %.1f ms, building %.1f ms",
+                                     (unsigned long)(s_cpd_px / s_cpd_sent), s_cpd_xfer / 1000.0 / s_cpd_sent,
+                                     ((double)s_cpd_sus - s_cpd_xfer) / 1000.0 / s_cpd_sent);
+            s_cpd_xfer = 0; s_cpd_px = 0;
+            s_cpd_n = 0; s_cpd_gmin = ~0u; s_cpd_gmax = 0; s_cpd_sent = 0; s_cpd_smax = 0; s_cpd_sus = 0;
+#endif
             st_t0 = now; st_g0 = g; st_busy = 0;
         }
 #if CLS_NAPS
