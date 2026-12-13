@@ -1276,7 +1276,7 @@ int retro_vfs_stat_64_impl(const char *path, int64_t *size)
          ret |= RETRO_VFS_STAT_IS_CHARACTER_SPECIAL;
 #else
       /* Every other platform */
-#if defined(_LARGEFILE64_SOURCE)
+#if defined(_LARGEFILE64_SOURCE) && !defined(ESP_PLATFORM)   /* TamaNest 2026-12-11: ESP-IDF 6.1 has no stat64 */
       struct stat64 stat_buf;
       if (stat64(path, &stat_buf) < 0)
          return 0;

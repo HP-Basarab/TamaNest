@@ -16,7 +16,14 @@ enum { CLS_TAMA = 0, CLS_TAMA_ALT = 1, CLS_DIGI = 2,   /* LCD wiring: icon segme
        /* (2026-12-07) Tama-Go / Tamagotchi Friends: Paramix Studio's T7 core (classic/t7, mameise, GPL-3.0, after
         * asterick/tamago, BSD) with Rurounik's in-memory adapter (tn_t7_port.c); 48x31 dots in four shades and ten
         * icons; osc3 = 3.03 MHz (Paramix's T7Emu rate) */
-       CLS_T7 = 7 };
+       CLS_T7 = 7,
+       /* (2026-12-13) Digimon D-Power (EU 1.01): Rurounik's D-Power core (classic/dpower, from his VPetGO,
+        * GPL-3.0); 32x16 dots, no icons */
+       CLS_DPOW = 8,
+       /* (2026-12-13) Pokemon mini (Pokemon Breeder mini, English): PokeMini by JustBurn (GPL-3.0) through Rurounik's
+        * wrapper (classic/pokemini); 96x64 pixels in shades, 72 frames a second, sampled sound (not tones), its own
+        * clock; needs the Pokemon mini BIOS (else PokeMini's free BIOS) */
+       CLS_PMINI = 9 };
 /* where the game keeps its clock in RAM (nibbles; found on the Mac 2026-12-07, scratchpad clk/):
  * CLK_24 at 0x010: sec ones, tens, min ones, tens, hour 0..23 as low nibble + high bit (P1, P1J, P2, Angel, Morino)
  * CLK_12 at 0x01a: sec ones, tens, min ones, tens, hour 1..12, PM flag (Genjintchi, Mothra, Digimon V1-V4)
@@ -32,7 +39,7 @@ enum { CLS_TAMA = 0, CLS_TAMA_ALT = 1, CLS_DIGI = 2,   /* LCD wiring: icon segme
 enum { CLS_CLK_NONE = 0, CLS_CLK_24, CLS_CLK_12, CLS_CLK_UMI, CLS_CLK_OTCH, CLS_CLK_MINI, CLS_CLK_V3, CLS_CLK_T7 };
 /* a motion input: CLS_MOT_OTCH = Tamaotch's shake switch on K03, read by a sampling loop that wants short pulses
  * (see cls_shake) */
-enum { CLS_MOT_NONE = 0, CLS_MOT_OTCH, CLS_MOT_DTECT, CLS_MOT_CASE };   /* CLS_MOT_DTECT: D-Tector's step counter, light sensor and
+enum { CLS_MOT_NONE = 0, CLS_MOT_OTCH, CLS_MOT_DTECT, CLS_MOT_CASE, CLS_MOT_DPOW };   /* CLS_MOT_DTECT: D-Tector's step counter, light sensor and
                                                          * trigger (cls_extra) */
 
 typedef struct {
@@ -52,6 +59,11 @@ uint32_t cls_crc32(const void *p, uint32_t n);
 uint32_t cls_crc32_add(uint32_t crc, const void *p, uint32_t n);   /* go on from an earlier result (0 = start) */
 bool cls_known_size(uint32_t size);                                 /* some known classic has this file size */
 const ClsInfo *cls_identify(uint32_t crc, uint32_t size);
+void cls_mod_reset(void);                                            /* (before a new scan) */
+uint32_t cls_fnv_add(uint32_t h, const void *p, uint32_t n);                     /* FNV-1a (start 0x811c9dc5) */
+const ClsInfo *cls_identify_file(const char *file, uint32_t crc, uint32_t fnv, uint32_t size);   /* incl. MODs */
+bool cls_is_mod(const ClsInfo *ci);
+int cls_dm_version(const ClsInfo *ci);                               /* Digimon V1..V4 -> 0..3, else -1 */
 int cls_known_count(void);
 const ClsInfo *cls_known(int i);
 
@@ -83,9 +95,9 @@ void cls_shake(void);
  * contact on the toy's 4th input K03 (the same input as A and C together). Emulator task. */
 void cls_case_tap(void);
 /* Digimon battles (Rurounik's link, classic_dm_link.h): opponents built from the player's Digimon ROMs (V1..V4) */
-bool cls_dm_make(const uint8_t *rom, unsigned species, void *out_state, volatile bool *stop);   /* builds one (slow) */
+bool cls_dm_make(const uint8_t *rom, uint32_t size, unsigned species, void *out_state, volatile bool *stop);   /* builds one (slow) */
 unsigned cls_dm_state_size(void);
-void cls_dm_set(const uint8_t *const roms[4], const void *opp8);   /* (emulator task) opponents ready: battles possible */
+void cls_dm_set(const uint8_t *const roms[4], const uint32_t sizes[4], const void *opp8);   /* (emulator task) opponents ready: battles possible */
 int cls_dm_status(void);                                            /* 0 none, 1 waiting for a connection, 2 battling */
 void cls_dm_request(void);                                          /* a touch: battle now (if still waiting) */
 bool cls_dm_test_child(void);                                       /* (developer test) make the pet a Child with energy */
@@ -93,7 +105,23 @@ int cls_dm_event(int *opp);                                         /* 1 started
 /* D-Tector's extra inputs (GPL191X key bits, after Rurounik's port): 8 = a step pulse, 16 = light sensor,
  * 32 = trigger. Held until changed; passed on with the next cls_run_us. */
 void cls_extra(uint8_t bits);
-void cls_dt_step(void);                                /* D-Tector: one footfall (3 pulses on its step input) */
+void cls_dt_step(void);                                /* D-Tector / D-Power: one footfall */
+/* D-Power: touch areas = its buttons (top = up; bottom / left / right too: DP_* bits), a swipe down = a card slash.
+ * cls_dp_card_window: the number of the card wait open now (0 = none); cls_dp_card: a slash of 'us' microseconds made
+ * in that window; cls_dp_reader: the game is in a card routine (touch areas are not buttons then) */
+void cls_dp_touch(uint8_t bits);
+/* Pokemon mini (2026-12-13): cls_pm_bios = the 4 KB BIOS (NULL = PokeMini's free BIOS; before cls_open, kept by the
+ * caller while the game runs); cls_pm_touch = the D-pad from the touch screen (CLS_PM_UP..RIGHT); cls_pm_layout: the
+ * game square's size in picture pixels (main.c's size tables: the 96x64 screen is placed at ((n-96)/2, (n-64)/2) so it
+ * scales by a whole number) */
+enum { CLS_PM_UP = 8, CLS_PM_DOWN = 16, CLS_PM_LEFT = 32, CLS_PM_RIGHT = 64 };
+void cls_pm_bios(const uint8_t *bios);
+void cls_pm_touch(uint8_t bits);
+void cls_pm_layout(int n);
+bool cls_is_pmini(void);
+void cls_dp_card(uint32_t us, uint32_t window);
+uint32_t cls_dp_card_window(void);
+bool cls_dp_reader(void);
 bool cls_has_figures(void);                             /* the game takes figures (Tama-Go) */
 void cls_figure(uint8_t *data, uint32_t len);           /* (emulator task) put a figure on, NULL = take it off; takes the
                                                          * malloc'd data */

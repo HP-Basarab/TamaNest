@@ -16,6 +16,8 @@
 #include <ctype.h>
 #include "t18_game.h"
 #include "classic_game.h"
+#include "classic/pokemini/pmmini_core.h"   /* (Pokemon mini: its sample sound, BIOS size / CRC) */
+#include "classic/dpower/dpower_input.h"   /* (D-Power touch helpers, Rurounik) */
 #include "classic/friends_link.h"
 #include "skin_img.h"
 #include "t18_ble.h"
@@ -208,9 +210,17 @@ static int s_size_q = 12;                         /* SIZE: game scale in quarter
 static int s_area, s_ax;                          /* game area width/height on the panel and its left/top edge */
 static uint8_t s_srcx[480], s_edge[480];          /* panel pixel -> game pixel; 1 = last panel pixel of a game pixel (LCD grid) */
 static uint16_t s_pstart[GRAM_W + 1];             /* first panel pixel of each game pixel */
+static bool s_cls;                                 /* (declared again below with its note) */
 static void size_tables(void)
 {
     s_area = GRAM_W * s_size_q / 4; s_area &= ~1; s_ax = ((480 - s_area) / 2) & ~1;   /* 480 = SCR_W */
+    if (s_cls && cls_is_pmini()) {
+        /* Pokemon mini (2026-12-13): its 96x64 screen at a whole number of panel pixels each - 4 (PERFECT, LARGE) or
+         * 5 (FULL) - in the middle of the game square; classic_game.c places it in the picture to match */
+        const int sc = s_area >= 480 ? 5 : 4, n = s_area / sc;
+        for (int p = 0; p < s_area; p++) s_srcx[p] = (uint8_t)(p / sc < GRAM_W ? p / sc : GRAM_W - 1);
+        cls_pm_layout(n);
+    } else
     for (int p = 0; p < s_area; p++) s_srcx[p] = (uint8_t)(p * GRAM_W / s_area);
     for (int p = 0; p < s_area; p++) s_edge[p] = (p + 1 == s_area) || s_srcx[p + 1] != s_srcx[p];
     for (int sx = 0, p = 0; sx <= GRAM_W; sx++) { while (p < s_area && s_srcx[p] < sx) p++; s_pstart[sx] = (uint16_t)p; }
@@ -2528,7 +2538,7 @@ static uint8_t keys_poll(void)
     {   /* middle key held POWER_HOLD_S: save and switch off (once per hold) */
         static int64_t b_t0; static bool b_done;
         int64_t t = esp_timer_get_time();
-        if (raw & 2) {
+        if (raw == 2) {                            /* (B alone: A+B is a chord in some classics) */
             if (!b_t0) b_t0 = t;
             else if (!b_done && t - b_t0 > POWER_HOLD_S * 1000000LL) {
                 b_done = true; s_power_req = true;
@@ -2745,6 +2755,29 @@ static void audio_task(void *arg)
                 chime_n = m; chime_amp = amp;
             }
             if (chime) for (int o = 0; o < chime_n; o += AUDIO_CHUNK) esp_codec_dev_write(s_spk_dev, chime + o, (chime_n - o < AUDIO_CHUNK ? chime_n - o : AUDIO_CHUNK) * 2);
+            continue;
+        }
+        if (s_cls && cls_is_pmini() && s_emu_running && !s_vlcd_direct && pmm_audio_active()) {
+            /* Pokemon mini (2026-12-13, Rurounik's design): the game's own sampled sound, made by PokeMini at 44.1 kHz,
+             * turned into 32 kHz samples as the frames run (pmmini_core.c) and played from its ring here. AUDIO:
+             * ORIGINAL = PokeMini's sound, FILTERED / ENHANCED = Rurounik's tone profiles from the game's timer. */
+            started = false; hz = 0;
+            pmm_audio_set_mode(s_audio_mode < CL_AUDIO_COUNT ? s_audio_mode : CL_AUDIO_ENHANCED);
+            if (!s_spk_dev) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
+            if (!s_audio_open && !pmm_audio_pending() && !s_cls_scr_on) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20)); continue; }
+            if (!s_audio_open) {
+                audio_power(true); last_sound = esp_timer_get_time();
+                vTaskDelay(pdMS_TO_TICKS(AUDIO_WAKE_MS));
+                if (!pmm_audio_active()) continue;
+            }
+            pmm_audio_read(pcm, AUDIO_CHUNK);
+            bool loud = false;
+            for (int i = 0; i < AUDIO_CHUNK; i++) { pcm[i] = (int16_t)((int32_t)pcm[i] * s_sound / 100); if (pcm[i]) loud = true; }
+            const int64_t tnow = esp_timer_get_time();
+            if (loud) last_sound = tnow;
+            if (s_audio_open && tnow - last_sound > AUDIO_OFF_AFTER_MS * 1000LL && !pmm_audio_pending() && !s_cls_scr_on) audio_power(false);   /* (as the other classics: on while the screen is) */
+            if (s_audio_open) esp_codec_dev_write(s_spk_dev, pcm, AUDIO_CHUNK * sizeof(int16_t));
+            else vTaskDelay(pdMS_TO_TICKS(8));
             continue;
         }
         if (!s_spk_dev || !s_emu_running || !ghz) {
@@ -4980,7 +5013,8 @@ static bool cls_step(uint32_t us)                 /* one step of the game; true 
     const bool ch = cls_picture(&s_gram[0][0]);
     bool r02_publish=false;
     if (ch) { if (!s_cpic_pend) s_cpic_since = gt; s_cpic_pend = true; s_cpic_last = gt; }
-    if (s_cpic_pend && (gt - s_cpic_last >= 25000000ULL || gt - s_cpic_since >= 100000000ULL)) {
+    if (s_cpic_pend && (cls_is_pmini() || gt - s_cpic_last >= 25000000ULL || gt - s_cpic_since >= 100000000ULL)) {   /* (Pokemon
+                                                  * mini: whole frames, shown at once) */
         s_cpic_pend = false;
         xSemaphoreTake(s_ready_mtx, portMAX_DELAY);
         memcpy(s_ready, s_gram, GRAM_W * GRAM_H * sizeof(uint16_t));
@@ -5082,10 +5116,9 @@ static void fig_restore(const char *romfile)       /* (emulator stopped) the rem
 #define CLS_NAPS TL_DEVLOG                    /* classic power naps: developer builds only (not measured yet) */
 #endif
 #define CLS_NAP_MS 500
-static const uint32_t DM_CRC[4] = { 0x08ffac1bu, 0x19a9e54eu, 0x3000cf30u, 0x27df4fd6u };   /* V1 Japan, V2, V3, V4 */
 #define DM_CRC_V1ES 0xbd56e590u
 #define DM_CACHE "/sdcard/saves/digimon_opponents.bin"
-static char s_dm_path[4][160]; static uint32_t s_dm_crc[4];   /* (filled by cls_scan) */
+static char s_dm_path[4][160]; static uint32_t s_dm_crc[4], s_dm_size[4];   /* (filled by cls_scan) */
 static uint8_t *s_dm_rom[4]; static uint8_t *s_dm_opp;          /* PSRAM: the opponents' ROMs, 8 states */
 static volatile bool s_dm_stop, s_dm_task_alive, s_dm_ready;
 typedef struct { char magic[4]; uint32_t ver, state_size, crc[4]; } DmCacheHdr;
@@ -5096,11 +5129,12 @@ static void dm_prep_task(void *arg)
     bool have[4] = { 0 };
     for (int i = 0; i < 4; i++) {
         if (!s_dm_path[i][0]) continue;
-        uint8_t *r = heap_caps_malloc(16384, MALLOC_CAP_SPIRAM);
+        const uint32_t sz = s_dm_size[i];        /* (16 KB, or 32 KB for some MODs) */
+        uint8_t *r = sz ? heap_caps_malloc(sz, MALLOC_CAP_SPIRAM) : NULL;
         FILE *f = r ? fopen(s_dm_path[i], "rb") : NULL;
-        bool ok = f && fread(r, 1, 16384, f) == 16384;
+        bool ok = f && fread(r, 1, sz, f) == sz;
         if (f) fclose(f);
-        if (ok && cls_crc32(r, 16384) == s_dm_crc[i]) s_dm_rom[i] = r; else heap_caps_free(r);
+        if (ok && cls_crc32(r, sz) == s_dm_crc[i]) s_dm_rom[i] = r; else heap_caps_free(r);
     }
     FILE *f = fopen(DM_CACHE, "rb");
     DmCacheHdr h;
@@ -5113,7 +5147,7 @@ static void dm_prep_task(void *arg)
     int made = 0;
     for (int i = 0; i < 4 && !s_dm_stop; i++) {
         if (!s_dm_rom[i] || have[i]) continue;
-        bool ok = cls_dm_make(s_dm_rom[i], 3, s_dm_opp + 2 * i * ss, &s_dm_stop) && cls_dm_make(s_dm_rom[i], 4, s_dm_opp + (2 * i + 1) * ss, &s_dm_stop);
+        bool ok = cls_dm_make(s_dm_rom[i], s_dm_size[i], 3, s_dm_opp + 2 * i * ss, &s_dm_stop) && cls_dm_make(s_dm_rom[i], s_dm_size[i], 4, s_dm_opp + (2 * i + 1) * ss, &s_dm_stop);
         if (!ok) { if (!s_dm_stop) ESP_LOGW(TAG, "Digimon battles: could not build the opponents from %s", s_dm_path[i]); continue; }
         have[i] = true; made += 2;
         /* kept on the SD card after each ROM (a short game does not lose what was built) */
@@ -5153,6 +5187,12 @@ static void dm_end(void)                       /* (game stop, emulator stopped) 
     s_dm_ready = false;
     for (int i = 0; i < 4; i++) { heap_caps_free(s_dm_rom[i]); s_dm_rom[i] = NULL; }
     heap_caps_free(s_dm_opp); s_dm_opp = NULL;
+}
+static char s_pm_bios_path[160];               /* the Pokemon mini BIOS on the SD card (cls_scan; "" = none: PokeMini's free one) */
+static uint8_t *s_pm_bios_buf;
+static uint32_t cls_task_stack(void)          /* (PokeMini needs more stack than the other classic cores) */
+{
+    return s_cls_info && s_cls_info->kind == CLS_PMINI ? 8192 : 4096;
 }
 static void cls_emu_task(void *arg)
 {
@@ -5200,10 +5240,11 @@ static void cls_emu_task(void *arg)
         if (s_cls_info->motion) {
             /* (2026-12-07) Tamaotch's shake activity: the motion sensor runs only while the game is in it (powered
              * down again 2 s after), read every ~8 ms; a shake while the game listens becomes a burst of switch
-             * pulses (classic_game.c cls_shake). A and C together also shake (no sensor needed). */
+             * pulses (classic_game.c cls_shake). A, B and C together also shake (no sensor needed). */
             const int64_t tn = esp_timer_get_time();
-            if (s_cls_info->motion == CLS_MOT_DTECT) {
-                /* D-Tector: the sensor runs the whole game (steps count also with the screen off), ~100 samples/s */
+            if (s_cls_info->motion == CLS_MOT_DTECT || s_cls_info->motion == CLS_MOT_DPOW) {
+                /* D-Tector / D-Power: the sensor runs the whole game (steps count also with the screen off), ~100
+                 * samples/s */
                 static DtSteps st; static unsigned steps;
                 if (!mot_next) { memset(&st, 0, sizeof st); steps = 0; }
                 if (tn >= mot_next) {
@@ -5211,16 +5252,16 @@ static void cls_emu_task(void *arg)
                     int16_t a[3];
                     if (motion_on() && motion_sample(a) && dt_step_sample(&st, tn, a)) {
                         cls_dt_step();
-                        if (++steps <= 3) ESP_LOGI(TAG, "D-Tector: step %u sent to the game", steps);   /* (first few only) */
+                        if (++steps <= 3) ESP_LOGI(TAG, "%s: step %u sent to the game", s_cls_info->name, steps);   /* (first few only) */
                     }
                 }
-                cls_extra(s_dt_touch);
+                if (s_cls_info->motion == CLS_MOT_DTECT) cls_extra(s_dt_touch);
                 goto mot_done;
             }
             if (s_btn_mask != mot_keys) { mot_keys = s_btn_mask; motion_keys(); }
             if (s_cls_info->motion == CLS_MOT_CASE) {
                 /* (2026-12-08, Rurounik's case tap) Angel, Morino, Umino: a tap on the case = the toy's 4th input
-                 * (K03, also A and C together). Sensor on while the game's screen is shown, ~100 samples/s. */
+                 * (K03, also A, B and C together). Sensor on while the game's screen is shown, ~100 samples/s. */
                 static unsigned taps;
                 if (!mot_next) taps = 0;
                 if (s_cls_dark) { if (!mot_idle) mot_idle = tn; else if (tn - mot_idle > 2000000) motion_off(); }
@@ -5251,9 +5292,9 @@ static void cls_emu_task(void *arg)
         }
         if (s_snap_req) { const bool ok_ = cls_snapshot(); s_snap_req = false; s_snap_done = ok_; }   /* (refused during a Friends link) */
         if (s_emu_job) { s_emu_job(s_emu_job_arg); s_emu_job = NULL; s_emu_job_done = true; }
-        if (s_dm_ready) { s_dm_ready = false; cls_dm_set((const uint8_t *const *)s_dm_rom, s_dm_opp); }
+        if (s_dm_ready) { s_dm_ready = false; cls_dm_set((const uint8_t *const *)s_dm_rom, s_dm_size, s_dm_opp); }
         {   int o, e = cls_dm_event(&o);
-            if (e == 1) ESP_LOGI(TAG, "Digimon battle: against a Child (species %d) from the Digimon V%d ROM", 3 + o % 2, 1 + o / 2);
+            if (e == 1) ESP_LOGI(TAG, "Digimon battle: against species %d from the Digimon V%d ROM", o % 16, 1 + o / 16);
             else if (e) ESP_LOGI(TAG, "Digimon battle: link %s", e == 2 ? "finished (the game shows the result)" : "stopped");
         }
         now = esp_timer_get_time();
@@ -5269,7 +5310,7 @@ static void cls_emu_task(void *arg)
          * CLS_NAP_MS and then catch the game time up in one burst, like Meets/On. A key (key_isr), a job or a
          * snapshot wakes it at once; a sound during the burst wakes the screen. Not for the D-Tector (its step
          * counter samples the motion sensor all the time) or while a Digimon battle is on. */
-        if (s_pet_asleep && s_cls_dark && s_cls_info->motion != CLS_MOT_DTECT && cls_dm_status() != 2
+        if (s_pet_asleep && s_cls_dark && s_cls_info->motion != CLS_MOT_DTECT && s_cls_info->kind != CLS_PMINI && cls_dm_status() != 2
             && owed < 2000000LL && !s_emu_job && !s_snap_req && !s_dm_ready && s_emu_running) {
             int64_t n0_ = esp_timer_get_time();
             pm_hold(s_pm_emu, false);
@@ -5296,16 +5337,26 @@ static bool cls_start(const char *path, const char *filename, const ClsInfo *ci)
     if (f) fclose(f);
     if (ok) ok = cls_crc32(s_cls_rom, ci->size) == ci->crc;
     cls_friends_unlimited(s_bump_free);           /* (Friends: before the core starts) */
+    cls_pm_bios(NULL);
+    if (ok && ci->kind == CLS_PMINI) {             /* Pokemon mini: its BIOS, else PokeMini's free BIOS */
+        FILE *bf = s_pm_bios_path[0] ? fopen(s_pm_bios_path, "rb") : NULL;
+        s_pm_bios_buf = bf ? heap_caps_malloc(PMM_BIOS_SIZE, MALLOC_CAP_SPIRAM) : NULL;
+        if (s_pm_bios_buf && (fread(s_pm_bios_buf, 1, PMM_BIOS_SIZE, bf) != PMM_BIOS_SIZE || cls_crc32(s_pm_bios_buf, PMM_BIOS_SIZE) != PMM_BIOS_CRC)) { heap_caps_free(s_pm_bios_buf); s_pm_bios_buf = NULL; }
+        if (bf) fclose(bf);
+        cls_pm_bios(s_pm_bios_buf);
+        ESP_LOGI(TAG, "Pokemon mini: %s", s_pm_bios_buf ? "BIOS from the SD card" : "no BIOS file found - PokeMini's free BIOS");
+    }
     if (!ok || !cls_open(ci, s_cls_rom)) {
         ESP_LOGE(TAG, "Classic %s: could not load %s", ci->name, path);
         heap_caps_free(s_cls_rom); s_cls_rom = NULL;
+        heap_caps_free(s_pm_bios_buf); s_pm_bios_buf = NULL; cls_pm_bios(NULL);
         show_error("CANNOT LOAD ROM", ci->name);
         return false;
     }
     pad_reset();
     s_dt_touch = 0;
     s_fig_name[0] = 0;                            /* (a new game starts without a figure) */
-    if (cls_pad_count() || ci->motion == CLS_MOT_DTECT || ci->kind == CLS_DIGI || (ci->kind == CLS_T7 && ci->size == 786432 && !cls_friends_link())) { s_touch_game = true; touch_enable(true); }   /* Yasashii: its
+    if (cls_pad_count() || ci->motion == CLS_MOT_DTECT || ci->motion == CLS_MOT_DPOW || ci->kind == CLS_PMINI || ci->kind == CLS_DIGI || (ci->kind == CLS_T7 && ci->size == 786432 && !cls_friends_link())) { s_touch_game = true; touch_enable(true); }   /* Yasashii: its
                                                   * buttons can be tapped; D-Tector: light sensor / trigger */
     cpal_load(filename);                          /* PALETTE (before the skin pictures: they use its paper / ink) */
     skin_shell_prepare(filename);                 /* (first: reading it needs ~1.2 MB for a moment, which the 1.54 only
@@ -5313,6 +5364,7 @@ static bool cls_start(const char *path, const char *filename, const ClsInfo *ci)
     skin_classic_load(filename);                  /* the player's own screen / icons pictures, if any */
     s_emu = NULL;
     s_cls = true; s_cls_info = ci;
+    size_tables();                                /* (Pokemon mini: its own whole-number scale) */
     snprintf(s_game_file, sizeof s_game_file, "%s", filename);
     char sp[160]; save_path(sp, sizeof sp, filename, ".sav");
 #if TL_DEVLOG
@@ -5364,7 +5416,7 @@ static bool cls_start(const char *path, const char *filename, const ClsInfo *ci)
     s_emu_running = true;
     s_emu_task_alive = true;
     dm_begin(ci);                                 /* (Digimon: battle opponents, in the background) */
-    xTaskCreatePinnedToCore(cls_emu_task, "cls_task", 4096, NULL, 7, &s_emu_task_h, 1);
+    xTaskCreatePinnedToCore(cls_emu_task, "cls_task", cls_task_stack(), NULL, 7, &s_emu_task_h, 1);
     return true;
 }
 #if TL_DEVLOG || TL_RAMDUMP == 3
@@ -5380,7 +5432,7 @@ static void cls_dm_child_dev(void)                 /* (developer test) Digimon: 
     else ESP_LOGW(TAG, "Digimon (test): could not save first - pet not changed");
     s_emu_running = true;
     s_emu_task_alive = true;
-    xTaskCreatePinnedToCore(cls_emu_task, "cls_task", 4096, NULL, 7, &s_emu_task_h, 1);
+    xTaskCreatePinnedToCore(cls_emu_task, "cls_task", cls_task_stack(), NULL, 7, &s_emu_task_h, 1);
 }
 #endif
 static void cls_restart(void)                      /* RESTART ROM: the toy's reset (its RAM is lost, like taking the battery out) */
@@ -5408,7 +5460,7 @@ static void cls_restart(void)                      /* RESTART ROM: the toy's res
     publish_cycles(0);
     s_emu_running = true;
     s_emu_task_alive = true;
-    xTaskCreatePinnedToCore(cls_emu_task, "cls_task", 4096, NULL, 7, &s_emu_task_h, 1);
+    xTaskCreatePinnedToCore(cls_emu_task, "cls_task", cls_task_stack(), NULL, 7, &s_emu_task_h, 1);
 }
 
 /* Load the ROM and start the emulator. Returns false (after showing why) if it could not. */
@@ -5620,6 +5672,8 @@ static void game_stop(void)
     pad_sprites_free();
     if (s_cls) {
         dm_end(); cls_close(); heap_caps_free(s_cls_rom); s_cls_rom = NULL; s_cls = false; s_cls_scr_on = false;
+        heap_caps_free(s_pm_bios_buf); s_pm_bios_buf = NULL; cls_pm_bios(NULL);
+        size_tables();                            /* (back to the normal tables after a Pokemon mini) */
         ESP_LOGI(TAG, "Classic game ended: PSRAM free %u KB, largest block %u KB",
                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
     }
@@ -6039,6 +6093,39 @@ static void game_loop_run(void)
                 if (t != s_dt_touch) { s_dt_touch = t; if (t) ESP_LOGI(TAG, "D-Tector: %s", t == 16 ? "light sensor" : "trigger"); }
             }
         }
+        if (s_cls && s_cls_info && s_cls_info->motion == CLS_MOT_DPOW) {
+            /* D-Power (Rurounik's design): touch areas are its buttons (top = up, bottom = down, left, right; not the
+             * middle), and a swipe down from the top while the game waits for a card is a card slash, timed by the
+             * swipe itself. Read every ~10 ms, in the 240 x 240 space of his helpers. */
+            static int64_t dp_next; static dp_swipe_state sw;
+            if (now >= dp_next) {
+                dp_next = now + 10000;
+                int px = 0, py = 0;
+                const bool down = s_cls_scr_on && touch_panel(&px, &py);
+                const int x = px / 2, y = py / 2;
+                const uint32_t win = cls_dp_card_window();
+                const uint32_t dur = dp_swipe_tick(&sw, win, down, x, y, now);
+                if (dur && win) { cls_dp_card(dur, win); ESP_LOGI(TAG, "D-Power: card slash (%lu ms)", (unsigned long)(dur / 1000)); }
+                cls_dp_touch(down && !cls_dp_reader() && !sw.blocked && !sw.crossed ? dp_touch_mask(x, y) : 0);
+            }
+        }
+        if (s_cls && s_cls_info && s_cls_info->kind == CLS_PMINI) {
+            /* Pokemon mini (after Rurounik's pmm_touch): a finger near an edge of the screen is the D-pad - the nearest
+             * edge within a third of the screen (up, down, left, right); the middle is nothing */
+            static int64_t pm_next;
+            if (now >= pm_next) {
+                pm_next = now + 8000;
+                int px = 0, py = 0; uint8_t t = 0;
+                if (s_cls_scr_on && touch_panel(&px, &py) && px >= 0 && px < SCR_W && py >= 0 && py < SCR_H) {
+                    int d = px; t = CLS_PM_LEFT;
+                    if (SCR_W - 1 - px < d) { d = SCR_W - 1 - px; t = CLS_PM_RIGHT; }
+                    if (py < d) { d = py; t = CLS_PM_UP; }
+                    if (SCR_H - 1 - py < d) { d = SCR_H - 1 - py; t = CLS_PM_DOWN; }
+                    if (d >= SCR_W / 3) t = 0;
+                }
+                cls_pm_touch(t);
+            }
+        }
         if (s_cls && cls_has_bump()) {               /* Friends Bump: a tap (finger down, then up) while the game waits */
             static int64_t fb_next; static bool fb_down;
             if (now >= fb_next) {
@@ -6104,7 +6191,8 @@ static void game_loop_run(void)
         /* C button: held 2 s = quick menu (game keeps running); tap, then hold 2 s = save and back to the
          * ROM menu. The game also sees the C presses, as before with A. */
         if (c_block) { if (!(s_keys & 4)) c_block = false; }
-        else if ((s_keys & 4) && !(s_cls && fl_busy())) {   /* (not in the middle of a Friends link: C is the game's) */
+        else if ((s_cls ? s_keys == 4 : (s_keys & 4)) && !(s_cls && fl_busy())) {   /* (not in the middle of a Friends link: C
+                                                    * is the game's; classics: C alone, A+C is a chord for the game) */
             if (!c_down_since) {
                 c_double = now - c_last_up < DOUBLE_TAP_MS * 1000LL && c_last_up - c_last_down < DOUBLE_TAP_MS * 1000LL;
                 c_last_down = c_down_since = now;
@@ -6861,8 +6949,18 @@ static bool skin_dir(const char *filename, char *out, size_t n)
     snprintf(base, sizeof base, "%s", filename);
     char *dot = strrchr(base, '.');
     if (dot) *dot = 0;
-    const char *cand[2] = { base, s_loading_name };
-    for (int i = 0; i < 2; i++) {
+    /* (2026-12-13) a patched classic ("P1 EN", "DIGIMON V2 MOD", ..._EN.bin) also uses the original's folder */
+    char base2[64], name2[48];
+    snprintf(base2, sizeof base2, "%s", base);
+    snprintf(name2, sizeof name2, "%s", s_loading_name);
+    size_t l = strlen(base2);
+    if (l > 3 && (base2[l - 3] == '_' || base2[l - 3] == '-' || base2[l - 3] == ' ') && !strcasecmp(base2 + l - 2, "en")) base2[l - 3] = 0;
+    else if (l > 4 && (base2[l - 4] == '_' || base2[l - 4] == '-' || base2[l - 4] == ' ') && !strcasecmp(base2 + l - 3, "mod")) base2[l - 4] = 0;
+    l = strlen(name2);
+    if (l > 3 && !strcmp(name2 + l - 3, " EN")) name2[l - 3] = 0;
+    else if (l > 4 && !strcmp(name2 + l - 4, " MOD")) name2[l - 4] = 0;
+    const char *cand[4] = { base, s_loading_name, base2, name2 };
+    for (int i = 0; i < 4; i++) {
         if (!cand[i][0]) continue;
         snprintf(out, n, "/sdcard/skins/%s", cand[i]);
         struct stat st;
@@ -7512,11 +7610,13 @@ static void rom_order_step(void) { s_rom_order = (s_rom_order + 1) % 3; save_fla
 
 /* CLASSIC TMGC list (2026-12-06): every exact classic dump anywhere in roms/ (roms/ and its folders), found by
  * size and CRC-32. With ROM FOLDERS on AUTO, loose ones are moved into roms/CLASSIC/. */
-typedef struct { char file[64], dir[24]; const ClsInfo *ci; int order; } ClsRom;
+typedef struct { char file[64], dir[24]; const ClsInfo *ci; int order; uint32_t fnv; } ClsRom;
 static int cls_scan(ClsRom *out, int max)
 {
+    s_pm_bios_path[0] = 0;
     static EXT_RAM_BSS_ATTR char subs[17][24];
     int nsub = 1, n = 0; subs[0][0] = 0;
+    cls_mod_reset();
     static EXT_RAM_BSS_ATTR uint8_t buf[16384];   /* (PSRAM: in internal RAM it cost Bluetooth its room, 1.3.0) */
     for (int d = 0; d < nsub && n < max; d++) {
         char dp[64];
@@ -7528,25 +7628,35 @@ static int cls_scan(ClsRom *out, int max)
             if (ent->d_name[0] == '.' || ent->d_name[0] == '_') continue;
             size_t len = strlen(ent->d_name);
             if (ent->d_type == DT_DIR) { if (!d && nsub < 17 && len < sizeof subs[0]) snprintf(subs[nsub++], sizeof subs[0], "%s", ent->d_name); continue; }
-            if (len < 5 || len >= sizeof out[0].file || strcasecmp(ent->d_name + len - 4, ".bin") != 0) continue;
+            if (len < 5 || len >= sizeof out[0].file || (strcasecmp(ent->d_name + len - 4, ".bin") != 0 && strcasecmp(ent->d_name + len - 4, ".min") != 0)) continue;
             char p[160]; struct stat st;
             snprintf(p, sizeof p, "%s/%s", dp, ent->d_name);
+            if (stat(p, &st) == 0 && st.st_size == PMM_BIOS_SIZE) {   /* (the Pokemon mini BIOS: remembered, not listed) */
+                FILE *bf = fopen(p, "rb");
+                const bool bok = bf && fread(buf, 1, PMM_BIOS_SIZE, bf) == PMM_BIOS_SIZE && cls_crc32(buf, PMM_BIOS_SIZE) == PMM_BIOS_CRC;
+                if (bf) fclose(bf);
+                if (bok && !s_pm_bios_path[0]) snprintf(s_pm_bios_path, sizeof s_pm_bios_path, "%s", p);
+                continue;
+            }
             if (stat(p, &st) != 0 || !cls_known_size((uint32_t)st.st_size)) continue;
             FILE *f = fopen(p, "rb");
             if (!f) continue;
-            size_t got = 0, k; uint32_t crc = 0;        /* (2026-12-07: GPL191X dumps are 256 KB - CRC in 16 KB pieces) */
-            while ((k = fread(buf, 1, sizeof buf, f)) > 0) { crc = cls_crc32_add(crc, buf, (uint32_t)k); got += k; }
+            size_t got = 0, k; uint32_t crc = 0, fnv = 0x811c9dc5u;   /* (GPL191X dumps are 256 KB: in 16 KB pieces) */
+            while ((k = fread(buf, 1, sizeof buf, f)) > 0) { crc = cls_crc32_add(crc, buf, (uint32_t)k); fnv = cls_fnv_add(fnv, buf, (uint32_t)k); got += k; }
             fclose(f);
-            const ClsInfo *ci = got == (size_t)st.st_size ? cls_identify(crc, (uint32_t)got) : NULL;
+            /* (2026-12-13: also patched copies - English patches, Digimon MODs - listed as "... MOD") */
+            const ClsInfo *ci = got == (size_t)st.st_size ? cls_identify_file(ent->d_name, crc, fnv, (uint32_t)got) : NULL;
             if (!ci) { ESP_LOGI(TAG, "Classic: %s is not a known dump - skipped", p); continue; }
             bool dup = false;
-            for (int i = 0; i < n; i++) if (out[i].ci == ci || !strcasecmp(out[i].file, ent->d_name)) dup = true;
+            for (int i = 0; i < n; i++) if ((out[i].ci->crc == crc && out[i].fnv == fnv) || !strcasecmp(out[i].file, ent->d_name)) dup = true;
             if (dup) { ESP_LOGW(TAG, "Classic: %s is the same game as a file found earlier - skipped", p); continue; }
             snprintf(out[n].file, sizeof out[n].file, "%s", ent->d_name);
             snprintf(out[n].dir, sizeof out[n].dir, "%s", subs[d]);
-            out[n].ci = ci;
-            out[n].order = 0;
-            for (int k = 0; k < cls_known_count(); k++) if (cls_known(k) == ci) out[n].order = k;
+            out[n].ci = ci; out[n].fnv = fnv;
+            out[n].order = 0;                         /* (a MOD sorts next to its original) */
+            for (int k = cls_known_count() - 1; k >= 0; k--)
+                if (cls_known(k)->crc == ci->crc || (cls_is_mod(ci) && cls_dm_version(ci) >= 0 && cls_dm_version(cls_known(k)) == cls_dm_version(ci))) out[n].order = k;
+            if (cls_is_mod(ci)) ESP_LOGI(TAG, "Classic: %s is a patched %s", p, ci->name);
             n++;
         }
         closedir(dir);
@@ -7563,14 +7673,19 @@ static int cls_scan(ClsRom *out, int max)
             if (rename(from, to) == 0) { snprintf(out[i].dir, sizeof out[i].dir, "CLASSIC"); ESP_LOGI(TAG, "ROM folders: %s -> roms/CLASSIC/", out[i].file); }
         }
     }
-    memset(s_dm_path, 0, sizeof s_dm_path); memset(s_dm_crc, 0, sizeof s_dm_crc);   /* (Digimon battle opponents) */
+    /* Digimon battle opponents, one ROM per version: an exact dump first (V1: the Japanese one before V1 ES), else a
+     * patched one (MOD) */
+    memset(s_dm_path, 0, sizeof s_dm_path); memset(s_dm_crc, 0, sizeof s_dm_crc);
+    int dm_rank[4] = { 99, 99, 99, 99 };
     for (int i = 0; i < n; i++) {
+        const int v = cls_dm_version(out[i].ci);
+        if (v < 0) continue;
         const uint32_t c = out[i].ci->crc;
-        for (int k = 0; k < 4; k++) {
-            if (c != DM_CRC[k] && !(k == 0 && c == DM_CRC_V1ES && s_dm_crc[0] != DM_CRC[0])) continue;
-            snprintf(s_dm_path[k], sizeof s_dm_path[k], "/sdcard/roms/%s%s%s", out[i].dir, out[i].dir[0] ? "/" : "", out[i].file);
-            s_dm_crc[k] = c;
-        }
+        const int rank = cls_is_mod(out[i].ci) ? 2 : (v == 0 && c == DM_CRC_V1ES) ? 1 : 0;
+        if (rank >= dm_rank[v]) continue;
+        dm_rank[v] = rank;
+        snprintf(s_dm_path[v], sizeof s_dm_path[v], "/sdcard/roms/%s%s%s", out[i].dir, out[i].dir[0] ? "/" : "", out[i].file);
+        s_dm_crc[v] = c; s_dm_size[v] = out[i].ci->size;
     }
     /* SETTINGS > ROM ORDER, as in COLOUR TMGC: oldest first / newest first (same year: the table's order) / A-Z */
     for (int i = 1; i < n; i++)
@@ -7586,8 +7701,8 @@ static int cls_scan(ClsRom *out, int max)
 }
 static void classic_menu(void)
 {
-    static EXT_RAM_BSS_ATTR ClsRom roms[24];
-    int n = cls_scan(roms, 24);
+    static EXT_RAM_BSS_ATTR ClsRom roms[64];   /* (was 24: the 25th classic was left out, 2026-12-13) */
+    int n = cls_scan(roms, 64);
     ESP_LOGI(TAG, "Found %d classic ROM(s)", n);
     if (!n) {
         static const char *const L[] = { "NO CLASSIC ROMS FOUND.", "", "PUT THEM IN THE SD CARD'S", "ROMS FOLDER (OR", "ROMS/CLASSIC)." };
@@ -7602,7 +7717,7 @@ static void classic_menu(void)
         while (!(keys_poll() & 6)) vTaskDelay(pdMS_TO_TICKS(10));
         return;
     }
-    static const char *items[24], *years[24];
+    static const char *items[64], *years[64];
     for (int i = 0; i < n; i++) { items[i] = roms[i].ci->name; years[i] = roms[i].ci->year; }   /* year on the highlighted row, as in COLOUR TMGC */
     static int sel;
     if (sel >= n) sel = 0;
@@ -10717,9 +10832,10 @@ static void about_screen(void)
     static const char *const P3[] = { "EMULATOR BASED ON", "TAMAEMU BY MARAGOTCHI", "AND PARAMIX STUDIO", "BY MAMEISE",
                                       "", "FONTS: PRESS START 2P,", "SILKSCREEN (OFL)", "",
                                       "NOT AFFILIATED WITH BANDAI" };
-    static const char *const P4[] = { "CLASSIC TOYS BASED ON", "BRICKEMUPY BY AZYA52", "",
+    static const char *const P4[] = { "CLASSIC TOYS BASED ON", "BRICKEMUPY BY AZYA52",
                                       "CONNECTION V3, TAMA-GO", "AND FRIENDS: EMULATORS", "AND ICONS BY MAMEISE,",
-                                      "TAMA-GO AND FRIENDS", "EMULATOR BASED ON", "TAMAGO BY ASTERICK" };
+                                      "TAMA-GO AND FRIENDS BASED", "ON TAMAGO BY ASTERICK",
+                                      "POKEMON MINI: POKEMINI", "BY JUSTBURN" };   /* (2026-12-13: PokeMini added) */
     static const char *const P5[] = { "SPECIAL THANKS TO", "RUROUNIK", "", "FOR THE CLASSIC TOYS,", "THE MYMEETS BLUETOOTH",
                                       "DESIGN, THE LCD 1.54", "PORT AND MANY MEETS/ON", "SPEED-UP IDEAS" };
     enum { NPG = 5 };

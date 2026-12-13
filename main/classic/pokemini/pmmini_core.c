@@ -4,7 +4,7 @@
 #include "PokeMini.h"
 #include "Hardware.h"
 #include "pmmini_resample.h"
-#include "classic_audio.h"
+#include "../classic_audio.h"   /* (TamaNest: our copy, main/classic) */
 #include "esp_heap_caps.h"
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
@@ -144,7 +144,7 @@ static bool queue_samples(const int16_t *samples,unsigned n){
     portEXIT_CRITICAL(&audio_mux);return loud;
 }
 bool pmm_core_start(uint8_t *rom,const uint8_t *bios){
-    if(core_live||!rom||!bios)return false;
+    if(core_live||!rom)return false;   /* (TamaNest 2026-12-13: bios may be NULL = PokeMini's free BIOS, which PokeMini_Create loads) */
     pmm_synth=(cl_audio){0};pmm_last_amp=0;
     CommandLineInit();CommandLine.forcefreebios=0;CommandLine.updatertc=2;
     CommandLine.sound=MINX_AUDIO_DIRECTPWM;CommandLine.piezofilter=1;
@@ -156,7 +156,7 @@ bool pmm_core_start(uint8_t *rom,const uint8_t *bios){
     core_live=true;
     PM_ROM=rom;PM_ROM_Alloc=0;PM_ROM_Size=PMM_ROM_SIZE;PM_ROM_Mask=PMM_ROM_SIZE-1u;
     NewMulticart();SetMulticart(0);
-    memcpy(PM_BIOS,bios,PMM_BIOS_SIZE);PokeMini_FreeBIOS=0;
+    if(bios){memcpy(PM_BIOS,bios,PMM_BIOS_SIZE);PokeMini_FreeBIOS=0;}
     PokeMini_SetLCDMode(LCDMODE_ANALOG);
     MinxAudio_ChangeEngine(CommandLine.sound);MinxAudio_ChangeFilter(CommandLine.piezofilter);
     PokeMini_Reset(1);pmm_resample_reset(&resampler);

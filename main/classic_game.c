@@ -10,6 +10,9 @@
 #include "classic/t7/tn_6502_api.h"
 #include "classic/t7/tn_t7_port.h"
 #include "classic/friends_link.h"   /* (Friends: the local link, after Rurounik's Friends V8) */
+#include "classic/dpower/dpower_port.h"   /* (D-Power: Rurounik's core, C++) */
+#include "classic/dpower/dpower_input.h"
+#include "classic/pokemini/pmmini_core.h"   /* (Pokemon mini: PokeMini by JustBurn through Rurounik's wrapper) */
 /* (from classic/t7/t7.h; not included whole: its FLAG_* names would clash) */
 uint16_t t7_rtc_sec_addr(void);
 uint8_t t7_ram_read(uint16_t addr);
@@ -65,6 +68,10 @@ static const ClsInfo KNOWN[] = {
     /* Tamagotchi Friends (768 KB) and Tama-Go (640 KB): Paramix Studio's T7 core */
     { "FRIENDS",        "2014", 0xe9b7ab38u, 786432, 3030300, CLS_T7,       false, 246, 186, 210, CLS_CLK_T7,   CLS_ICO_TAMA, 0 },
     { "TAMA-GO",        "2016", 0x57401bedu, 655360, 3030300, CLS_T7,       false, 150, 214, 236, CLS_CLK_T7,   CLS_ICO_TAMA, 0 },
+    /* (2026-12-13) Digimon D-Power EU 1.01: Rurounik's D-Power core; steps, a touch button and card slashes */
+    { "D-POWER",        "2002", 0x44ac8f7cu, 98304,  2200000, CLS_DPOW,     false, 236, 170, 120, CLS_CLK_NONE, CLS_ICO_TAMA, CLS_MOT_DPOW },
+    /* (2026-12-13) Pokemon Breeder mini (2001), the English translation Rurounik's port was made for: PokeMini */
+    { "POKEMON BREEDER", "2001", 0xc0460385u, 524288, 4000000, CLS_PMINI,   false, 150, 190, 230, CLS_CLK_NONE, CLS_ICO_TAMA, 0 },
 };
 #define NKNOWN ((int)(sizeof KNOWN / sizeof KNOWN[0]))
 int cls_known_count(void) { return NKNOWN; }
@@ -84,7 +91,85 @@ uint32_t cls_crc32(const void *p, uint32_t n) { return cls_crc32_add(0, p, n); }
 bool cls_known_size(uint32_t size)
 {
     for (int i = 0; i < NKNOWN; i++) if (KNOWN[i].size == size) return true;
-    return false;
+    return size == 32768;                         /* (32 KB Digimon MODs, cls_identify_mod) */
+}
+/* MODs (2026-12-13, Rurounik's R04): patched ROMs, e.g. the English Tamagotchi patches (same size and even the same
+ * CRC-32 as the original dump, only text/pictures changed) and Digimon English patches (16 KB, or 32 KB using his
+ * bank extension in epson6200.h). A copy of the original's table entry with this file's CRC and " MOD" in the name.
+ * Exact dumps are told from patched copies by a second fingerprint (FNV-1a) of each original. */
+static const struct { uint32_t crc, fnv; } STOCK[] = {
+    { 0x5c864cb1u, 0xef932fa1u }, { 0x15647a14u, 0x1a03e02au }, { 0x9f97539eu, 0xf0a58e57u },   /* P1, P1 Japan, P2 */
+    { 0x87bcb59fu, 0xd1bf093bu }, { 0x647ea772u, 0x4e0b9922u }, { 0xbaae4199u, 0x0809b7fau },   /* Angel, Morino, Umino */
+    { 0xbbf6b4feu, 0x02e0c792u }, { 0x85e4bee9u, 0x9ebaaaf8u },                                 /* Genjintchi, Mothra */
+    { 0xbd56e590u, 0x45f56100u }, { 0x08ffac1bu, 0x58200e73u }, { 0x19a9e54eu, 0x55df2a89u },   /* Digimon V1, V1 JP, V2 */
+    { 0x3000cf30u, 0xd32d442cu }, { 0x27df4fd6u, 0xbcd50a10u },                                 /* Digimon V3, V4 */
+    { 0xa491fb55u, 0x5e1091e3u }, { 0x0549477au, 0xdfea1952u },                                 /* Tamaotch, Yasashii */
+    { 0x00200c10u, 0x718f8e43u }, { 0x09ff669fu, 0xe62f0b58u }, { 0x301f0e87u, 0x01e1cfb3u },   /* Mini 2017, D-Tector, V3 */
+    { 0xe9b7ab38u, 0x09a215b9u }, { 0x57401bedu, 0x76c1f15bu },                                 /* Friends, Tama-Go */
+    { 0x44ac8f7cu, 0xe1caaba3u },                                                               /* D-Power EU 1.01 */
+};
+#define NMOD 32
+static ClsInfo s_mod[NMOD]; static char s_mod_name[NMOD][20]; static int s_nmod;
+void cls_mod_reset(void) { s_nmod = 0; }
+uint32_t cls_fnv_add(uint32_t h, const void *p, uint32_t n)   /* (start with 0x811c9dc5) */
+{
+    const uint8_t *b = p;
+    while (n--) { h ^= *b++; h *= 0x01000193u; }
+    return h;
+}
+static const ClsInfo *mod_copy(const ClsInfo *b, uint32_t crc, uint32_t size, const char *name)
+{
+    if (s_nmod >= NMOD) return NULL;
+    ClsInfo *m = &s_mod[s_nmod];
+    *m = *b; m->crc = crc; m->size = size;
+    snprintf(s_mod_name[s_nmod], sizeof s_mod_name[0], "%s", name);
+    m->name = s_mod_name[s_nmod++];
+    return m;
+}
+static const char *mod_tag(const char *file)   /* "EN" for an English patch named so (..._EN.bin, ...english...) */
+{
+    char low[96]; size_t n = 0;
+    for (; file[n] && n < sizeof low - 1; n++) low[n] = (char)((file[n] >= 'A' && file[n] <= 'Z') ? file[n] + 32 : file[n]);
+    low[n] = 0;
+    char *dot = strrchr(low, '.'); if (dot) *dot = 0;
+    n = strlen(low);
+    if (strstr(low, "english") || (n >= 3 && (low[n - 3] == '_' || low[n - 3] == '-' || low[n - 3] == ' ') && low[n - 2] == 'e' && low[n - 1] == 'n'))
+        return "EN";
+    return "MOD";
+}
+const ClsInfo *cls_identify_file(const char *file, uint32_t crc, uint32_t fnv, uint32_t size)
+{
+    const ClsInfo *ci = cls_identify(crc, size);
+    if (ci) {
+        for (size_t i = 0; i < sizeof STOCK / sizeof STOCK[0]; i++)
+            if (STOCK[i].crc == crc && STOCK[i].fnv != fnv) {
+                char nm[24]; snprintf(nm, sizeof nm, "%s %s", ci->name, mod_tag(file));
+                return mod_copy(ci, crc, size, nm);
+            }
+        return ci;
+    }
+    /* a Digimon patch with another CRC: by file name ("digimon" ... "v1".."v4") */
+    if (size != 16384 && size != 32768) return NULL;
+    char low[96]; size_t n = 0;
+    for (; file[n] && n < sizeof low - 1; n++) low[n] = (char)((file[n] >= 'A' && file[n] <= 'Z') ? file[n] + 32 : file[n]);
+    low[n] = 0;
+    const char *d = strstr(low, "digimon");
+    if (!d) return NULL;
+    int ver = -1;
+    for (const char *q = d + 7; *q && q[1]; q++) if (*q == 'v' && q[1] >= '1' && q[1] <= '4') { ver = q[1] - '1'; break; }
+    if (ver < 0) return NULL;
+    static const uint32_t base_crc[4] = { 0xbd56e590u, 0x19a9e54eu, 0x3000cf30u, 0x27df4fd6u };
+    const ClsInfo *b = NULL;
+    for (int i = 0; i < NKNOWN; i++) if (KNOWN[i].crc == base_crc[ver]) b = &KNOWN[i];
+    if (!b) return NULL;
+    char nm[24]; snprintf(nm, sizeof nm, "DIGIMON V%d %s", ver + 1, mod_tag(file));
+    return mod_copy(b, crc, size, nm);
+}
+bool cls_is_mod(const ClsInfo *ci) { return ci >= s_mod && ci < s_mod + NMOD; }
+int cls_dm_version(const ClsInfo *ci)          /* Digimon V1..V4 -> 0..3, else -1 */
+{
+    if (!ci || ci->kind != CLS_DIGI || strncmp(ci->name, "DIGIMON V", 9) || ci->name[9] < '1' || ci->name[9] > '4') return -1;
+    return ci->name[9] - '1';
 }
 const ClsInfo *cls_identify(uint32_t crc, uint32_t size)
 {
@@ -102,6 +187,19 @@ static unsigned s_hz;
 static uint32_t s_rows[16]; static uint8_t s_icons; static bool s_force = true;
 static uint16_t *s_sk_bg;                       /* PSRAM: the player's screen picture (NULL = plain) */
 static uint16_t s_sk_icons[8][16]; static bool s_sk_has_icons, s_keyed;
+/* D-Power (CLS_DPOW): the core keeps its state itself (dpower_port.cpp); s_dp = open, s_dsnap = its save copy */
+static bool s_dp;
+static uint8_t *s_dsnap;
+static uint8_t s_dpix[512];
+static void dp_reset_inputs(void);
+/* Pokemon mini (CLS_PMINI): PokeMini keeps its state itself; s_pm = open, s_pm_bad = it stopped (bad timing / opcode),
+ * s_pmsnap = its save copy, s_pmfr = the last frame shown (darkness 0..255 per pixel), s_pmwk = the frame being made */
+static bool s_pm, s_pm_bad, s_pm_new;
+static uint8_t *s_pmsnap, *s_pmfr, *s_pmwk;
+static const uint8_t *s_pm_bios;
+static uint64_t s_pm_frames;
+static uint8_t s_pm_touch, s_pm_keys;
+static int s_pm_n = 96;
 /* GPL191X toys (CLS_MINI, CLS_DTECT): the core keeps its state itself (mini191x.c, ~1 KB); s_g = one is open */
 static bool s_g;
 static uint8_t *s_gsnap;                        /* PSRAM: copy for saving */
@@ -217,6 +315,25 @@ bool cls_open(const ClsInfo *ci, const uint8_t *rom)
         cls_rebase();
         return true;
     }
+    if (ci->kind == CLS_PMINI) {
+        s_pmsnap = CLS_ALLOC_BIG(PMM_STATE_SIZE); s_pmfr = CLS_ALLOC_BIG(PMM_PIXELS); s_pmwk = CLS_ALLOC_BIG(PMM_PIXELS);
+        if (!s_pmsnap || !s_pmfr || !s_pmwk) { cls_close(); return false; }
+        s_ci = ci; s_rom = rom;
+        if (!pmm_core_start((uint8_t *)rom, s_pm_bios)) { cls_close(); return false; }   /* (it uses the ROM in place) */
+        s_pm = true; s_pm_bad = false;
+        pmm_audio_enable(true);
+        cls_rebase();
+        return true;
+    }
+    if (ci->kind == CLS_DPOW) {
+        s_dsnap = CLS_ALLOC_BIG(dp_state_size());
+        if (!s_dsnap) return false;
+        s_ci = ci; s_rom = rom;
+        if (!dp_init(rom, ci->size)) { cls_close(); return false; }
+        s_dp = true;
+        cls_rebase();
+        return true;
+    }
     if (gpl(ci)) {
         s_gsnap = CLS_ALLOC_BIG(mini_state_size());
         if (!s_gsnap) return false;
@@ -241,6 +358,10 @@ void cls_close(void)
     CLS_FREE(s_c); s_c = NULL;
     CLS_FREE(s_snap); s_snap = NULL;
     CLS_FREE(s_gsnap); s_gsnap = NULL; s_g = false;
+    if (s_dp) dp_release();
+    CLS_FREE(s_dsnap); s_dsnap = NULL; s_dp = false;
+    if (s_pm) pmm_core_stop();
+    CLS_FREE(s_pmsnap); CLS_FREE(s_pmfr); CLS_FREE(s_pmwk); s_pmsnap = s_pmfr = s_pmwk = NULL; s_pm = false;
     CLS_FREE(s_vsnap); s_vsnap = NULL; s_v3 = false;
     if (s_t7) { fl_cpu_stop(); fig_drop(); t7_snd_set_mode(0); t7_release(); tn_t7_bind(NULL, 0); }
     CLS_FREE(s_tsnap); s_tsnap = NULL; s_t7 = false;
@@ -258,16 +379,22 @@ static uint64_t s_ct_until;
  * themselves; nothing is decided or written by TamaNest. The opponent is not saved. main.c builds the opponents
  * in the background (cls_dm_make) and hands them over with cls_dm_set once they are ready. */
 static volatile uint8_t s_dm_req;          /* a touch asked for a battle */
+#ifdef CLS_HOST
+static uint32_t cls_rng(void) { static uint32_t x = 2463534242u; x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; }
+#else
+#include "esp_random.h"
+static uint32_t cls_rng(void) { return esp_random(); }
+#endif
 static volatile int s_dm_ev, s_dm_opp;     /* last event for main.c's log: 1 started, 2 finished, 3 stopped */
 unsigned cls_dm_state_size(void) { return sizeof(ep_state); }
-bool cls_dm_make(const uint8_t *rom, unsigned species, void *out_state, volatile bool *stop)
+bool cls_dm_make(const uint8_t *rom, uint32_t size, unsigned species, void *out_state, volatile bool *stop)
 {
     ep_state *out = out_state;
     /* Rurounik's dm_matrix.c fixture: power on, set the clock (B, A+C, A, B, C), let the egg hatch and grow (420 s),
      * make it a Child of the given species with energy, then battle menu > connect (A x4, B) */
     ep_cpu *c = CLS_ALLOC_BIG(sizeof *c);
     if (!c) return false;
-    ep_reset(c, rom);
+    ep_reset_profile(c, rom, size, EP_OSC3);
     static const struct { uint16_t ms; uint8_t keys; } S[] = {
         {1000,0}, {100,2},{200,0}, {100,5},{200,0}, {100,4},{200,0}, {100,2},{200,0}, {100,1},{200,0} };
     bool ok = true;
@@ -300,7 +427,7 @@ bool cls_dm_make(const uint8_t *rom, unsigned species, void *out_state, volatile
     CLS_FREE(c);
     return ok;
 }
-void cls_dm_set(const uint8_t *const roms[4], const void *opp8)
+void cls_dm_set(const uint8_t *const roms[4], const uint32_t sizes[4], const void *opp8)
 {
     const ep_state *opp = opp8;
     if (!s_c || !s_ci || s_ci->kind != CLS_DIGI) return;
@@ -308,14 +435,20 @@ void cls_dm_set(const uint8_t *const roms[4], const void *opp8)
     if (!s_dm) return;
     memset(s_dm, 0, sizeof *s_dm);
     for (int i = 0; i < 4; i++) {
-        s_dm->roms[i] = (uint8_t *)roms[i];
+        s_dm->roms[i] = (uint8_t *)roms[i]; s_dm->rom_sizes[i] = roms[i] ? sizes[i] : 0;
         if (roms[i]) { cl_dm_opponents[2 * i] = opp[2 * i]; cl_dm_opponents[2 * i + 1] = opp[2 * i + 1]; }
     }
+    /* (R04) the player's version; MODs with the role-swap routine draw an opponent of another version with that
+     * version's own sprite (dm_cross_sprite.h) */
+    int v = cls_dm_version(s_ci);
+    s_dm->player_version = (uint8_t)(v < 0 ? 0 : v);
+    dm_sprite_configure(&s_dm->sprite, s_c, s_dm->player_version);
 }
 int cls_dm_status(void)                   /* 0 no battle possible, 1 waiting for a connection, 2 battling */
 {
     if (!s_dm || !s_c) return 0;
-    return s_dm->active ? 2 : cl_dm_waiting(&s_c->s) ? 1 : 0;
+    return s_dm->active || cl_dm_battling(&s_c->s) ? 2 : cl_dm_waiting(&s_c->s) ? 1 : 0;   /* (R04: the battle
+                                                    * animation goes on after the link ends: keep the screen on) */
 }
 void cls_dm_request(void) { s_dm_req = 1; }
 bool cls_dm_test_child(void)              /* (developer test) the battle fixture's poke: a Child (species 3) with energy */
@@ -326,14 +459,17 @@ bool cls_dm_test_child(void)              /* (developer test) the battle fixture
 }
 #ifdef CLS_HOST
 void dmtest_poke(void) { cls_dm_test_child(); }   /* (Mac test only) */
+void dmtest_info(void) { if (s_dm) printf("  player V%u, sprite configured %d engaged %d draws %u failures %u, pc %04x ram4 %u ram11 %u\n", s_dm->player_version + 1, s_dm->sprite.configured, s_dm->sprite.engaged, (unsigned)s_dm->sprite.draws, (unsigned)s_dm->sprite.failures, s_c->s.pc, s_c->s.ram[4] & 15, s_c->s.ram[11] & 15); }
 #endif
 int cls_dm_event(int *opp) { int e = s_dm_ev; s_dm_ev = 0; if (opp) *opp = s_dm_opp; return e; }
 static void cls_rebase(void)
 {
     if (s_dm && s_dm->active) cl_dm_end(s_dm, s_c, false);
     s_dm_req = 0;
-    s_base = s_g || s_v3 || s_t7 ? 0 : s_c->s.ticks; s_us = 0; s_tcyc = 0;
-    s_hz = s_t7 ? t7_snd_tone_hz(NULL) : s_v3 ? v3_tone_hz() : s_g ? mini_tone() : ep_hz(s_c);
+    s_base = s_g || s_v3 || s_t7 || s_dp || s_pm ? 0 : s_c->s.ticks; s_us = 0; s_tcyc = 0;
+    s_hz = s_pm ? 0 : s_t7 ? t7_snd_tone_hz(NULL) : s_v3 ? v3_tone_hz() : s_g ? mini_tone() : s_dp ? dp_tone() : ep_hz(s_c);
+    s_pm_frames = 0; s_pm_keys = 0xff;
+    dp_reset_inputs();
     s_force = true; s_sh_left = 0; s_keys_prev = 0; s_ct_req = 0; s_ct_until = 0; s_gkeys = 0; cls_clock_follow_reset(); dt_reset_inputs();
 }
 void cls_reset(void)
@@ -349,6 +485,16 @@ void cls_reset(void)
     if (s_g) {
         s_g = s_ci->kind == CLS_DTECT ? dt_init(s_rom, s_ci->size) : mini_init(s_rom, s_ci->size);
         if (s_g) cls_rebase();
+        return;
+    }
+    if (s_dp) {
+        s_dp = dp_init(s_rom, s_ci->size);
+        if (s_dp) cls_rebase();
+        return;
+    }
+    if (s_pm) {                                       /* the BIOS's soft reset: its clock, RAM and EEPROM stay */
+        if (pmm_core_restart()) { s_pm_bad = false; pmm_audio_enable(true); }
+        cls_rebase();
         return;
     }
     if (!s_c) return;
@@ -402,9 +548,11 @@ static unsigned map_keys(uint8_t k)
         for (int i = 0; i < 6; i++) if (pad & (1u << i)) v |= PAD_K[i];
         return v;
     }
-    if (s_ci->motion == CLS_MOT_OTCH && (k & 5) == 5) return 0;   /* A and C together = a shake (cls_run_us) */
-    /* A B C -> the toy's K02 K01 K00; a "tap" toy's 4th input (K03) is A and C together */
-    if (s_ci->tap && (k & 5) == 5) return 8;
+    /* (2026-12-13, Rurounik's R04 "native chords") A+C and A+B reach the toy as real two-button presses (the games use
+     * them, e.g. A+C for the sound); all three together are the 4th input instead: Tamaotch's shake (cls_run_us),
+     * the "tap" toys' K03 */
+    if (s_ci->motion == CLS_MOT_OTCH && k == 7) return 0;
+    if (s_ci->tap && k == 7) return 8;
     return (unsigned)(((k & 1) << 2) | (k & 2) | ((k & 4) >> 2));
 }
 /* GPL191X: the core counts time in ticks of 1/1024 oscillator cycle. Run in pieces of GPL_PIECE_US so buzzer
@@ -504,15 +652,75 @@ static void t7_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsig
         if (t7_is_friends()) fb_tick();
     }
 }
+/* D-Power (2026-12-13, after Rurounik's Vintage Classics adapter): A B C = its left / down / right buttons, a touch on
+ * the top of the screen = up (cls_dp_touch); steps (cls_dt_step) are a 50 ms pulse on its step input when the game
+ * has the input set up; a card slash (cls_dp_card) is replayed with the swipe's own duration while the game reads
+ * cards. Run in pieces of DP_PIECE_US for the buzzer; the input helpers count in quarter microseconds. */
+#define DP_PIECE_US 500
+static dp_input_state s_dpin;
+static uint8_t s_dp_touch, s_dp_keys;
+static volatile uint32_t s_dp_card, s_dp_card_ep;   /* a slash waiting (us) for card window s_dp_card_ep */
+static volatile uint32_t s_dp_window, s_dp_serial;  /* the card window open now (0 = none); a number per window */
+static volatile bool s_dp_reader;                    /* the game is in a card routine (no touch buttons then) */
+static void dp_reset_inputs(void) { memset(&s_dpin, 0, sizeof s_dpin); s_dp_touch = 0; s_dp_keys = 0; s_dp_card = 0; s_dp_window = 0; s_dp_reader = false; }
+void cls_dp_touch(uint8_t bits) { s_dp_touch = bits & (DP_LEFT | DP_DOWN | DP_RIGHT | DP_UP); }
+void cls_dp_card(uint32_t us, uint32_t window) { s_dp_card_ep = window; s_dp_card = us; }
+uint32_t cls_dp_card_window(void) { return s_dp ? s_dp_window : 0; }
+bool cls_dp_reader(void) { return s_dp && s_dp_reader; }
+static void dp_run_us_keys(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz))
+{
+    while (us) {
+        const uint64_t cyc = s_us * 4u;
+        const bool start = s_dt_pend && dp_step_idle(&s_dpin) && dp_step_ready();
+        if (start) s_dt_pend--;
+        const unsigned phase = dp_card_phase();   /* (Rurounik: one numbered window per card wait; a slash counts only
+                                                    * in the window it was made for) */
+        if (phase != DP_CARD_WAIT) s_dp_window = 0;
+        else if (!s_dp_window) { if (!++s_dp_serial) ++s_dp_serial; s_dp_window = s_dp_serial; }
+        s_dp_reader = phase != DP_CARD_IDLE;
+        uint32_t card = 0;
+        if (s_dp_card) { if (s_dp_window && s_dp_card_ep == s_dp_window) card = s_dp_card; s_dp_card = 0; }
+        uint8_t k = (uint8_t)((keys & 7) | (s_dp_reader ? 0 : s_dp_touch));   /* (no touch buttons in the reader) */
+        k = (uint8_t)((k & 15u) | dp_card_tick(&s_dpin, cyc, phase, card, false));
+        k = dp_input_tick(&s_dpin, cyc, k, false, start);
+        if (k != s_dp_keys) { s_dp_keys = k; dp_keys(k); }
+        const uint32_t n = us > DP_PIECE_US ? DP_PIECE_US : us;
+        s_us += n; us -= n;
+        if (!dp_run_us(n)) { s_dp = false; return; }   /* (an opcode the core does not know: stop) */
+        const unsigned hz = dp_tone();
+        if (hz != s_hz) { s_hz = hz; if (tone) tone(s_us * 1000u, hz); }
+    }
+}
+/* Pokemon mini: whole 72 Hz frames as the game time passes; its sound goes to pmmini_core's sample ring (main.c's
+ * audio task reads it), not through tone(). Keys: our A (left) = its B, our B = its A (the buttons sit the same way
+ * round on the toy), C = C; the D-pad comes from the touch screen. */
+void cls_pm_bios(const uint8_t *bios) { s_pm_bios = bios; }
+void cls_pm_touch(uint8_t bits) { s_pm_touch = bits & (CLS_PM_UP | CLS_PM_DOWN | CLS_PM_LEFT | CLS_PM_RIGHT); }
+void cls_pm_layout(int n) { if (n >= 96 && n <= 128 && n != s_pm_n) { s_pm_n = n; s_force = true; } }
+bool cls_is_pmini(void) { return s_pm; }
+static void pm_run_us(uint32_t us, uint8_t keys)
+{
+    const uint8_t k = (uint8_t)((keys & 1 ? 2 : 0) | (keys & 2 ? 1 : 0) | (keys & 4 ? 4 : 0) | s_pm_touch);
+    if (k != s_pm_keys) { s_pm_keys = k; pmm_core_keys(k); }
+    s_us += us;
+    const uint64_t due = s_us * 72u / 1000000u;
+    while (!s_pm_bad && s_pm_frames < due) {
+        if (pmm_core_frame(s_pmwk) < 0) { s_pm_bad = true; break; }
+        s_pm_frames++;
+        if (memcmp(s_pmwk, s_pmfr, PMM_PIXELS)) { memcpy(s_pmfr, s_pmwk, PMM_PIXELS); s_pm_new = true; }
+    }
+}
 void cls_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz))
 {
+    if (s_pm) { pm_run_us(us, keys); return; }
+    if (s_dp) { dp_run_us_keys(us, keys, tone); return; }
     if (s_t7) { t7_run_us(us, keys, tone); return; }
     if (s_v3) { v3_run_us(us, keys, tone); return; }
     if (s_g) { gpl_run_us(us, keys, tone); return; }
     if (!s_c) return;
     unsigned base = map_keys(keys);
     if (s_ci->motion == CLS_MOT_OTCH) {
-        if ((keys & 5) == 5 && (s_keys_prev & 5) != 5) cls_shake();
+        if (keys == 7 && s_keys_prev != 7) cls_shake();
         else if (base) s_sh_left = 0;                               /* a button press ends a shake */
     }
     if (s_ci->motion == CLS_MOT_CASE) {           /* (case tap: a contact on K03 for 80 ms of game time; any key ends it) */
@@ -528,7 +736,7 @@ void cls_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz
             s_dm_req = 0;
             if (!keys) {
                 ep_keys(s_c, 0);
-                if (cl_dm_start(s_dm, s_c, (uint32_t)(s_c->s.ticks ^ (s_c->s.ticks >> 23)))) { s_dm_ev = 1; s_dm_opp = s_dm->choice; }
+                if (cl_dm_start(s_dm, s_c, cls_rng)) { s_dm_ev = 1; s_dm_opp = s_dm->peer_version * 16 + s_dm->peer_species; }
             }
         }
         if (s_dm->active) base &= 1u;          /* (during the battle only C reaches the game: its cancel) */
@@ -553,16 +761,17 @@ void cls_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz
             }
         }
         if (s_ct_until && s_c->s.ticks >= s_ct_until) { s_ct_until = 0; ep_keys(s_c, base); }
-        if (s_dm && s_dm->active) {
+        if (s_dm) {                               /* (not linked: the cross-version sprite helper, else a plain step) */
+            const bool was = s_dm->active;
             cl_dm_step(s_dm, s_c);
-            if (!s_dm->active) s_dm_ev = s_dm->success ? 2 : 3;
+            if (was && !s_dm->active) s_dm_ev = s_dm->success ? 2 : 3;
         } else ep_step(s_c);
         unsigned hz = ep_hz(s_c);
         if (hz != s_hz) { s_hz = hz; if (tone) tone(ep_profile_ns(s_c->s.ticks - s_base, s_ci->osc3), hz); }
         if (s_c->s.illegal) break;
     }
 }
-uint64_t cls_time_ns(void) { return s_g || s_v3 || s_t7 ? s_us * 1000u : s_c ? ep_profile_ns(s_c->s.ticks - s_base, s_ci->osc3) : 0; }
+uint64_t cls_time_ns(void) { return s_g || s_v3 || s_t7 || s_dp || s_pm ? s_us * 1000u : s_c ? ep_profile_ns(s_c->s.ticks - s_base, s_ci->osc3) : 0; }
 unsigned cls_tone_hz(void) { return s_hz; }
 
 /* ---- The game's own clock (see CLS_CLK_* in classic_game.h) ---- */
@@ -718,7 +927,7 @@ bool cls_clock_follow(int board, int *was)
     return true;
 }
 static bool v3_screen_on(void) { int m; v3_vram(&m); return m != 0; }
-bool cls_screen_on(void) { return s_t7 ? true : s_v3 ? v3_screen_on() : s_g ? dt_lcd_on() : s_c && !(s_c->s.io[0x71] & 8); }
+bool cls_screen_on(void) { return s_pm ? true : s_dp ? dp_lcd_on() : s_t7 ? true : s_v3 ? v3_screen_on() : s_g ? dt_lcd_on() : s_c && !(s_c->s.io[0x71] & 8); }
 
 /* ---- The picture: the toy's LCD drawn on the 128x128 game screen. 32x16 dots at a 4 px pitch (3x3 dot,
  * 1 px gap) in the middle (y 32..95), four icons above and four below (16x16, our own art). Dots and icons
@@ -1000,14 +1209,40 @@ static bool t7_picture(uint16_t *pic)
     for (int k = 0; k < 10; k++) px_icon(pic, art[k], PX_IX(k), k < 5 ? 6 : 101, cur[48 * 31 + k]);
     return true;
 }
+/* Pokemon mini: the 96x64 screen in shades, placed so main.c's size tables scale it by a whole number (see
+ * cls_pm_layout); shades run paper -> ink (or through the PALETTE's four tones) */
+static bool pm_picture(uint16_t *pic)
+{
+    static uint16_t lut[256];
+    if (!s_force && !s_pm_new) return false;
+    if (s_force) {
+        for (int v = 0; v < 256; v++) {
+            if (s_pal4) { const int t = v * 3, seg = t / 255 < 3 ? t / 255 : 2; lut[v] = mix565(s_pal[seg + 1], s_pal[seg], t - seg * 255, 255); }
+            else lut[v] = mix565(INK, PAPER, v, 255);
+        }
+        for (int i = 0; i < 128 * 128; i++) pic[i] = PAPER;
+    }
+    s_force = false; s_pm_new = false;
+    const int cx = (s_pm_n - 96) / 2, cy = (s_pm_n - 64) / 2;
+    for (int y = 0; y < 64; y++) {
+        uint16_t *q = &pic[(cy + y) * 128 + cx];
+        const uint8_t *f = &s_pmfr[y * 96];
+        for (int x = 0; x < 96; x++) q[x] = lut[f[x]];
+    }
+    return true;
+}
 bool cls_picture(uint16_t *pic)
 {
+    if (s_pm) return pm_picture(pic);
     if (s_t7) return t7_picture(pic);
     if (s_v3) return v3_picture(pic);
     if (s_g) return gpl_picture(pic);
-    if (!s_c) return false;
-    uint32_t rows[16]; uint8_t icons;
-    if (s_ci->kind == CLS_YAS) { uint8_t l; ep_frame_yas(s_c, rows, &l); icons = (uint8_t)((l ^ 0x3f) & 0x3f); }   /* lamps */
+    if (!s_c && !s_dp) return false;
+    uint32_t rows[16]; uint8_t icons = 0;
+    if (s_dp) {                                  /* D-Power: 32x16 dots like the Digimon, no icons */
+        dp_display(s_dpix);
+        for (int y = 0; y < 16; y++) { uint32_t b = 0; for (int x = 0; x < 32; x++) if (s_dpix[y * 32 + x]) b |= 1u << x; rows[y] = b; }
+    } else if (s_ci->kind == CLS_YAS) { uint8_t l; ep_frame_yas(s_c, rows, &l); icons = (uint8_t)((l ^ 0x3f) & 0x3f); }   /* lamps */
     else if (s_ci->kind == CLS_DIGI) ep_frame_digimon(s_c, rows, &icons);
     else ep_frame(s_c, s_ci->kind == CLS_TAMA_ALT, rows, &icons);
     if (!s_force && icons == s_icons && !memcmp(rows, s_rows, sizeof rows)) return false;
@@ -1033,6 +1268,7 @@ bool cls_picture(uint16_t *pic)
                 fill(pic, x * 4, 32 + y * 4, 3, 3, (rows[y] >> x) & 1 ? INK : GHOST);
     }
     if (s_ci->kind == CLS_YAS) { s_lamps = icons; return true; }   /* (no LCD icons; the buttons are drawn by main.c) */
+    if (s_dp) return true;
     const uint16_t (*art)[16] = cls_icon_art();
     for (int k = 0; k < 8; k++) {
         int ox = (k & 3) * 32 + 8, oy = k < 4 ? 8 : 104;
@@ -1055,6 +1291,8 @@ typedef struct { uint32_t magic, version, rom_crc, size; } ClsHdr;
 bool cls_snapshot(void)
 {
     if (s_g) { if (!s_gsnap) return false; mini_save(s_gsnap); return true; }
+    if (s_dp) { if (!s_dsnap) return false; dp_save(s_dsnap); return true; }
+    if (s_pm) return s_pmsnap && !s_pm_bad && pmm_core_save(s_pmsnap);
     if (s_v3) { if (!s_vsnap) return false; v3_state_save(s_vsnap); return true; }
     if (s_t7) {
         if (fl_busy()) return false;               /* (Friends: not in the middle of a link; it saves itself after) */
@@ -1078,9 +1316,9 @@ void cls_friends_unlimited(bool on) { s_fl_unlimited = on; if (s_t7) fl_set_unli
 bool cls_write_snapshot(const char *path)
 {
     if (!s_ci) return false;
-    const bool g = gpl(s_ci), v = s_ci->kind == CLS_V3, t = s_ci->kind == CLS_T7;
-    const void *data = t ? (const void *)s_tsnap : v ? (const void *)s_vsnap : g ? (const void *)s_gsnap : (const void *)s_snap;
-    const uint32_t size = t ? T7_SAVE_SIZE : v ? v3_state_size() : g ? mini_state_size() : (uint32_t)sizeof(ep_state);
+    const bool g = gpl(s_ci), v = s_ci->kind == CLS_V3, t = s_ci->kind == CLS_T7, d = s_ci->kind == CLS_DPOW, m = s_ci->kind == CLS_PMINI;
+    const void *data = m ? (const void *)s_pmsnap : d ? (const void *)s_dsnap : t ? (const void *)s_tsnap : v ? (const void *)s_vsnap : g ? (const void *)s_gsnap : (const void *)s_snap;
+    const uint32_t size = m ? PMM_STATE_SIZE : d ? dp_state_size() : t ? T7_SAVE_SIZE : v ? v3_state_size() : g ? mini_state_size() : (uint32_t)sizeof(ep_state);
     if (!data) return false;
     char tmp[200];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -1093,6 +1331,38 @@ bool cls_write_snapshot(const char *path)
     if (!ok) { remove(tmp); return false; }
     remove(path);
     return rename(tmp, path) == 0;
+}
+static bool dp_load_file(const char *path)
+{
+    if (!s_dsnap) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    ClsHdr h; uint32_t crc = 0;
+    const uint32_t size = dp_state_size();
+    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == CLS_MAGIC && h.version == 1 && (h.rom_crc == s_ci->crc || cls_is_mod(s_ci))
+              && h.size == size && fread(s_dsnap, size, 1, f) == 1 && fread(&crc, 4, 1, f) == 1
+              && crc == cls_crc32(s_dsnap, size);
+    fclose(f);
+    if (!ok || !dp_load(s_dsnap, size)) return false;   /* (dp_load checks the state itself too) */
+    cls_rebase();
+    return true;
+}
+static bool pm_load_file(const char *path)
+{
+    if (!s_pmsnap) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    ClsHdr h; uint32_t crc = 0;
+    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == CLS_MAGIC && h.version == 1 && (h.rom_crc == s_ci->crc || cls_is_mod(s_ci))
+              && h.size == PMM_STATE_SIZE && fread(s_pmsnap, PMM_STATE_SIZE, 1, f) == 1 && fread(&crc, 4, 1, f) == 1
+              && crc == cls_crc32(s_pmsnap, PMM_STATE_SIZE);
+    fclose(f);
+    if (!ok || !pmm_core_load(s_pmsnap)) return false;   /* (pmm_core_load checks the state itself too; its clock and
+                                                          * EEPROM come from the save) */
+    pmm_core_keys(0);
+    s_pm_bad = false;
+    cls_rebase();
+    return true;
 }
 static bool gpl_load(const char *path)
 {
@@ -1153,14 +1423,34 @@ bool cls_load(const char *path)
     if (s_t7) return t7_load(path);
     if (s_v3) return v3_load(path);
     if (s_g) return gpl_load(path);
+    if (s_dp) return dp_load_file(path);
+    if (s_pm) return pm_load_file(path);
     if (!s_c || !s_snap) return false;
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     ClsHdr h; uint32_t crc = 0;
-    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == CLS_MAGIC && h.version == 1 && h.rom_crc == s_ci->crc
+    /* (a MOD keeps its pet when the patch file is replaced by a newer one: no ROM CRC check for those) */
+    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == CLS_MAGIC && h.version == 1 && (h.rom_crc == s_ci->crc || cls_is_mod(s_ci))
               && h.size == sizeof(ep_state) && fread(s_snap, sizeof *s_snap, 1, f) == 1 && fread(&crc, 4, 1, f) == 1
-              && crc == cls_crc32(s_snap, sizeof *s_snap) && s_snap->pc < 0x2000 && !s_snap->illegal;
+              && crc == cls_crc32(s_snap, sizeof *s_snap);
+    if (!ok) {
+        /* (2026-12-13) saves from Rurounik's Vintage Classics engine: Digimon = the bare state (filename-based), others
+         * "TCS1" (magic, version, ROM CRC, sequence, size, CRC) + the state */
+        struct { uint32_t magic, version, rom_crc, sequence, size, crc; } t;
+        long len = (fseek(f, 0, SEEK_END) == 0) ? ftell(f) : -1;
+        if (len == (long)sizeof(ep_state))
+            ok = fseek(f, 0, SEEK_SET) == 0 && fread(s_snap, sizeof *s_snap, 1, f) == 1;
+        else if (len == (long)(sizeof t + sizeof(ep_state)))
+            ok = fseek(f, 0, SEEK_SET) == 0 && fread(&t, sizeof t, 1, f) == 1 && t.magic == 0x31534354u && t.version == 1
+                 && t.size == sizeof(ep_state) && (t.rom_crc == s_ci->crc || cls_is_mod(s_ci))
+                 && fread(s_snap, sizeof *s_snap, 1, f) == 1 && t.crc == cls_crc32(s_snap, sizeof *s_snap);
+        if (ok) {
+            const ep_state *q = s_snap;
+            ok = q->npc < (s_ci->size == 32768 ? 0x4000 : 0x2000) && q->a < 16 && q->b < 16 && q->f < 16 && q->halt < 2;
+        }
+    }
     fclose(f);
+    ok = ok && s_snap->pc < (s_ci->size == 32768 ? 0x4000 : 0x2000) && !s_snap->illegal;
     if (!ok) return false;
     s_c->s = *s_snap;
     ep_keys(s_c, 0);

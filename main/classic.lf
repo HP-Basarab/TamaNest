@@ -7,3 +7,4 @@ entries:
     t7_eeprom (extram_bss)
     tn_t7_port (extram_bss)
     t7_sound (extram_bss)
+    CommandLine (extram_bss)
