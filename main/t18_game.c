@@ -101,6 +101,33 @@ static void find_away(const uint8_t *const blk[128])
     ESP_LOGI(TAG, "Meets/On: outing menu not found (no away detection)");
 }
 uint32_t t18g_home_byte(void) { return s_home_byte; }
+/* Downloaded locations (2026-12-13): two slots (flash 0x710000 / 0x720000), each with a switch byte in the pet data
+ * (Param + off + slot, 1 = there). The game's "clear location n" routine stores 0 there, then copies the record's
+ * catalogue number (+0x5A/0x5B) out: "adds r3,r4,r6; <off into r2>; mov r12,r2; add r3,r12; movs r2,#0; strb r2,[r3];
+ * lsls r3,r6,#16; ldr r2; mov r12,r2; add r3,r12; movs r2,#0x5a; ldrb r1,[r3,r2]". off = 0x37C in On Magic / Fairy /
+ * Wondergarden (movs/lsls), 0x36A in all five Meets and the Some (pc literal) - checked on the Mac. 0 = not found. */
+static uint32_t s_loc_sw;
+static void find_loc_switch(const uint8_t *const blk[128])
+{
+    s_loc_sw = 0;
+    for (uint32_t a = 0x100000; a < 0x200000; a += 2) {
+        if (fhw(blk, a) != 0x19a3) continue;
+        uint16_t x = fhw(blk, a + 2), y = fhw(blk, a + 4);
+        uint32_t off = 0, n;                         /* n = where "mov r12,r2" sits */
+        if ((x & 0xFF00) == 0x4A00) { uint32_t lit = ((a + 6) & ~3u) + (x & 0xFFu) * 4u;
+            off = (uint32_t)fhw(blk, lit) | (uint32_t)fhw(blk, lit + 2) << 16; n = a + 4; }
+        else if ((x & 0xFF00) == 0x2200 && (y & 0xF83F) == 0x0012) {    /* movs r2,#imm; lsls r2,r2,#k */
+            off = (uint32_t)(x & 0xFF) << ((y >> 6) & 31); n = a + 6; }
+        else continue;
+        if (fhw(blk, n) != 0x4694 || fhw(blk, n + 2) != 0x4463 || fhw(blk, n + 4) != 0x2200 || fhw(blk, n + 6) != 0x701a) continue;
+        uint32_t m = n + 8;                          /* lsls r3,r6,#16; ldr r2,[pc]; mov r12,r2; add r3,r12; movs r2,#0x5a; ldrb r1,[r3,r2] */
+        if (fhw(blk, m) != 0x0433 || (fhw(blk, m + 2) & 0xFF00) != 0x4A00 || fhw(blk, m + 8) != 0x225a || fhw(blk, m + 10) != 0x5c99) continue;
+        if (off >= 0x200 && off < 0x600) s_loc_sw = off;
+        break;
+    }
+    ESP_LOGI(TAG, "Meets/On: location switches at pet data +%03lx", (unsigned long)s_loc_sw);
+}
+uint32_t t18g_loc_switch(void) { return s_loc_sw; }
 int t18g_away(void)
 {
     if (!s_away_ret[0] || !t18_sram) return -1;
@@ -340,6 +367,7 @@ bool t18g_open(const uint8_t *const blk[128], void *state_mem)
     tg18_init(T, blk[0] ? blk[0] : (const uint8_t *)"", 0x800000);   /* its address searches read through t18_fblk */
     s_param = find_param(blk);
     find_away(blk);
+    find_loc_switch(blk);
     tg18_set_param_addr(T, s_param);
     ESP_LOGI(TAG, "Meets/On: pet data at %08lx", (unsigned long)s_param);
     tg18_set_present(T, present, NULL);

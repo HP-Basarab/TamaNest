@@ -58,7 +58,7 @@ English and Japanese dumps both work. Special editions are recognised automatica
 
 Put the ROM files (12 KB to 768 KB `.bin`, `.min` for the Pokémon mini) in `roms/` like the others; TamaNest recognises
 these exact dumps and lists them under CLASSIC TMGC in the main menu. English patches of the classic Tamagotchis and
-Digimon work too (beta): a file named like `TamagotchiP1_EN.bin` is listed with EN, other patched copies with MOD. Their clock follows the device's clock: set it once on the toy's own clock
+Digimon work too (beta): a file named like `TamagotchiP1_EN.bin` is listed with EN, other patched copies with MOD. Homebrew made for the P1 / P2 hardware (any other 12 KB `.bin`) is listed by its file name and runs like a P1 (its clock is its own). Their clock follows the device's clock: set it once on the toy's own clock
 screen and it jumps to the right time. Saves work as for the colour toys (no status bars, EZTOOLS or export). Quick menu >
 DISPLAY > PALETTE gives the LCD other colours (22 sets, or your own).
 
@@ -196,7 +196,7 @@ top to bottom).
 | **MyMeets (Meets/On/Some)** | Connect the MyMeets app (or MixingMeets) over Bluetooth, like the real toy: Gotchi Points, items and more. Bluetooth is only on while the game is in its app mode. |
 | **FAST MENUS (Meets/On/Some)** | Quick menu > GAME: lists in the On's menus scroll faster than on the real toy (gameplay is not sped up). |
 | **Screenshots** | Quick menu > SCREENSHOT IN 3S: a 3-second countdown, then the game screen is saved to `screenshots/`. |
-| **DLC** | Put download files (items, food, games, destinations - also community patches, which arrive as destinations; locations for Meets/On/Some) in the game's folder in `dlc/`, then quick menu > DLC > ADD FROM SD. Works for iD, iD L, P's, 4U, 4U+ and Meets/On/Some. Files whose check number does not match (often fan-made) show a **!** and can be added anyway. |
+| **DLC** | Put download files (items, food, games, destinations - also community patches, which arrive as destinations; locations for Meets/On/Some, two at a time) in the game's folder in `dlc/` (subfolders are fine), then quick menu > DLC > ADD FROM SD. Works for iD, iD L, P's, 4U, 4U+ and Meets/On/Some. Files whose check number does not match (often fan-made) show a **!** and can be added anyway. |
 | **AUDIO** | Quick menu > GAME > AUDIO, for each game: ENHANCED (brighter, the default), FILTERED (softer) or ORIGINAL (a plain buzzer tone; on Meets/On a match for the real toy's buzzer). |
 | **Date and time** | Set it by hand, or once from the internet with your time zone. It is never changed automatically. |
 | **Wi-Fi transfer** | FILE TRANSFER > WI-FI TRANSFER: upload, download and delete files on the SD card from any web browser on the same Wi-Fi, no app needed. A new access code every time; it only runs while the screen is open. |

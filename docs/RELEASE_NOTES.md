@@ -1,3 +1,12 @@
+# TamaNest 1.8.3
+
+- **Meets/On/Some locations:** two downloaded locations at a time (it was one), like the toys themselves. Also fixed:
+  on the Meets and Some, adding a location changed the wrong setting in the pet's data, so the location did not show.
+- **DLC folders:** subfolders always show now, also in folders with hundreds of files (before, a folder stopped
+  being read after 200 entries). Big folders open faster after the first visit.
+- **Homebrew classic ROMs:** any 12 KB `.bin` made for the P1 / P2 hardware is listed under CLASSIC TMGC by its file
+  name and runs like a P1. Its clock is its own (it does not follow the device's clock).
+
 # TamaNest 1.8.2
 
 - **Classic toys:** smoother scrolling, for example the Digimon and P1 clock screens. Based on Rurounik's display

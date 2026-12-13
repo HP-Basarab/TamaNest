@@ -13,6 +13,8 @@
 #include <string.h>
 #include <math.h>
 #include <dirent.h>
+#include "ff.h"
+#include "diskio_sdmmc.h"
 #include <ctype.h>
 #include "t18_game.h"
 #include "classic_game.h"
@@ -7742,7 +7744,7 @@ static int cls_scan(ClsRom *out, int max)
             out[n].order = 0;                         /* (a MOD sorts next to its original) */
             for (int k = cls_known_count() - 1; k >= 0; k--)
                 if (cls_known(k)->crc == ci->crc || (cls_is_mod(ci) && cls_dm_version(ci) >= 0 && cls_dm_version(cls_known(k)) == cls_dm_version(ci))) out[n].order = k;
-            if (cls_is_mod(ci)) ESP_LOGI(TAG, "Classic: %s is a patched %s", p, ci->name);
+            if (cls_is_mod(ci)) ESP_LOGI(TAG, "Classic: %s is %s %s", p, ci->year[0] ? "a patched" : "homebrew, listed as", ci->name);
             n++;
         }
         closedir(dir);
@@ -7779,6 +7781,8 @@ static int cls_scan(ClsRom *out, int max)
             const ClsRom *a = &out[j - 1], *b = &out[j];
             int ka = atoi(a->ci->year), kb = atoi(b->ci->year);
             if (s_rom_order == 1) { ka = -ka; kb = -kb; }
+            if (!a->ci->year[0]) ka = 1 << 20;        /* homebrew (no year): last */
+            if (!b->ci->year[0]) kb = 1 << 20;
             int c = s_rom_order == 2 ? strcmp(a->ci->name, b->ci->name) : ka != kb ? ka - kb : a->order - b->order;
             if (c <= 0) break;
             ClsRom t = out[j]; out[j] = out[j - 1]; out[j - 1] = t;
@@ -8716,59 +8720,186 @@ static void dlc_wait_screen(const char *l1)
     vlcd_clock(); vlcd_battery(); vlcd_present();
 }
 
-/* one folder: subfolders, then files (name, store, state) */
-#define DLC_MAX_ENT 200
+/* one folder: subfolders, then files (name, store, state). 2026-12-13 (a player with 500+ P's items): the folder is
+ * listed through FatFs (sizes and dates come with the listing), ALL subfolders first (before, readdir stopped at 200
+ * entries, so folders after them never showed), and what each file holds is remembered in SD:/saves/dlc_index.bin
+ * (by path, size and date), so only new or changed files are opened again. */
+#define DLC_MAX_ENT 1000
 typedef struct { char fname[64]; char name[20]; bool dir; bool odd; int kind; uint32_t hash; uint8_t state; } DlcEnt;   /* odd: wrong check sum */
 enum { DS_NEW, DS_ADDED, DS_FULL, DS_NOSTORE, DS_BAD };
 static DlcEnt *s_dent;
 static int s_dent_n;
+
+typedef struct { uint32_t key, size, when, hash; int16_t kind; uint8_t state, flags; char name[20]; } DlcIdx;  /* flags: 1 odd, 2 not a DLC file */
+#define DLC_IDX_MAX 4096
+#define DLC_IDX_PATH "/sdcard/saves/dlc_index.bin"
+static DlcIdx *s_didx;
+static int s_didx_n;
+static bool s_didx_dirty;
+static void dlc_idx_load(void)
+{
+    if (!s_didx) s_didx = heap_caps_malloc(sizeof(DlcIdx) * DLC_IDX_MAX, MALLOC_CAP_SPIRAM);
+    s_didx_n = 0; s_didx_dirty = false;
+    if (!s_didx) return;
+    FILE *f = fopen(DLC_IDX_PATH, "rb");
+    if (!f) return;
+    char mg[8]; uint32_t n = 0, sz = 0;
+    if (fread(mg, 1, 8, f) == 8 && !memcmp(mg, "TNDLCIX1", 8) && fread(&sz, 4, 1, f) == 1 && sz == sizeof(DlcIdx)
+        && fread(&n, 4, 1, f) == 1 && n <= DLC_IDX_MAX && fread(s_didx, sizeof(DlcIdx), n, f) == n) s_didx_n = (int)n;
+    fclose(f);
+}
+static void dlc_idx_save(void)
+{
+    if (!s_didx || !s_didx_dirty) return;
+    mkdir("/sdcard/saves", 0777);
+    FILE *f = fopen(DLC_IDX_PATH ".tmp", "wb");
+    if (!f) return;
+    uint32_t sz = sizeof(DlcIdx), n = (uint32_t)s_didx_n;
+    bool ok = fwrite("TNDLCIX1", 1, 8, f) == 8 && fwrite(&sz, 4, 1, f) == 1 && fwrite(&n, 4, 1, f) == 1
+              && fwrite(s_didx, sizeof(DlcIdx), n, f) == n;
+    ok = fclose(f) == 0 && ok;
+    if (ok) { remove(DLC_IDX_PATH); ok = rename(DLC_IDX_PATH ".tmp", DLC_IDX_PATH) == 0; }
+    if (ok) s_didx_dirty = false; else remove(DLC_IDX_PATH ".tmp");
+}
+static void dlc_idx_free(void) { dlc_idx_save(); free(s_didx); s_didx = NULL; s_didx_n = 0; }
+static DlcIdx *dlc_idx_find(uint32_t key)
+{
+    for (int i = 0; s_didx && i < s_didx_n; i++) if (s_didx[i].key == key) return &s_didx[i];
+    return NULL;
+}
+static DlcIdx *dlc_idx_add(uint32_t key)
+{
+    if (!s_didx) return NULL;
+    DlcIdx *x = dlc_idx_find(key);
+    if (!x) { if (s_didx_n >= DLC_IDX_MAX) s_didx_n = 0;       /* full: start over (it only saves time) */
+              x = &s_didx[s_didx_n++]; }
+    memset(x, 0, sizeof *x); x->key = key; s_didx_dirty = true;
+    return x;
+}
+
+typedef struct { char name[64]; uint32_t size, when; bool dir; } DlcRaw;
+static int dlc_list_raw(const char *dir, DlcRaw *out, int max, bool *cut)   /* the folder's entries (hidden ones left out) */
+{
+    int n = 0; *cut = false;
+    const size_t ml = strlen(BSP_SD_MOUNT_POINT);
+    BYTE pd = bsp_sdcard ? ff_diskio_get_pdrv_card(bsp_sdcard) : 0xFF;
+    static EXT_RAM_BSS_ATTR FF_DIR fd;
+    static EXT_RAM_BSS_ATTR FILINFO fi;
+    char fp[200];
+    if (pd != 0xFF && !strncmp(dir, BSP_SD_MOUNT_POINT, ml)) {
+        snprintf(fp, sizeof fp, "%u:%s", (unsigned)pd, dir + ml);
+        if (f_opendir(&fd, fp) == FR_OK) {
+            while (f_readdir(&fd, &fi) == FR_OK && fi.fname[0]) {
+                if (fi.fname[0] == '.' || fi.fname[0] == '_' || (fi.fattrib & (AM_HID | AM_SYS))) continue;   /* hidden, _READ-ME */
+                if (strlen(fi.fname) >= sizeof out[0].name) continue;
+                if (n >= max) { *cut = true; break; }
+                DlcRaw *r = &out[n++];
+                snprintf(r->name, sizeof r->name, "%s", fi.fname);
+                r->dir = (fi.fattrib & AM_DIR) != 0;
+                r->size = (uint32_t)fi.fsize; r->when = (uint32_t)fi.fdate << 16 | fi.ftime;
+            }
+            f_closedir(&fd);
+            return n;
+        }
+    }
+    DIR *dp = opendir(dir);                            /* (not through FatFs: no sizes/dates, so no index) */
+    if (!dp) return 0;
+    struct dirent *ent;
+    while ((ent = readdir(dp))) {
+        if (ent->d_name[0] == '.' || ent->d_name[0] == '_' || strlen(ent->d_name) >= sizeof out[0].name) continue;
+        if (n >= max) { *cut = true; break; }
+        DlcRaw *r = &out[n++];
+        snprintf(r->name, sizeof r->name, "%s", ent->d_name);
+        r->dir = ent->d_type == DT_DIR; r->size = r->when = 0;
+    }
+    closedir(dp);
+    return n;
+}
 static void dlc_read_dir(const DlcDevice *d, const char *dir)
 {
     s_dent_n = 0;
-    DIR *dp = opendir(dir);
-    if (!dp) return;
-    struct dirent *ent;
-    int nfile = 0;
-    while ((ent = readdir(dp)) && s_dent_n < DLC_MAX_ENT) {
-        if (ent->d_name[0] == '.' || ent->d_name[0] == '_') continue;   /* hidden, and _READ-ME files */
-        if (strlen(ent->d_name) >= sizeof s_dent[0].fname) continue;
+    DlcRaw *raw = heap_caps_malloc(sizeof(DlcRaw) * DLC_MAX_ENT, MALLOC_CAP_SPIRAM);
+    if (!raw) return;
+    bool cut;
+    const int nr = dlc_list_raw(dir, raw, DLC_MAX_ENT, &cut);
+    if (cut) ESP_LOGW(TAG, "DLC: %s has more than %d entries - only the first %d are listed", dir, DLC_MAX_ENT, DLC_MAX_ENT);
+    for (int i = 0; i < nr; i++) if (raw[i].dir) {     /* folders first, all of them */
+        DlcEnt *e = &s_dent[s_dent_n++];
+        memset(e, 0, sizeof *e);
+        snprintf(e->fname, sizeof e->fname, "%s", raw[i].name);
+        e->dir = true;
+        snprintf(e->name, sizeof e->name, "%s", name_ascii(raw[i].name) ? raw[i].name : "FOLDER");
+    }
+    int nfiles = 0, nread = 0, todo = 0;
+    for (int i = 0; i < nr; i++) if (!raw[i].dir) todo++;
+    const uint32_t dsig = (dlc_kind_at(d, 0) ? dlc_kind_at(d, 0)->base : 0) * 31u + (uint32_t)dlc_kind_count(d) * 7u + (s_t18 ? 1u : 0u);
+    int64_t t_shown = esp_timer_get_time();
+    for (int i = 0; i < nr; i++) {
+        if (raw[i].dir) continue;
+        nfiles++;
+        char path[192]; snprintf(path, sizeof path, "%s/%s", dir, raw[i].name);
+        const uint32_t key = fnv32((const uint8_t *)path, strlen(path)) ^ dsig;
         DlcEnt *e = &s_dent[s_dent_n];
         memset(e, 0, sizeof *e);
-        snprintf(e->fname, sizeof e->fname, "%s", ent->d_name);
-        char nm[64]; snprintf(nm, sizeof nm, "%s", ent->d_name);
-        if (ent->d_type == DT_DIR) {
-            e->dir = true;
-            snprintf(e->name, sizeof e->name, "%s", name_ascii(nm) ? nm : "FOLDER");
+        snprintf(e->fname, sizeof e->fname, "%s", raw[i].name);
+        DlcIdx *x = raw[i].when ? dlc_idx_find(key) : NULL;
+        if (x && x->size == raw[i].size && x->when == raw[i].when) {     /* known and unchanged */
+            if (x->flags & 2) continue;
+            snprintf(e->name, sizeof e->name, "%s", x->name);
+            e->odd = (x->flags & 1) != 0; e->kind = x->kind; e->hash = x->hash; e->state = x->state;
             s_dent_n++;
             continue;
         }
-        char path[192]; snprintf(path, sizeof path, "%s/%s", dir, ent->d_name);
-        uint8_t *p; size_t len; const char *why;
+        if (esp_timer_get_time() - t_shown > 400000) {   /* the first read of a big folder takes a while */
+            char l[40]; snprintf(l, sizeof l, "READING FILES... %d/%d", nfiles, todo);
+            dlc_wait_screen(l); t_shown = esp_timer_get_time();
+        }
+        nread++;
+        char nm[64]; snprintf(nm, sizeof nm, "%s", raw[i].name);
         char *dot = strrchr(nm, '.'); if (dot) *dot = 0;
+        uint8_t *p; size_t len; const char *why;
+        bool odd = false;
         if (dlc_extract(path, &p, &len, &why)) {
             /* a record whose check sum does not add up (often a fan-made / hand-edited item): listed with a "!" and
              * added only after asking; anything else (pictures, notes) stays hidden */
-            if (strcmp(why, "DAMAGED FILE") != 0 || dlc_extract2(path, &p, &len, &why, true)) continue;
-            e->odd = true;
+            if (strcmp(why, "DAMAGED FILE") != 0 || dlc_extract2(path, &p, &len, &why, true)) {
+                if (raw[i].when && strcmp(why, "OUT OF MEMORY") && strcmp(why, "READ ERROR") && strcmp(why, "CANNOT OPEN")) {
+                    DlcIdx *y = dlc_idx_add(key); if (y) { y->size = raw[i].size; y->when = raw[i].when; y->flags = 2; }
+                }
+                continue;
+            }
+            odd = true;
             ESP_LOGW(TAG, "DLC: %s: the record's check sum is wrong (fan-made?) - added only if chosen", path);
         }
         if (s_t18) { char gn[32]; if (dlc_name_t18(p, len, gn, sizeof gn)) snprintf(nm, sizeof nm, "%s", gn); }
-        if (!name_ascii(nm) || !nm[0]) { dlc_name(p, len, nm, sizeof nm); if (!nm[0]) snprintf(nm, sizeof nm, "DLC %d", nfile + 1); }
+        if (!name_ascii(nm) || !nm[0]) { dlc_name(p, len, nm, sizeof nm); if (!nm[0]) snprintf(nm, sizeof nm, "DLC %d", nfiles); }
         snprintf(e->name, sizeof e->name, "%s", nm);
+        e->odd = odd;
         const char *label;
         dlc_route(d, p, len, &e->kind, &label);
         e->hash = fnv32(p, len);
         const DlcKind *k = dlc_kind(d, e->kind);
         e->state = !k ? DS_NOSTORE : len > k->slotsz ? DS_BAD : DS_NEW;
         free(p);
-        nfile++; s_dent_n++;
+        if (raw[i].when) {
+            DlcIdx *y = dlc_idx_add(key);
+            if (y) { y->size = raw[i].size; y->when = raw[i].when; y->hash = e->hash; y->kind = (int16_t)e->kind; y->state = e->state;
+                     y->flags = odd ? 1 : 0; snprintf(y->name, sizeof y->name, "%s", e->name); }
+        }
+        s_dent_n++;
     }
-    closedir(dp);
-    for (int i = 1; i < s_dent_n; i++)                /* folders first, then by name */
-        for (int j = i; j > 0; j--) {
-            DlcEnt *a = &s_dent[j - 1], *b = &s_dent[j];
-            if (a->dir > b->dir || (a->dir == b->dir && strcasecmp(a->name, b->name) <= 0)) break;
-            DlcEnt t = *a; *a = *b; *b = t;
+    free(raw);
+    if (nread) { ESP_LOGI(TAG, "DLC: %s: %d files, %d read (the rest from the index)", dir, nfiles, nread); dlc_idx_save(); }
+    /* folders first, then by name (shell sort: big folders) */
+    for (int gap = s_dent_n / 2; gap > 0; gap /= 2)
+        for (int i = gap; i < s_dent_n; i++) {
+            DlcEnt t = s_dent[i]; int j = i;
+            while (j >= gap) {
+                DlcEnt *a = &s_dent[j - gap];
+                if (a->dir > t.dir || (a->dir == t.dir && strcasecmp(a->name, t.name) <= 0)) break;
+                s_dent[j] = *a; j -= gap;
+            }
+            s_dent[j] = t;
         }
 }
 static void dlc_states(const DlcDevice *d)            /* ADDED / FULL from what is installed now */
@@ -8780,7 +8911,7 @@ static void dlc_states(const DlcDevice *d)            /* ADDED / FULL from what 
         for (int h = 0; h < s_dst->nh; h++) if (s_dst->hash[h] == e->hash) e->state = DS_ADDED;
         if (e->state == DS_NEW)
             for (int k = 0; k < dlc_kind_count(d); k++)
-                if (dlc_kind_at(d, k)->kind == e->kind && e->kind != 103 && e->kind != 104 && s_dst->used[k] >= dlc_kind_at(d, k)->nslots)
+                if (dlc_kind_at(d, k)->kind == e->kind && e->kind != 103 && s_dst->used[k] >= dlc_kind_at(d, k)->nslots)
                     e->state = DS_FULL;                   /* (Meets / On room: a new one replaces the old one) */
     }
 }
@@ -8812,7 +8943,7 @@ static bool dlc_browse(const DlcDevice *d, const char *dir, const char *title)  
     if (n == 0) { char l2[48]; snprintf(l2, sizeof l2, "IN SD:%s", dir + 7); dlc_message("NO DLC FILES", l2); free(ents); free(rows); free(items); return false; }
     while (1) {
         int nnew = 0, nfiles = 0;
-        for (int i = 0; i < n; i++) if (!ents[i].dir) { nfiles++; if (ents[i].state == DS_NEW && !ents[i].odd && ents[i].kind != 103 && ents[i].kind != 104) nnew++; }
+        for (int i = 0; i < n; i++) if (!ents[i].dir) { nfiles++; if (ents[i].state == DS_NEW && !ents[i].odd && ents[i].kind != 103) nnew++; }
         int m = 0, first = 0;
         if (nfiles) { char v[8]; snprintf(v, sizeof v, "%d", nnew); list_item(rows[m], 24, "ADD ALL NEW", v); items[m] = rows[m]; m++; first = 1; }
         static const char *const ST[] = { "NEW", "ADDED", "FULL", "-", "BAD" };
@@ -8826,7 +8957,7 @@ static bool dlc_browse(const DlcDevice *d, const char *dir, const char *title)  
         if (r < 0) break;
         if (first && r == 0) {                        /* ADD ALL NEW in this folder */
             int ok = 0, full = 0;
-            for (int i = 0; i < n; i++) if (!ents[i].dir && ents[i].state == DS_NEW && !ents[i].odd && ents[i].kind != 103 && ents[i].kind != 104) {   /* (rooms, locations, odd files: one at a time) */
+            for (int i = 0; i < n; i++) if (!ents[i].dir && ents[i].state == DS_NEW && !ents[i].odd && ents[i].kind != 103) {   /* (rooms, odd files: one at a time) */
                 int x = dlc_install_ent(d, dir, &ents[i]);
                 if (x == 0) ok++; else if (x == -1) full++;
             }
@@ -8917,6 +9048,7 @@ static void dlc_menu(void)
     if (!s_dent) s_dent = heap_caps_calloc(DLC_MAX_ENT, sizeof(DlcEnt), MALLOC_CAP_SPIRAM);
     if (!s_dst) s_dst = heap_caps_calloc(1, sizeof(DlcState), MALLOC_CAP_SPIRAM);
     if (!s_dent || !s_dst) return;
+    dlc_idx_load();
     char root[48]; snprintf(root, sizeof root, "/sdcard/dlc/%s", gd);
     mkdir("/sdcard/dlc", 0777); mkdir(root, 0777);
     int sel = 0;
@@ -8943,6 +9075,8 @@ static void dlc_menu(void)
         if (r == 0) { if (dlc_browse(d, root, t)) changed = true; }
         else if (dlc_category(dlc_kind_at(d, r - 1))) changed = true;
     }
+    dlc_idx_free();
+    free(s_dent); s_dent = NULL;                    /* (1000 entries: not kept while playing) */
     if (changed) { dlc_wait_screen("SAVING..."); game_save_now(); }
 }
 

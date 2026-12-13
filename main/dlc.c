@@ -160,21 +160,30 @@ static const DlcDevice DEVICES[] = {
  * 0x7FE000). Food slots 0 and 1 and item slot 0 hold the start items (catalogue 10000-14999): never touched. The room:
  * one record, Param +0x70 = 0 uses it, 8 = the built-in room. Kinds 100+ = TG18 (the store calls below branch on it).
  * LOCATION (2026-12-08, TamaNest's own finding: the owner downloaded location tg18_ode10012 from MixingMeets over
- * TamaNest's Bluetooth bridge, the recorded session was replayed on the Mac with a flash log): one record (kind word
- * 0x94024702, ids tg18_ode..., ~27-33 KB) in the 64 KB block 0x710000 (the game draws its pictures from there), and
- * Param +0x37C = 1 (0 = no downloaded location). Same block/layout in all nine Meets/On/Some firmwares on hand. A new
- * location replaces the current one, like the room. */
+ * TamaNest's Bluetooth bridge, the recorded session was replayed on the Mac with a flash log): records (kind word
+ * 0x94024702, ids tg18_ode..., ~27-33 KB) in the 64 KB blocks 0x710000 and 0x720000 (two slots; the game draws its
+ * pictures from there), each with a switch byte in Param (1 = there, 0 = none): On +0x37C/+0x37D, Meets and Some
+ * +0x36A/+0x36B (2026-12-13: read from each firmware's own code, t18g_loc_switch; up to 1.8.2 TamaNest used one slot
+ * and the On's +0x37C on every model). Same blocks in all nine Meets/On/Some firmwares on hand. */
 #define T18_PARAM_FLASH 0x7FE000u
 static const DlcKind T18_KINDS[] = {
     { 100, 0x630000, 0x0800, 22, "FOOD" }, { 101, 0x680000, 0x2000, 24, "ITEMS" },
     { 102, 0x640000, 0x2000, 16, "ACCESSORIES" }, { 103, 0x6D0000, 0x4000, 1, "ROOM" },
-    { 104, 0x710000, 0x10000, 1, "LOCATION" },
+    { 104, 0x710000, 0x10000, 2, "LOCATION" },
 };
-/* the one-record stores: their Param switch (offset, value when in use, value when not) */
-static bool t18_single(const DlcKind *k) { return k->kind == 103 || k->kind == 104; }
-static uint32_t t18_sw_off(const DlcKind *k) { return k->kind == 103 ? 0x70u : 0x37Cu; }
+/* stores with a Param switch per slot instead of a counter: the room (one record, +0x70: 0 in use, 8 built-in room)
+ * and the locations (a byte per slot, 1 = there, 0 = none). 0 = the switch is unknown for this firmware. */
+static bool t18_single(const DlcKind *k) { return k->kind == 103; }
+static bool t18_switched(const DlcKind *k) { return k->kind == 103 || k->kind == 104; }
+static uint32_t t18_sw_off(const DlcKind *k, int slot) { if (k->kind == 103) return 0x70u; uint32_t o = t18g_loc_switch(); return o ? o + (uint32_t)slot : 0; }
 static uint8_t t18_sw_on(const DlcKind *k) { return k->kind == 103 ? 0 : 1; }
 static uint8_t t18_sw_off_v(const DlcKind *k) { return k->kind == 103 ? 8 : 0; }
+static void t18_sw_set(const DlcKind *k, int slot, uint8_t z)
+{
+    uint32_t o = t18_sw_off(k, slot);
+    if (!o) return;
+    t18g_param_wr(o, z, 1); t18g_flash_put(T18_PARAM_FLASH + o, &z, 1);
+}
 static const uint8_t T18_IDX0[3] = { 0, 53, 37 };    /* first counter of food, items, accessories */
 static void route_t18(int typ, int cat, const char *id, int flag, const uint8_t *rec, size_t len, int *kind, const char **label)
 {
@@ -223,7 +232,7 @@ static bool t18_slot(const DlcKind *k, int slot, uint8_t *hdr, size_t n)
     uint32_t o = k->base + (uint32_t)slot * k->slotsz;
     uint8_t h[6]; t18_rd(o, h, 6);
     if (memcmp(h, "TAMAGO", 6)) return false;
-    if (t18_single(k)) { if (t18g_param_rd(t18_sw_off(k), 1) != t18_sw_on(k)) return false; }
+    if (t18_switched(k)) { uint32_t o = t18_sw_off(k, slot); if (!o || t18g_param_rd(o, 1) != t18_sw_on(k)) return false; }
     else if (!t18_count(T18_IDX0[k->kind - 100] + slot) || t18_basic(k, slot)) return false;
     if (hdr && n) t18_rd(o, hdr, n < k->slotsz ? n : k->slotsz);
     return true;
@@ -231,7 +240,7 @@ static bool t18_slot(const DlcKind *k, int slot, uint8_t *hdr, size_t n)
 static int t18_install(const DlcKind *k, const uint8_t *p, size_t len, int *slot_out)
 {
     if (len > k->slotsz) return -1;
-    if (t18g_param_rd(0x52, 1) < 0) return -3;
+    if (t18g_param_rd(0x52, 1) < 0 || (t18_switched(k) && !t18_sw_off(k, 0))) return -3;
     uint8_t *cur = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
     if (!cur) return -2;
     for (int s = 0; s < k->nslots; s++) {          /* safety: every slot a record or erased, else unknown layout */
@@ -246,14 +255,13 @@ static int t18_install(const DlcKind *k, const uint8_t *p, size_t len, int *slot
         } else if (free_slot < 0 && (t18_single(k) || !t18_basic(k, s))) free_slot = s;
     }
     free(cur);
-    if (t18_single(k)) free_slot = 0;                      /* one room / location: a new one replaces the current one */
+    if (t18_single(k)) free_slot = 0;                      /* one room: a new one replaces the current one */
     if (free_slot < 0) return -1;
     uint32_t o = k->base + (uint32_t)free_slot * k->slotsz;
     t18g_flash_fill(o, 0xFF, k->slotsz);
     t18g_flash_put(o, p, (uint32_t)len);
-    if (t18_single(k)) {                                   /* the room becomes the active room / the location is there */
-        uint8_t z = t18_sw_on(k); t18g_param_wr(t18_sw_off(k), z, 1); t18g_flash_put(T18_PARAM_FLASH + t18_sw_off(k), &z, 1);
-    } else t18_set_count(T18_IDX0[k->kind - 100] + free_slot, 1);
+    if (t18_switched(k)) t18_sw_set(k, free_slot, t18_sw_on(k));   /* the room becomes the active room / the location is there */
+    else t18_set_count(T18_IDX0[k->kind - 100] + free_slot, 1);
     if (slot_out) *slot_out = free_slot;
     return 0;
 }
@@ -261,7 +269,7 @@ static int t18_remove(const DlcKind *k, int slot)
 {
     if (!t18_single(k) && t18_basic(k, slot)) return -1;
     t18g_flash_fill(k->base + (uint32_t)slot * k->slotsz, 0xFF, k->slotsz);
-    if (t18_single(k)) { uint8_t z = t18_sw_off_v(k); t18g_param_wr(t18_sw_off(k), z, 1); t18g_flash_put(T18_PARAM_FLASH + t18_sw_off(k), &z, 1); }
+    if (t18_switched(k)) t18_sw_set(k, slot, t18_sw_off_v(k));
     else t18_set_count(T18_IDX0[k->kind - 100] + slot, 0);
     return 0;
 }

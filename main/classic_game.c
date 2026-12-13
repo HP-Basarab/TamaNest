@@ -148,6 +148,25 @@ const ClsInfo *cls_identify_file(const char *file, uint32_t crc, uint32_t fnv, u
             }
         return ci;
     }
+    /* Homebrew (2026-12-13, a player's request): any other 12 KB file = an E0C6S46 program for the P1 / P2 hardware
+     * (Santaclautchi etc.). It runs with the P1's settings; its name comes from the file name. No clock following
+     * (its RAM layout is its own: CLS_CLK_NONE) and no year (listed last). */
+    if (size == 12288) {
+        const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
+        char nm[20]; size_t k = 0;
+        for (size_t i = 0; base[i] && base[i] != '.' && k < sizeof nm - 1; i++) {
+            char c = base[i];
+            if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+            else if (c == '_' || c == '-') c = ' ';
+            else if ((unsigned char)c < 32 || (unsigned char)c > 126) c = '?';
+            nm[k++] = c;
+        }
+        nm[k] = 0;
+        if (!k) snprintf(nm, sizeof nm, "HOMEBREW");
+        const ClsInfo *m = mod_copy(&KNOWN[0], crc, size, nm);
+        if (m) { ClsInfo *w = (ClsInfo *)m; w->year = ""; w->clk = CLS_CLK_NONE; w->r = 200; w->g = 214; w->b = 236; }
+        return m;
+    }
     /* a Digimon patch with another CRC: by file name ("digimon" ... "v1".."v4") */
     if (size != 16384 && size != 32768) return NULL;
     char low[96]; size_t n = 0;
@@ -166,6 +185,7 @@ const ClsInfo *cls_identify_file(const char *file, uint32_t crc, uint32_t fnv, u
     return mod_copy(b, crc, size, nm);
 }
 bool cls_is_mod(const ClsInfo *ci) { return ci >= s_mod && ci < s_mod + NMOD; }
+static bool cls_is_homebrew(const ClsInfo *ci) { return cls_is_mod(ci) && ci->size == 12288 && !ci->year[0]; }
 int cls_dm_version(const ClsInfo *ci)          /* Digimon V1..V4 -> 0..3, else -1 */
 {
     if (!ci || ci->kind != CLS_DIGI || strncmp(ci->name, "DIGIMON V", 9) || ci->name[9] < '1' || ci->name[9] > '4') return -1;
@@ -472,6 +492,10 @@ static void cls_rebase(void)
     dp_reset_inputs();
     s_force = true; s_sh_left = 0; s_keys_prev = 0; s_ct_req = 0; s_ct_until = 0; s_gkeys = 0; cls_clock_follow_reset(); dt_reset_inputs();
 }
+/* Homebrew (2026-12-13): the chip starts with "all LCD dots off" (0xF71 bit 3) set; Bandai's programs clear it, but
+ * homebrew made on TamaLIB-based emulators (which ignore it) may never do so (Santaclautchi: it draws, the screen stays
+ * blank). So for homebrew the LCD starts on; a program that switches it off later is still obeyed. */
+static void hb_lcd_on(void) { if (s_c && cls_is_homebrew(s_ci)) s_c->s.io[0x71] &= (uint8_t)~8; }
 void cls_reset(void)
 {
     if (s_v3) { v3_reset(); cls_rebase(); return; }   /* (its EEPROM stays, like the real toy's) */
@@ -499,6 +523,7 @@ void cls_reset(void)
     }
     if (!s_c) return;
     ep_reset_profile(s_c, s_rom, s_ci->size, s_ci->osc3);
+    hb_lcd_on();
     cls_rebase();
 }
 
@@ -1455,6 +1480,7 @@ bool cls_load(const char *path)
     if (!ok) return false;
     s_c->s = *s_snap;
     ep_keys(s_c, 0);
+    hb_lcd_on();
     cls_rebase();
     return true;
 }
