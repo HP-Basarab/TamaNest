@@ -1,3 +1,17 @@
+# TamaNest 1.9.0
+
+- **Your pets in the game list:** COLOUR TMGC shows each game's current pet next to its name, bigger rows with the
+  pet's age and generation underneath (for example AGE 4 - GEN 1; the English On also shows the pet's name, like
+  POMPOTCHI - AGE 1 - GEN 2). The picture is taken from the game screen while you play at home and kept when the game
+  saves, so a game shows its pet after its next save. Games without a pet yet show when they were last played. The
+  loading screen shows the pet under the bar.
+- **Custom shells:** put any number of shell pictures (480x480 PNG or BMP) in `skins/TMGC COLOUR SHELLS/`, then in a
+  colour game open quick menu > BORDER > CUSTOM SHELLS and step through them with A and B. Each game keeps its own.
+  The colour list is now called SHELL COLOURS.
+- **Skins for every ROM of a toy:** a skin folder named like the `roms/` folder (for example `skins/PS/`) is used by
+  all ROMs of that toy.
+- **Fixed (LCD 1.54):** the screen could freeze when waking TamaNest from menu sleep.
+
 # TamaNest 1.8.3
 
 - **Meets/On/Some locations:** two downloaded locations at a time (it was one), like the toys themselves. Also fixed:

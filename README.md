@@ -117,7 +117,8 @@ saves/         TamaNest saves (one per game, plus safety copies;
 dlc/           DLC files, one folder per game: ID, IDL, PS, 4U, 4UPLUS, ON (also locations), TAMAGO (figures)
 exports/       exported saves (quick menu > EXPORT SAVE)
 screenshots/   screenshots (quick menu > SCREENSHOT IN 3S)
-skins/         your own pictures for a game's shell and classic screens (see Skins below)
+skins/         your own pictures for a game's shell and classic screens (see Skins below);
+               skins/TMGC COLOUR SHELLS/ holds shell pictures for any colour game (see Custom shells below)
 update/        put tamanest.bin here to update without a computer
 ```
 
@@ -131,7 +132,7 @@ TamaNest creates these folders the first time it starts with the card. An option
 
 ### Shell colours
 
-To add your own colours to the SHELL list, put a text file called `shells.txt` in the top folder of the SD card, one
+To add your own colours to the SHELL COLOURS list, put a text file called `shells.txt` in the top folder of the SD card, one
 colour per line with a name (up to 10 letters) and a hex colour:
 
 ```
@@ -144,14 +145,21 @@ SUNSET=#FF8040
 Light and middle shades work best: the battery and clock are drawn in a darker shade of the shell. A game keeps its
 colour even if you later change or delete the file.
 
+### Custom shells
+
+Put as many shell pictures as you like (PNG or BMP, 480x480 fits exactly; the middle is hidden under the game) in
+`skins/TMGC COLOUR SHELLS/`. In a colour game, quick menu > BORDER > CUSTOM SHELLS steps through them with A and B
+while the game stays on screen (C when you are done). Each game remembers its own picture. Choosing a colour in
+SHELL COLOURS goes back to plain colours.
+
 ### Skins
 
-You can give a game your own pictures. Make a folder in `skins/` named like the ROM file (without `.bin`) or like the
-game in TamaNest's list, for example `skins/P1/` or `skins/DIGIMON V1/`, and put any of these in it (PNG or BMP, any
-size, they are scaled to fit):
+You can give a game your own pictures. Make a folder in `skins/` named like the ROM file (without `.bin`), like the
+game in TamaNest's list, or like its `roms/` folder for every ROM of that toy, for example `skins/P1/`,
+`skins/DIGIMON V1/` or `skins/PS/`, and put any of these in it (PNG or BMP, any size, they are scaled to fit):
 
 - `shell.png` - the border around the game (480x480 fits exactly; the middle is hidden under the game). Transparent
-  parts show the game's normal shell colour. It is used while SHELL is set to PICTURE (the first choice).
+  parts show the game's normal shell colour. It is used while SHELL COLOURS is set to PICTURE (the first choice).
 - `screen.png` - classic toys only (not the Pokémon mini): the picture behind the LCD dots (128x128 fits exactly).
 - `icons.png` - classic toys with 8 icons only (not the Mini, D-Tector, D-Power, Connection V3, Friends, Tama-Go or Pokémon mini): the 8 icons,
   either one row of 8 (128x16) or two rows of 4 (64x32), in the toy's
@@ -183,14 +191,16 @@ top to bottom).
 | **Feels like the real toy** | Runs the toy's own firmware with its own sounds and evolutions; the date and time follow the device's clock; the pet sleeps and wakes like the toy. |
 | **Automatic saves** | When you leave a game and every 5 minutes, plus a daily backup of each game's save (last 7 days). The game's own saves (purchases, items) are kept. |
 | **ROM folders** | Put ROMs loose in `roms/` or in folders of your own (one level). TamaNest offers once to sort known ROMs into one folder per toy (SETTINGS > ROM FOLDERS: AUTO / OFF). If a ROM file changes, TamaNest notices, reads it again and asks before loading a save made with the old file (SAVE CHECK). |
-| **Shell colours** | Quick menu > BORDER > SHELL, for each game: AUTO (the toy's own colour), OFF, 17 built-in colours or your own (see below). At the normal size the colour changes live around the game. |
+| **Game list** | Each colour game shows its current pet (taken from the screen when the game saves) with its age and generation, for the Meets/On also its name, for example POMPOTCHI - AGE 1 - GEN 2. Games without a pet yet show when they were last played. The loading screen shows the pet too. |
+| **Shell colours** | Quick menu > BORDER > SHELL COLOURS, for each game: AUTO (the toy's own colour), OFF, 19 built-in colours or your own (see below). At the normal size the colour changes live around the game. |
+| **Custom shells** | Quick menu > BORDER > CUSTOM SHELLS: shell pictures from `skins/TMGC COLOUR SHELLS/` for any colour game, chosen live (see below). |
 | **Friends link** | Tamagotchi Friends: EXCHANGE, BFF, VISIT and SPECIAL without a second toy. In the game's connection menu TamaNest lists a new friend to meet, or friends you have met before with their friendship level. |
 | **Classic toys** | The original Tamagotchi (P1, P2, Angel, Morino, Umino, Genjintchi, Mothra, Tamaotch, Yasashii), Tamagotchi Mini (2017), Connection V3, Friends and Tama-Go, Digimon V1-V4, the D-Tector (beta) and the D-Power (beta), and the Pokémon Breeder mini (beta) in their own CLASSIC TMGC menu, with the LCD drawn dot by dot. |
 | **Skins** | Your own pictures for a game's shell, and for the classic toys the screen behind the LCD and the icons (see Skins below). |
 | **LCD effect** | SETTINGS > SCREEN > LCD EFFECT, or quick menu > DISPLAY: OFF (true colours), GRID (soft LCD colours and a fine pixel grid), MATRIX (the default: LCD colours with dark gaps between the pixels, like the real screens) or STRIPE (a red and a blue edge on each pixel), each explained on screen. INTENSITY (B steps 1X, 2X, 3X) sets how strong the pattern is. The pattern also covers the shell, status bars, battery and clock at the normal size. Classic toys draw their own LCD dots, so it does not apply to them. |
 | **Menu colour** | SETTINGS > SCREEN > THEME: TamaNest's menus in green, mint, sea glass, blue, lavender, pastel pink, pink, berry, amber or grey. |
 | **Custom status bars** | Hunger and happiness beside the game, in each toy's own style (hidden while the pet is out of its home). |
-| **Quick menu** | Hold C for 2 s while playing: brightness, sound, DISPLAY (size, LCD effect, saturation, palette, buttons), BORDER (shell, status bars, border clock, battery), GAME (audio, game speed, fast menus or screen off), EZTOOLS, DLC, screenshot, SAVE & QUIT, RESTART ROM, EXPORT SAVE. |
+| **Quick menu** | Hold C for 2 s while playing: brightness, sound, DISPLAY (size, LCD effect, saturation, palette, buttons), BORDER (shell colours, custom shells, status bars, border clock, battery), GAME (audio, game speed, fast menus or screen off), EZTOOLS, DLC, screenshot, SAVE & QUIT, RESTART ROM, EXPORT SAVE. |
 | **EZTOOLS** | EZGOTCHI: edit Gotchi Points. EZCARE: fill hunger and happiness, cure sickness. |
 | **Export save** | Writes the game with your pet as a `.sav` / ROM image to `exports/`, cross compatible with TamaEmu and Paramix. Their exported `.sav` files work too: put them in `roms/` as they are (no renaming). |
 | **MyMeets (Meets/On/Some)** | Connect the MyMeets app (or MixingMeets) over Bluetooth, like the real toy: Gotchi Points, items and more. Bluetooth is only on while the game is in its app mode. |

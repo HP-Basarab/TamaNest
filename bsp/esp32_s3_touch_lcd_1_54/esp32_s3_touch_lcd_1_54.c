@@ -220,6 +220,34 @@ static inline uint16_t avg4(uint16_t a, uint16_t b, uint16_t c, uint16_t d)
     return __builtin_bswap16((uint16_t)((r << 11) | (g << 5) | bl));
 }
 
+/* One SPI user at a time (2026-12-14): the 1.54 froze after waking from menu sleep - TamaNest's wake commands (a polling
+ * transaction from the ui task) were on the bus while LVGL's flush queued a picture strip: "Cannot acquire bus when a
+ * polling transaction is in progress", the strip was dropped, its "sent" callback never came and LVGL waited forever.
+ * Every command and picture strip to the real panel now goes through s_io_mtx; a strip that still cannot be queued
+ * is tried again, and if it never goes out LVGL is told it is done anyway (a missing strip, not a frozen screen). */
+static SemaphoreHandle_t s_io_mtx;
+static esp_err_t io_lock(void) { if (s_io_mtx) xSemaphoreTake(s_io_mtx, portMAX_DELAY); return ESP_OK; }
+static void io_unlock(void) { if (s_io_mtx) xSemaphoreGive(s_io_mtx); }
+static esp_err_t real_draw(int x0, int y0, int x1, int y1, const void *px)
+{
+    esp_err_t r = ESP_FAIL;
+    for (int tries = 0; tries < 20 && r != ESP_OK; tries++) {
+        if (tries) vTaskDelay(1);
+        io_lock();
+        r = esp_lcd_panel_draw_bitmap(s_real, x0, y0, x1, y1, px);
+        io_unlock();
+    }
+    return r;
+}
+static void strip_lost(void)                    /* a strip that never went out: keep the count right, free its buffer */
+{
+    xSemaphoreGive(s_free);
+    if (__atomic_sub_fetch(&s_pending, 1, __ATOMIC_SEQ_CST) == 0 && s_notify) {
+        s_notify = false;
+        esp_lcd_panel_io_event_data_t ed; memset(&ed, 0, sizeof ed);
+        if (s_user_cb) s_user_cb(&s_vio, &ed, s_user_ctx);
+    }
+}
 static esp_err_t vp_draw(esp_lcd_panel_t *p, int x0, int y0, int x1, int y1, const void *data)
 {
     (void)p;
@@ -245,9 +273,7 @@ static esp_err_t vp_draw(esp_lcd_panel_t *p, int x0, int y0, int x1, int y1, con
         }
         __atomic_add_fetch(&s_pending, 1, __ATOMIC_SEQ_CST);
         if (dy + n >= dy1) s_notify = true;           /* the last strip: tell LVGL when it is out */
-        if (esp_lcd_panel_draw_bitmap(s_real, dx0, dy, dx1, dy + n, o) != ESP_OK) {
-            __atomic_sub_fetch(&s_pending, 1, __ATOMIC_SEQ_CST); xSemaphoreGive(s_free);
-        }
+        if (real_draw(dx0, dy, dx1, dy + n, o) != ESP_OK) strip_lost();
     }
     xSemaphoreGive(s_draw_mtx);
     return ESP_OK;
@@ -293,7 +319,7 @@ bool bsp_r02_frame_end(int x0,int y0,int x1,int y1,bool native_pixels)
             }
         }
         __atomic_add_fetch(&s_pending,1,__ATOMIC_SEQ_CST);
-        if (esp_lcd_panel_draw_bitmap(s_real,dx0,dy,dx1,dy+n,o)!=ESP_OK) {
+        if (real_draw(dx0,dy,dx1,dy+n,o)!=ESP_OK) {
             __atomic_sub_fetch(&s_pending,1,__ATOMIC_SEQ_CST); xSemaphoreGive(s_free); ok=false; break;
         }
     }
@@ -308,8 +334,8 @@ static esp_err_t vp_mirror(esp_lcd_panel_t *p, bool x, bool y) { (void)p; (void)
 static esp_err_t vp_swap(esp_lcd_panel_t *p, bool s) { (void)p; (void)s; return ESP_OK; }
 static esp_err_t vp_gap(esp_lcd_panel_t *p, int x, int y) { (void)p; (void)x; (void)y; return ESP_OK; }
 static esp_err_t vp_invert(esp_lcd_panel_t *p, bool i) { (void)p; (void)i; return ESP_OK; }
-static esp_err_t vp_onoff(esp_lcd_panel_t *p, bool on) { (void)p; return esp_lcd_panel_disp_on_off(s_real, on); }
-static esp_err_t vp_sleep(esp_lcd_panel_t *p, bool s) { (void)p; return esp_lcd_panel_disp_sleep(s_real, s); }
+static esp_err_t vp_onoff(esp_lcd_panel_t *p, bool on) { (void)p; io_lock(); esp_err_t r = esp_lcd_panel_disp_on_off(s_real, on); io_unlock(); return r; }
+static esp_err_t vp_sleep(esp_lcd_panel_t *p, bool s) { (void)p; io_lock(); esp_err_t r = esp_lcd_panel_disp_sleep(s_real, s); io_unlock(); return r; }
 
 /* the panel IO TamaNest and LVGL see: commands are passed on (TamaNest writes them in the AMOLED's QSPI form,
  * 0x02 << 24 | cmd << 8), the "colour sent" callback is called by real_done */
@@ -318,7 +344,10 @@ static esp_err_t vio_tx_param(esp_lcd_panel_io_t *io, int cmd, const void *param
     (void)io;
     if (((uint32_t)cmd >> 24) == 0x02u) cmd = (int)(((uint32_t)cmd >> 8) & 0xFFu);
     if (cmd == 0x36) return ESP_OK;                    /* (orientation: bsp_display_rotation_set) */
-    return esp_lcd_panel_io_tx_param(s_real_io, cmd, param, n);
+    io_lock();
+    esp_err_t r = esp_lcd_panel_io_tx_param(s_real_io, cmd, param, n);
+    io_unlock();
+    return r;
 }
 static esp_err_t vio_rx_param(esp_lcd_panel_io_t *io, int cmd, void *param, size_t n) { (void)io; (void)cmd; memset(param, 0, n); return ESP_OK; }
 static esp_err_t vio_tx_color(esp_lcd_panel_io_t *io, int cmd, const void *c, size_t n) { (void)io; (void)cmd; (void)c; (void)n; return ESP_ERR_NOT_SUPPORTED; }
@@ -353,6 +382,7 @@ esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_hand
     s_buf[1] = heap_caps_malloc(PW * STRIP_ROWS * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     s_free = xSemaphoreCreateCounting(2, 2);
     s_draw_mtx = xSemaphoreCreateMutex();
+    s_io_mtx = xSemaphoreCreateMutex();
     if (!s_shadow || !s_buf[0] || !s_buf[1] || !s_free || !s_draw_mtx) return ESP_ERR_NO_MEM;
 
     const spi_bus_config_t bus = {
@@ -414,9 +444,11 @@ esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation)
     default: break;                                              /* normal */
     }
     xSemaphoreTake(s_draw_mtx, portMAX_DELAY);
+    io_lock();
     esp_lcd_panel_swap_xy(s_real, swap);
     esp_lcd_panel_mirror(s_real, mx, my);
     esp_lcd_panel_set_gap(s_real, (my && swap) ? 80 : 0, (my && !swap) ? 80 : 0);
+    io_unlock();
     s_rot = (int)rotation;
     xSemaphoreGive(s_draw_mtx);
     /* redraw everything the right way round from the full-size copy */

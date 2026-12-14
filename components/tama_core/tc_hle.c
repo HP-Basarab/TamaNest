@@ -18,6 +18,8 @@
  * stays the same. tc_hle_mode: 0 off, 1 replace the routine, 2 verify (compute natively AND run the real
  * routine, then compare the result and the cycle count at its return). */
 #include "tc.h"
+#include <stdio.h>
+#include <string.h>
 
 /* ---- Engine version 1: Plus Color (Paradise ROM). Get-pixel 0x389e (ret 0x3944), fetch 0x380a. ---- */
 #define HLE_PIX_ADDR 0x389eu   /* "get pixel" entry */
@@ -1342,4 +1344,113 @@ out:
 #undef MLTUH
 #undef MLTW
 #undef GETPIX
+}
+
+/* ---- Pet cut-out (2026-12-14): which screen pixels show the pet right now? ----
+ * The pet is drawn with fixed palette slots: 80 in the 16-byte-record engines (Plus Color family, iD, iD L, P's),
+ * 112..127 in the 4U / 4U+ (body plus face overlays). Visiting characters use other slots. For every pet layer
+ * we decode its own pixels (0 = see-through) and check, as the get-pixel routines do (top layer = highest index,
+ * engine v2: only layers of the same 0x4000 group), whether a non-pet layer above covers them.
+ * mask[128*128]: 0 = no pet, 1 = pet visible, 2 = pet pixel covered. Returns the visible pixel count. */
+typedef struct { uint32_t L, P, f, pal; int32_t x, y, w, h; } PetLy;
+static int pet_px(Emu *e, int kind, const HleV2 *v, const PetLy *l, uint32_t dx, uint32_t dy)
+{
+    if (!v) {                                                  /* engine 1 */
+        uint32_t f = l->f;
+        if (f & 0x20) dy = (uint32_t)l->h - dy - 1;
+        if (f & 0x10) dx = (uint32_t)l->w - dx - 1;
+        uint32_t off = f_rd16(e, l->L + 0xE), st = f_rd8(e, l->P);
+        if (f & 0x80) return (int)f_rd8(e, off + l->P + 2 + dx + dy * st + 4);
+        uint32_t b = f_rd8(e, off + l->P + 2 + (dx >> 1) + dy * (st >> 1) + 4);
+        return (int)((dx & 1) ? (b >> 4) : (b & 0xF));
+    }
+    uint32_t f = l->f;
+    if ((f & 0x1000) && !(f & 0x4000)) {                       /* character map (group B only) */
+        uint32_t x = (uint32_t)l->x + dx, y = (uint32_t)l->y + dy;
+        return (int)f_rd8(e, ((x + ((y - 0x1c) << 7)) & 0xFFFF) + v->cmap);
+    }
+    if (f & 0x40) { uint32_t t = dx; dx = dy; dy = t; }
+    if (f & 0x20) dy = ((uint32_t)l->h - dy - 1) & 0xFF;
+    if (f & 0x10) dx = ((uint32_t)l->w - dx - 1) & 0xFF;
+    uint32_t off = f_rd16(e, l->L + v->o_frame), st = f_rd8(e, l->P), p;
+    if (f & 0x8000) p = f_rd8(e, off + l->P + 2 + dx + dy * st + 4);
+    else { uint32_t b = f_rd8(e, off + l->P + 2 + (dx >> 1) + dy * (st >> 1) + 4); p = (dx & 1) ? (b >> 4) : (b & 0xF); }
+    if (f & 0x2000) { uint32_t d = f_rd8(e, l->P + 2); p = d ? ((~p) & 0xFFu) % d : 0; }
+    (void)kind;
+    return (int)(p & 0xFF);
+}
+/* (2026-12-14) seen at home: 80 Plus Color, Hexagontchi, iD, iD Melody, iD L 15th, Princess Spacy; 96 iD L EN (kind 2)
+ * and P's (kind 3), the owner's snapshots; 112.. 4U / 4U+ */
+static int pet_slot(int kind, uint32_t pal) { return (kind == 4 || kind == 7) ? (pal >= 112 && pal <= 127) : (kind == 2 || kind == 3) ? pal == 96 : pal == 80; }
+
+int tc_hle_pet(Emu *e, uint8_t *mask, int *box, int *total)
+{
+    static PetLy ly[64];
+    int kind = hle_sig_ok(e);
+    *total = 0;
+    if (!kind) return -1;
+    const HleV1 *v1 = (kind == 1 || kind == 5) ? HV1(kind) : NULL;
+    const HleV2 *v = v1 ? NULL : HV2(kind);
+    uint32_t list = v1 ? v1->list : v->list, st = v1 ? 16 : v->stride, opal = v1 ? 0xB : v->o_pal, ofl = v1 ? 0xC : v->o_flags;
+    int n = (int)f_rd8(e, v1 ? v1->count : v->count), m = 0;
+    if (n > 64) n = 64;
+    for (int i = 0; i < n; i++) {
+        uint32_t L = list + (uint32_t)i * st, P = f_rd32(e, L);
+        if (!P || P - e->dev.io_base < e->dev.io_size) continue;
+        PetLy *l = &ly[m++];
+        l->L = L; l->P = P; l->f = v1 ? f_rd8(e, L + ofl) : f_rd16(e, L + ofl); l->pal = f_rd8(e, L + opal);
+        l->x = (int16_t)f_rd16(e, L + 4); l->y = (int16_t)f_rd16(e, L + 6); l->w = f_rd8(e, L + 8); l->h = f_rd8(e, L + 9);
+    }
+    memset(mask, 0, 128 * 128);
+    int vis = 0, x0 = 128, y0 = 128, x1 = -1, y1 = -1;
+    for (int k = 0; k < m; k++) {
+        const PetLy *l = &ly[k];
+        if (!pet_slot(kind, l->pal) || (v1 && (l->f & 0x40))) continue;
+        if (l->w < 30 || l->h < 30) continue;                  /* pets come in 30x36 / 32x32 / 40x32 cells; an iD L paint palette
+                                                                   used slot 96 while the pet painted (2026-12-14) */
+        for (int32_t dy = 0; dy < l->h; dy++) for (int32_t dx = 0; dx < l->w; dx++) {
+            int32_t X = l->x + dx, Y = l->y + dy;
+            if (X < 0 || Y < 0 || X >= 128 || Y >= 128) continue;
+            if (!pet_px(e, kind, v, l, (uint32_t)dx, (uint32_t)dy)) continue;
+            if (mask[Y * 128 + X] == 1) continue;              /* already a visible pet pixel (overlays) */
+            int cov = 0;
+            for (int j = k + 1; j < m && !cov; j++) {          /* layers above */
+                const PetLy *o = &ly[j];
+                if (pet_slot(kind, o->pal)) continue;
+                if (v && ((o->f ^ l->f) & 0x4000)) continue;
+                if (v1 && (o->f & 0x40)) continue;
+                int32_t ox = X - o->x, oy = Y - o->y;
+                if (ox < 0 || oy < 0 || ox >= o->w || oy >= o->h) continue;
+                if (pet_px(e, kind, v, o, (uint32_t)ox, (uint32_t)oy)) cov = 1;
+            }
+            if (!mask[Y * 128 + X]) (*total)++;
+            mask[Y * 128 + X] = cov ? 2 : 1;
+            if (!cov) {
+                vis++;
+                if (X < x0) { x0 = X; } if (X > x1) { x1 = X; } if (Y < y0) { y0 = Y; } if (Y > y1) { y1 = Y; }
+            }
+        }
+    }
+    box[0] = x0; box[1] = y0; box[2] = x1; box[3] = y1;
+    return vis;
+}
+
+/* Dev: describe the layer list (count, then per layer: index, palette, flags, x, y, w, h). */
+int tc_hle_layers_dump(Emu *e, char *out, int n)
+{
+    int kind = hle_sig_ok(e), k = 0;
+    if (!kind) return snprintf(out, (size_t)n, "no engine");
+    const HleV1 *v1 = (kind == 1 || kind == 5) ? HV1(kind) : NULL;
+    const HleV2 *v = v1 ? NULL : HV2(kind);
+    uint32_t list = v1 ? v1->list : v->list, st = v1 ? 16 : v->stride, opal = v1 ? 0xB : v->o_pal, ofl = v1 ? 0xC : v->o_flags;
+    int c = (int)f_rd8(e, v1 ? v1->count : v->count);
+    k += snprintf(out + k, (size_t)(n - k), "kind %d, %d layers:", kind, c);
+    for (int i = 0; i < c && i < 64 && k < n - 40; i++) {
+        uint32_t L = list + (uint32_t)i * st;
+        if (!f_rd32(e, L)) continue;
+        k += snprintf(out + k, (size_t)(n - k), " %d:%u/%lx@%d,%d %ux%u", i, (unsigned)f_rd8(e, L + opal),
+                      (unsigned long)(v1 ? f_rd8(e, L + ofl) : f_rd16(e, L + ofl)), (int16_t)f_rd16(e, L + 4),
+                      (int16_t)f_rd16(e, L + 6), (unsigned)f_rd8(e, L + 8), (unsigned)f_rd8(e, L + 9));
+    }
+    return k;
 }

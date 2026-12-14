@@ -288,5 +288,7 @@ extern void (*tc_pc_hook)(uint32_t pc);   /* called every ~2048 executed guest c
 extern volatile uint32_t tc_sleeps;       /* counts halt/slp instructions entering sleep */
 int tc_hle_sig_debug(Emu *e, int i, uint32_t *addr, uint32_t *have, uint32_t *want);
 int tc_hle_draw2(Emu *e, int kind, uint32_t *pcp, uint32_t *spp, uint32_t *flp, int32_t *leftp);   /* iD L / P's draw loops */
+int tc_hle_pet(Emu *e, uint8_t *mask, int *box, int *total);   /* pet cut-out mask (2026-12-14) */
+int tc_hle_layers_dump(Emu *e, char *out, int n);
 extern uint32_t tc_hle_draw2_runs;        /* 1 = idle-loop skipping on (benchmarks turn it off) */   /* bumped on every slow-path memory access (I/O, LCD, flash); used by idle-loop skipping */
 #endif

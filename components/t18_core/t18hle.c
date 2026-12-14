@@ -51,6 +51,160 @@ static inline uint32_t g32(const uint8_t *p) { return g16(p) | g16(p + 2) << 16;
 static inline const uint8_t *sp_(uint32_t a) { return t18_sram + (a - 0xF8000000u); }
 static inline uint32_t lit(uint32_t ins) { uint32_t op = g16(sp_(ins)); return g32(sp_(((ins + 4u) & ~3u) + (op & 0xFFu) * 4u)); }
 static inline uint32_t bl_tgt(uint32_t a) { const uint8_t *p = sp_(a); uint32_t h = g16(p), l = g16(p + 2); int32_t off = (int32_t)((h & 0x7FFu) << 21) >> 9; return a + 4u + (uint32_t)off + ((l & 0x7FFu) << 1); }
+/* TamaNest 2026-12-14 (pet picture in the ROM list): where the layer list is, once the fill routine was found.
+ * *recs = the first 20-byte record, *n = the layer count; 0 = not found yet */
+int t18_hle_layers(const uint8_t **recs, uint32_t *n)
+{
+    if (t18_hle_pc == 1u || !hv.L || !t18_sram) return 0;
+    const uint8_t *L = sp_(hv.L);
+    *recs = L + hv.rec; *n = L[hv.cnt];
+    return 1;
+}
+
+/* TamaNest 2026-12-14: pet cut-out. The characters are the layers whose image rows start with face data (flag 0x400)
+ * and are at least 20x20 (a cake was 20x17). Only when exactly one character is on screen (else -2: a park, visitors, family), with any
+ * other such layer overlapping it.
+ * Covered pixels (a non-character layer above, higher index = on top) are marked 2. mask[128*128]: 1 = pet visible.
+ * Returns the visible pixel count (-1: no layer list yet). */
+char t18_pet_dbg[240];
+static uint32_t pb8(uint32_t a)
+{
+    uint32_t o = a - 0x20000000u;
+    if (o < 0x800000u) { const uint8_t *b = t18_fblk[o >> 16]; return b ? b[o & 0xFFFFu] : 0; }
+    o = a - 0xF8000000u;
+    return o < T18_SRAM_SIZE ? t18_sram[o] : 0;
+}
+static uint32_t pet_smp(const uint8_t *e, uint32_t x, uint32_t y)
+{
+    uint32_t img = g32(e), f = g16(e + 14);
+    if (f & 0x40u) { uint32_t t = x; x = y; y = t; }
+    if (f & 0x20u) y = (e[9] - 1u - y) & 0xFFu;
+    if (f & 0x10u) x = (e[8] - 1u - x) & 0xFFu;
+    uint32_t off = g16(e + 16);
+    if (f & 0x8000u) return pb8(img + x + y * pb8(img) + off + 6u);
+    if ((f & 0x400u) && !y && x <= 4u && (f & 0x800u)) return 0;
+    uint32_t b = pb8(img + y * (pb8(img) >> 1) + off + (x >> 1) + 6u);
+    return (x & 1u) ? b >> 4 : b & 15u;
+}
+static int pet_cand(const uint8_t *e) { return g32(e) && (g16(e + 14) & 0x400u) && e[8] >= 20 && e[9] >= 20; }   /* (food can be 20x17) */
+static int pet_skip(const uint8_t *e) { return !g32(e) || (hv.kind == 1u && (g16(e + 14) & 0x4000u)); }
+/* A smaller layer mostly on the character (2026-12-14, owner: Some Fairy's accessory and its happy face's eyes and
+ * cheeks were cut out of the picture as if something covered them): part of the character, not a cover. pb = the
+ * character's box x0, y0, x1, y1 (NULL while it is not known yet). */
+static int pet_part(const uint8_t *o, const int32_t *pb)
+{
+    if (!pb || pet_skip(o) || pet_cand(o)) return 0;
+    int32_t x0 = (int16_t)g16(o + 4), y0 = (int16_t)g16(o + 6), x1 = x0 + o[8], y1 = y0 + o[9];
+    int32_t ix0 = x0 > pb[0] ? x0 : pb[0], iy0 = y0 > pb[1] ? y0 : pb[1], ix1 = x1 < pb[2] ? x1 : pb[2], iy1 = y1 < pb[3] ? y1 : pb[3];
+    if (ix1 <= ix0 || iy1 <= iy0) return 0;
+    int32_t area = (x1 - x0) * (y1 - y0), in = (ix1 - ix0) * (iy1 - iy0);
+    return area <= (pb[2] - pb[0]) * (pb[3] - pb[1]) && 2 * in >= area;
+}
+static int pet_cov(const uint8_t *R0, uint32_t n, uint32_t k, int32_t X, int32_t Y, const int32_t *pb)
+{
+    for (uint32_t j = k + 1; j < n; j++) {
+        const uint8_t *o = R0 + 20u * j;
+        if (pet_skip(o) || pet_cand(o) || pet_part(o, pb)) continue;
+        int32_t ox = X - (int16_t)g16(o + 4), oy = Y - (int16_t)g16(o + 6);
+        if (ox < 0 || oy < 0 || ox >= o[8] || oy >= o[9]) continue;
+        if (pet_smp(o, (uint32_t)ox, (uint32_t)oy)) return 1;
+    }
+    return 0;
+}
+static uint16_t pet_col(uint32_t v)                  /* colour of value v (pixel + palette) as the fill makes it, no tint */
+{
+    uint32_t a = hv.tr + hv.toff + (v & 0xFFFFu);
+    uint32_t R = pb8(a), G = pb8(a + 0x200u), B = pb8(a + 0x400u);
+    return (uint16_t)((((R >> 3) & 0x1Fu) << 11) | ((G << 3) & 0x7E0u) | ((B & 0xFFu) >> 3));
+}
+int t18_hle_pet(uint8_t *mask, uint16_t *col, int *box, int *total)
+{
+    const uint8_t *R0; uint32_t n;
+    *total = 0;
+    if (!t18_hle_layers(&R0, &n)) return -1;
+    if (n > 96) n = 96;
+    int best = -1, bestv = 0, nchar = 0, dl = 0;
+    t18_pet_dbg[0] = 0;
+    for (uint32_t k = 0; k < n; k++) {                         /* the character on screen */
+        const uint8_t *e = R0 + 20u * k;
+        if (pet_skip(e) || !pet_cand(e)) continue;
+        int v = 0; int32_t x0 = (int16_t)g16(e + 4), y0 = (int16_t)g16(e + 6);
+        for (int32_t dy = 0; dy < e[9]; dy++) for (int32_t dx = 0; dx < e[8]; dx++) {
+            int32_t X = x0 + dx, Y = y0 + dy;
+            if (X < 0 || Y < 0 || X >= 128 || Y >= 128 || !pet_smp(e, (uint32_t)dx, (uint32_t)dy)) continue;
+            if (!pet_cov(R0, n, k, X, Y, NULL)) v++;
+        }
+        if (dl < 220) dl += snprintf(t18_pet_dbg + dl, 240 - dl, " %u:%ux%u@%d,%d f%04x p%u v%d", (unsigned)k, e[8], e[9], (int)x0, (int)y0, (unsigned)g16(e + 14), (unsigned)g16(e + 12), v);
+        if (v > bestv) { bestv = v; best = (int)k; }
+    }
+    if (best >= 0) {   /* other characters: layers not overlapping the chosen one (one character can be several layers) */
+        const uint8_t *b = R0 + 20u * (uint32_t)best;
+        int32_t bx0 = (int16_t)g16(b + 4), by0 = (int16_t)g16(b + 6), bx1 = bx0 + b[8], by1 = by0 + b[9];
+        for (uint32_t k = 0; k < n; k++) {
+            const uint8_t *e = R0 + 20u * k;
+            if (pet_skip(e) || !pet_cand(e)) continue;
+            int32_t x0 = (int16_t)g16(e + 4), y0 = (int16_t)g16(e + 6);
+            if (x0 >= bx1 || y0 >= by1 || x0 + e[8] <= bx0 || y0 + e[9] <= by0) {
+                int v = 0;
+                for (int32_t dy = 0; dy < e[9] && v < 30; dy++) for (int32_t dx = 0; dx < e[8]; dx++) {
+                    int32_t X = x0 + dx, Y = y0 + dy;
+                    if (X >= 0 && Y >= 0 && X < 128 && Y < 128 && pet_smp(e, (uint32_t)dx, (uint32_t)dy)) v++;
+                }
+                if (v >= 30) nchar++;
+            }
+        }
+    }
+    if (nchar) { *total = nchar + 1; return -2; }   /* more than one character on screen (twins, visitors): which is the player's? */
+    memset(mask, 0, 128 * 128);
+    box[0] = box[1] = 128; box[2] = box[3] = -1;
+    if (best < 0) return 0;
+    const uint8_t *b = R0 + 20u * (uint32_t)best;
+    int32_t bx0 = (int16_t)g16(b + 4), by0 = (int16_t)g16(b + 6), bx1 = bx0 + b[8], by1 = by0 + b[9];
+    uint32_t kmin = n;                                         /* (its lowest layer: parts lie above it, not shadows below) */
+    for (uint32_t k = 0; k < n; k++) {                         /* the box of all the character's layers */
+        const uint8_t *e = R0 + 20u * k;
+        if (pet_skip(e) || !pet_cand(e)) continue;
+        int32_t x0 = (int16_t)g16(e + 4), y0 = (int16_t)g16(e + 6);
+        if (x0 >= bx1 || y0 >= by1 || x0 + e[8] <= bx0 || y0 + e[9] <= by0) continue;
+        if (k < kmin) { kmin = k; }
+        if (x0 < bx0) { bx0 = x0; }
+        if (y0 < by0) { by0 = y0; }
+        if (x0 + e[8] > bx1) { bx1 = x0 + e[8]; }
+        if (y0 + e[9] > by1) { by1 = y0 + e[9]; }
+    }
+    const int32_t pb[4] = { bx0, by0, bx1, by1 };
+    /* the character's layers bottom to top: an upper layer's pixel replaces a lower one's; colours from the game's colour
+     * tables (2026-12-14: taken from the screen, a cut right after the screen woke up was the room without the pet) */
+    if (!hv.tr) return 0;
+    for (uint32_t k = 0; k < n; k++) {
+        const uint8_t *e = R0 + 20u * k;
+        const int part = k > kmin && pet_part(e, pb);  /* (an accessory, a face on it) */
+        if (!part && (pet_skip(e) || !pet_cand(e))) continue;
+        int32_t x0 = (int16_t)g16(e + 4), y0 = (int16_t)g16(e + 6);
+        if (!part && (x0 >= bx1 || y0 >= by1 || x0 + e[8] <= bx0 || y0 + e[9] <= by0)) continue;   /* another character */
+        const uint32_t pal = g16(e + 12);
+        for (int32_t dy = 0; dy < e[9]; dy++) for (int32_t dx = 0; dx < e[8]; dx++) {
+            int32_t X = x0 + dx, Y = y0 + dy;
+            if (X < 0 || Y < 0 || X >= 128 || Y >= 128) continue;
+            uint32_t v = pet_smp(e, (uint32_t)dx, (uint32_t)dy);
+            if (!v) continue;
+            uint8_t *m = &mask[Y * 128 + X];
+            if (pet_cov(R0, n, k, X, Y, pb)) { if (*m != 1) *m = 2; continue; }
+            *m = 1; col[Y * 128 + X] = pet_col(v + pal);
+        }
+    }
+    int vis = 0;
+    for (int Y = 0; Y < 128; Y++) for (int X = 0; X < 128; X++) {
+        uint8_t m = mask[Y * 128 + X];
+        if (!m) continue;
+        (*total)++;
+        if (m != 1) continue;
+        vis++;
+        if (X < box[0]) { box[0] = X; } if (X > box[2]) { box[2] = X; }
+        if (Y < box[1]) { box[1] = Y; } if (Y > box[3]) { box[3] = Y; }
+    }
+    return vis;
+}
 
 #ifdef PARADISE
 #define HLE_COLD __attribute__((section(".xiptext"), noinline))
@@ -491,6 +645,7 @@ HLE_COLD int t18_hle_find(void)
 }
 
 #ifdef T18_HLE_CHECK
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 uint32_t t18_exc_n;   /* exceptions taken (t18cpu.c) */
