@@ -1,3 +1,19 @@
+# TamaNest 1.9.1
+
+- **Walking pet on the loading screen:** SETTINGS > SCREEN > LOADING has a third choice, PET: the game's pet walks
+  along the loading bar. TamaNest collects a few pictures of the pet's own animation while you play at home and keeps
+  them when the game saves. A game without a pet picture yet shows the egg. The pet learns which way to face by
+  watching where it walks, so give a game a minute or two at home after updating.
+- **Pets in the menus face the front or to the right**, never to the left.
+- **Loading bar:** when a game loads quickly, the egg or pet now rolls smoothly to the end instead of jumping.
+- **Pet names in the game list:** the English P's now shows the pet's character name, like PETITHANATCHI - AGE 0 -
+  GEN 1 (read from your own ROM; babies and young forms keep just the age and generation).
+- **Long lines in the game list** slide sideways on the highlighted game, so nothing is cut off. Other rows end in
+  "..".
+- **Games without a pet picture** show an egg in the game list.
+- Pet pictures no longer pick up bits of the room around their edges, and pictures shown at their own size get the
+  same LCD look as the rest.
+
 # TamaNest 1.9.0
 
 - **Your pets in the game list:** COLOUR TMGC shows each game's current pet next to its name, bigger rows with the

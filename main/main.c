@@ -250,7 +250,7 @@ static bool touch_panel(int *px, int *py);
 static void pad_reset(void);
 static volatile bool s_pad_redraw;                /* Yasashii's buttons must be drawn again (display task) */
 static void pad_border_draw(void);
-static int s_loader = 1;                           /* loading animation: 0 ROLL (end over end), 1 SPIN (default, owner 2026-11-23); NVS settings/loader */
+static int s_loader = 1;                           /* loading animation: 0 ROLL (end over end), 1 SPIN (default, owner 2026-11-23), 2 PET (the game's pet walks, 2026-12-14); NVS settings/loader */
 static int s_menu_bar = 2;                         /* launcher top bar: 0 plain, 1 light band, 2 dark band (default), 3 light band + line,
                                                     * 4 mid band with light text, 5 a line only */
 static int s_rom_order;                            /* ROM list: 0 oldest first (default), 1 newest first, 2 A-Z */
@@ -756,6 +756,7 @@ static void vlcd_text(int x, int y, const char *s, uint8_t c)
 }
 
 /* Small 5-pixel capitals (font_small.h, Silkscreen) for subtitles; returns the width. */
+static int s_clip_l = 0, s_clip_r = VL;           /* small text is drawn only in these columns (ROM list sliding line) */
 static int vlcd_text_small(int x, int y, const char *s, uint8_t c, bool measure)
 {
     int w = 0;
@@ -766,7 +767,7 @@ static int vlcd_text_small(int x, int y, const char *s, uint8_t c, bool measure)
         if (!measure)
             for (int y2 = 0; y2 < FONT_SMALL_H; y2++)
                 for (int b = 0; b < 8; b++)
-                    if (r[y2] & (0x80 >> b)) vlcd_rect(x + w + b, y + y2, 1, 1, c);
+                    if ((r[y2] & (0x80 >> b)) && x + w + b >= s_clip_l && x + w + b < s_clip_r) vlcd_rect(x + w + b, y + y2, 1, 1, c);
         w += font_small[ch - 32].w;
     }
     return w;
@@ -842,6 +843,9 @@ typedef struct { uint32_t magic; uint8_t w, h, x, y; uint16_t px[PET_MAX * PET_M
 typedef struct { const uint16_t *px; int16_t x, y; uint8_t w, h, dw, dh; } OvPic;   /* w x h pixels shown dw x dh */
 static OvPic s_ovpic[16];
 static PetPic *s_load_pet;                         /* the pet shown on the loading screen (L1), s_load_pet_on = loaded */
+#define PET_FRAMES 4                               /* walking frames kept per pet (LOADING PET) */
+static PetPic *s_load_fr[PET_FRAMES];              /* LOADING PET: the walking frames of the game being loaded */
+static int s_load_fr_n;
 static bool s_load_pet_on;
 static void ovpic_add(const uint16_t *px, int w, int h, int x, int y, int dw, int dh)
 {
@@ -858,7 +862,7 @@ static void ovpic_row(uint16_t *row, int Y, bool fx, bool swap)
         const OvPic *o = &s_ovpic[i];
         /* owner 2026-12-14: the grid suits the pets shown at exactly 2x (most of them), but on a big pet shrunk to fit
          * (Some Fairy 44x49 at 1.3x) the pixels are uneven and the grid lines came out irregular - colours only there */
-        const bool grid = !(o->dw % o->w) && !(o->dh % o->h);
+        const bool grid = !(o->dw % o->w) && !(o->dh % o->h) && o->dw >= 2 * o->w;   /* (1x: no room for a grid line) */
         const int ry = Y - o->y;
         if (ry < 0 || ry >= o->dh) continue;
         const int sy = ry * o->h / o->dh;
@@ -3060,6 +3064,7 @@ static void egg_draw(int which, int fill, int xc, int by)
 static int64_t s_load_t0;                          /* start of this loading screen */
 static int s_load_pct;                             /* real progress last reported */
 static void draw_loading_raw(int percent);
+static int s_load_shown;                           /* the percent the bar shows now */
 static const char *s_loading_tip, *s_loading_tip2;  /* small text under the bar (copying a big ROM, 2026-11-23) */
 static void draw_loading(int percent)
 {
@@ -3069,17 +3074,36 @@ static void draw_loading(int percent)
     int by_time = (int)((now - s_load_t0) / (LOAD_MIN_MS * 10LL));   /* percent allowed so far */
     draw_loading_raw(percent < by_time ? percent : by_time);
 }
-static void loading_finish(void)                   /* keep rolling until the minimum time is over, ending at 100% */
+/* Keep rolling until the minimum time is over, ending at 100%. From where the bar is, never faster than 6% per 30 ms
+ * frame (half a second for a whole bar): a load that finished early used to jump straight to the time-allowed point,
+ * so the egg / pet skipped (owner 2026-12-14). */
+static void loading_finish(void)
 {
     if (!s_load_t0) return;
-    while (1) {
+    while (s_load_shown < 100) {
         int by_time = (int)((esp_timer_get_time() - s_load_t0) / (LOAD_MIN_MS * 10LL));
-        draw_loading_raw(by_time > 100 ? 100 : by_time);
-        if (by_time >= 100) break;
+        if (by_time > 100) by_time = 100;
+        int next = s_load_shown + 6 < by_time ? s_load_shown + 6 : by_time;
+        if (next > s_load_shown) draw_loading_raw(next);
+        if (s_load_shown >= 100) break;
         vTaskDelay(pdMS_TO_TICKS(30));
     }
     s_load_t0 = 0;
     s_load_pet_on = false;
+}
+/* LOADING PET (owner 2026-12-14): the pet walks along the bar - its own frames (home animation) one after another,
+ * a little hop every few steps; one picture only (older .pet files): just the hop. Centred on menu x xc, feet two menu
+ * pixels above the bar top `by`, at 2x when it fits in an egg's height (22 menu px), else 1x. */
+static void walk_draw(PetPic *const *fr, int n, int fill, int xc, int by)
+{
+    int mh = 0;
+    for (int i = 0; i < n; i++) if (fr[i]->h > mh) mh = fr[i]->h;
+    const int k = mh * 2 <= 66 ? 2 : 1;
+    const PetPic *p = fr[n > 1 ? (int)((esp_timer_get_time() / 250000) % n) : 0];
+    int x = xc * 3 - p->w * k / 2, y = (by - 2) * 3 - p->h * k - (((fill / 6) & 1) ? 3 : 0);
+    if (x < 0) x = 0;
+    if (x > SCR_W - p->w * k) x = SCR_W - p->w * k;
+    ovpic_add(p->px, p->w, p->h, x, y, p->w * k, p->h * k);
 }
 static void draw_loading_raw(int percent)
 {
@@ -3089,18 +3113,24 @@ static void draw_loading_raw(int percent)
     const int bx = 20, by = 92, bw = VL - 40, bh = 7;
     vlcd_frame(bx, by, bw, bh, 2);
     if (percent > 100) percent = 100;
+    s_load_shown = percent;
     int fill = (bw - 4) * percent / 100;
     if (fill > 0) vlcd_rect(bx + 2, by + 2, fill, bh - 4, 2);
     static int frame;
     frame++;
     (void)frame;
-    egg_draw(s_loader, fill, bx + 2 + fill, by);
+    const bool walk = s_loader == 2 && s_load_pet_on;
+    if (walk) {
+        PetPic *one[1] = { s_load_pet };
+        if (s_load_fr_n) walk_draw(s_load_fr, s_load_fr_n, fill, bx + 2 + fill, by);
+        else walk_draw(one, 1, fill, bx + 2 + fill, by);
+    } else egg_draw(s_loader == 2 ? 1 : s_loader, fill, bx + 2 + fill, by);   /* (PET without a pet yet: SPIN) */
     if (s_loading_tip) {                           /* long loads (a big ROM copied into the fast store): a tip */
         vlcd_text_small_center(108, s_loading_tip, 1);
         if (s_loading_tip2) vlcd_text_small_center(117, s_loading_tip2, 1);
     }
     vlcd_battery();
-    if (s_load_pet_on) {                           /* the pet under the bar (owner's pick L1, 2026-12-14), as big as fits */
+    if (s_load_pet_on && !walk) {                  /* the pet under the bar (owner's pick L1, 2026-12-14), as big as fits */
         const PetPic *p = s_load_pet;
         int y0 = (s_loading_tip ? (s_loading_tip2 ? 126 : 117) : 104) * 3, y1 = 154 * 3, k = 3;
         while (k > 1 && p->h * k > y1 - y0) k--;
@@ -3879,6 +3909,90 @@ static int pg_evict(Emu *e)                       /* tc_ovl_evict: overlay slots
 static PetPic *s_pet_new, *s_pet_tmp;             /* the latest good picture (ready = s_pet_ok) / being cut */
 static uint8_t *s_pet_mask;
 static bool s_pet_ok;
+/* Walking pet on the loading screen (LOADING PET, 2026-12-14): up to PET_FRAMES different good pictures of the pet
+ * (its home animation) are collected while playing and written after the picture in the .pet file ("PETF"). */
+static void save_path(char *out, size_t n, const char *romfile, const char *ext);
+static bool pet_load_file(const char *path, PetPic *p, time_t *mtime, PetPic **fr, int *nfr, uint8_t *hints);
+static PetPic *s_pet_fr[PET_FRAMES * 2];          /* [0, s_pet_fr_old): frames from the .pet file, not yet seen again */
+static uint32_t s_pet_fr_h[PET_FRAMES * 2];
+static int8_t s_pet_fr_v[PET_FRAMES * 2];          /* + seen while the pet walked right, - left (which way it faces) */
+static int s_pet_prev_cx = -1;                     /* the last good picture's middle (x 2) and when: its walk direction */
+static int64_t s_pet_prev_t;
+static int s_pet_fr_n, s_pet_fr_old;
+static int64_t s_pet_fr_t0;                        /* when the first frame came this session (more looks for 60 s) */
+static uint32_t pet_hash(const PetPic *p)          /* size + pixels, not the place (pets walk) */
+{
+    uint32_t hs = 2166136261u; const uint8_t *hb = (const uint8_t *)p + 4;
+    for (size_t i = 0; i < 4 + (size_t)p->w * p->h * 2; i++) if (i != 2 && i != 3) hs = (hs ^ hb[i]) * 16777619u;
+    return hs;
+}
+static bool pet_frame_put(const PetPic *p, uint32_t hs, int vote)
+{
+    if (s_pet_fr_n >= PET_FRAMES * 2) return false;
+    if (!s_pet_fr[s_pet_fr_n]) s_pet_fr[s_pet_fr_n] = heap_caps_malloc(sizeof(PetPic), MALLOC_CAP_SPIRAM);
+    if (!s_pet_fr[s_pet_fr_n]) return false;
+    memcpy(s_pet_fr[s_pet_fr_n], p, 8 + (size_t)p->w * p->h * 2);
+    s_pet_fr_v[s_pet_fr_n] = (int8_t)vote;
+    s_pet_fr_h[s_pet_fr_n++] = hs;
+    return true;
+}
+/* At game start: the frames already in the .pet file are kept (a short session must not lose them) until this
+ * session shows they are another pet: two new frames and none of the old ones seen again -> the old ones go. */
+static void pet_frames_seed(const char *romfile)
+{
+    s_pet_fr_n = s_pet_fr_old = 0; s_pet_fr_t0 = 0; s_pet_prev_cx = -1;
+    char path[160];
+    save_path(path, sizeof path, romfile, ".pet");
+    PetPic *fr[PET_FRAMES] = { 0 };
+    int n = 0;
+    uint8_t hb = 0;
+    PetPic *one = heap_caps_malloc(sizeof(PetPic), MALLOC_CAP_SPIRAM);
+    if (one && pet_load_file(path, one, NULL, fr, &n, &hb))
+        for (int i = 0; i < n; i++) { int b = hb >> (2 * i) & 3; pet_frame_put(fr[i], pet_hash(fr[i]), b == 1 ? 1 : b == 2 ? -1 : 0); }
+    heap_caps_free(one);
+    for (int i = 0; i < PET_FRAMES; i++) heap_caps_free(fr[i]);
+    s_pet_fr_old = s_pet_fr_n;
+}
+static void pet_frame_add(const PetPic *p, uint32_t hs)
+{
+    const int64_t now = esp_timer_get_time();
+    if (!s_pet_fr_t0) s_pet_fr_t0 = now;
+    /* pets face the way they walk: compared with the last good picture (looks a second apart), moved right = +1 */
+    const int cx = p->x * 2 + p->w;
+    int vote = 0;
+    if (s_pet_prev_cx >= 0 && now - s_pet_prev_t < 5000000 && abs(cx - s_pet_prev_cx) >= 4) vote = cx > s_pet_prev_cx ? 1 : -1;
+    s_pet_prev_cx = cx; s_pet_prev_t = now;
+    if (s_pet_fr_n && (abs(p->h - s_pet_fr[0]->h) * 4 > s_pet_fr[0]->h || abs(p->w - s_pet_fr[0]->w) * 2 > s_pet_fr[0]->w))
+        s_pet_fr_n = s_pet_fr_old = 0;             /* (much bigger / smaller: the pet changed - start again) */
+    for (int i = 0; i < s_pet_fr_n; i++) if (s_pet_fr_h[i] == hs) {
+        if (i < s_pet_fr_old) s_pet_fr_old = 0;
+        int v = s_pet_fr_v[i] + vote; s_pet_fr_v[i] = (int8_t)(v > 100 ? 100 : v < -100 ? -100 : v);
+        return;
+    }
+    if (s_pet_fr_old) {                            /* old frames not confirmed yet */
+        pet_frame_put(p, hs, vote);
+        if (s_pet_fr_n - s_pet_fr_old >= 2) {      /* two new ones, no old one seen: another pet (or new animation) */
+            for (int i = 0; i < s_pet_fr_n - s_pet_fr_old; i++) {
+                PetPic *t = s_pet_fr[i]; s_pet_fr[i] = s_pet_fr[s_pet_fr_old + i]; s_pet_fr[s_pet_fr_old + i] = t;
+                s_pet_fr_h[i] = s_pet_fr_h[s_pet_fr_old + i]; s_pet_fr_v[i] = s_pet_fr_v[s_pet_fr_old + i];
+            }
+            s_pet_fr_n -= s_pet_fr_old; s_pet_fr_old = 0;
+        }
+        return;
+    }
+    if (s_pet_fr_n < PET_FRAMES) pet_frame_put(p, hs, vote);
+}
+static int pet_frames_to_write(void)               /* how many of s_pet_fr[] go into the .pet file */
+{
+    int n = s_pet_fr_old ? s_pet_fr_old : s_pet_fr_n;
+    return n > PET_FRAMES ? PET_FRAMES : n;
+}
+static bool pet_look_often(int64_t now)            /* looks every second until a picture (and the frames) are there */
+{
+    int votes = 0;                                 /* (also until the pet was seen walking a few times: which way it faces) */
+    for (int i = 0; i < s_pet_fr_n; i++) votes += abs(s_pet_fr_v[i]);
+    return !s_pet_ok || ((s_pet_fr_old || s_pet_fr_n < PET_FRAMES || votes < 4) && now - s_pet_fr_t0 < 120000000);
+}
 static int s_pet_vis, s_pet_tot;
 static const char *s_pet_why = "";
 static char s_pet_whyb[48];
@@ -3907,16 +4021,18 @@ static void pet_cut(const uint16_t *pic, bool bgr, bool inv, int vis, int tot, c
     }
     /* The layer list can be one frame ahead of the picture (sprite moved, not redrawn yet): a picture counts only when a
      * second cut a moment later is identical (2026-12-14: an iD L snapshot had the new frame's shape with old colours) */
-    uint32_t hs = 2166136261u; const uint8_t *hb = (const uint8_t *)p + 4;   /* size + pixels, not the place (pets walk) */
-    for (size_t i = 0; i < 4 + (size_t)w * h * 2; i++) if (i != 2 && i != 3) hs = (hs ^ hb[i]) * 16777619u;
+    uint32_t hs = pet_hash(p);
     static uint32_t last_h[8]; static int64_t last_t[8]; static int last_i;   /* pets animate: any of the last 8 cuts */
     int64_t tn = esp_timer_get_time();
     bool same = false;
-    for (int k = 0; k < 8; k++) if (last_h[k] == hs && tn - last_t[k] < 10000000) same = true;
+    /* (an identical cut only 40 ms older did not count: the game had not redrawn yet, so both had the colours of the
+     * old picture under the new shape - 2026-12-14, Plus Color edge pixels from the room) */
+    for (int k = 0; k < 8; k++) if (last_h[k] == hs && tn - last_t[k] < 10000000 && tn - last_t[k] >= 150000) same = true;
     last_i = (last_i + 1) & 7; last_h[last_i] = hs; last_t[last_i] = tn;
     if (!same) { s_pet_why = "changed while checking"; return; }
     memcpy(s_pet_new, p, 8 + (size_t)w * h * 2);
     s_pet_ok = true;
+    pet_frame_add(p, hs);
 #if TL_DEVLOG
     { static uint32_t shown; if (hs != shown) { shown = hs; ESP_LOGI(TAG, "Pet picture ready: %dx%d at %d,%d", w, h, box[0], box[1]); } }
 #endif
@@ -4032,17 +4148,129 @@ static void save_path(char *out, size_t n, const char *romfile, const char *ext)
 }
 
 /* Read saves/<rom>.pet into *p (true if it is a good picture). mtime (if not NULL) = when it was written. */
+static bool pet_read_one(FILE *f, PetPic *p, uint32_t magic)
+{
+    return fread(p, 1, 8, f) == 8 && p->magic == magic && p->w && p->h && p->w <= PET_MAX && p->h <= PET_MAX &&
+           fread(p->px, 2, (size_t)p->w * p->h, f) == (size_t)p->w * p->h;
+}
+/* fr / nfr (may be NULL): the walking frames stored after the picture ("PETF", count, then pictures; 0 if none) */
+static bool pet_load_file(const char *path, PetPic *p, time_t *mtime, PetPic **fr, int *nfr, uint8_t *hints)
+{
+    if (nfr) *nfr = 0;
+    if (hints) *hints = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    bool ok = pet_read_one(f, p, PET_MAGIC);
+    uint8_t hd[8];
+    if (ok && fr && nfr && fread(hd, 1, 8, f) == 8 && !memcmp(hd, "PETF", 4)) {
+        int n = hd[4] > PET_FRAMES ? PET_FRAMES : hd[4];
+        if (hints) *hints = hd[5];                 /* 2 bits per frame: 1 = seen walking right, 2 = left */
+        for (int i = 0; i < n; i++) {
+            if (!fr[i]) fr[i] = heap_caps_malloc(sizeof(PetPic), MALLOC_CAP_SPIRAM);
+            if (!fr[i] || !pet_read_one(f, fr[i], PET_MAGIC)) break;
+            *nfr = i + 1;
+        }
+    }
+    fclose(f);
+    if (ok && mtime) { struct stat st; *mtime = stat(path, &st) == 0 ? st.st_mtime : 0; }
+    return ok;
+}
 static bool pet_load(const char *romfile, PetPic *p, time_t *mtime)
 {
     char path[160];
     save_path(path, sizeof path, romfile, ".pet");
-    FILE *f = fopen(path, "rb");
-    if (!f) return false;
-    bool ok = fread(p, 1, 8, f) == 8 && p->magic == PET_MAGIC && p->w && p->h && p->w <= PET_MAX && p->h <= PET_MAX &&
-              fread(p->px, 2, (size_t)p->w * p->h, f) == (size_t)p->w * p->h;
-    fclose(f);
-    if (ok && mtime) { struct stat st; *mtime = stat(path, &st) == 0 ? st.st_mtime : 0; }
-    return ok;
+    return pet_load_file(path, p, mtime, NULL, NULL, NULL);
+}
+/* The frames come from whatever the pet was doing, so some face left and some right (owner 2026-12-14, On). The most
+ * clearly turned frame (least like its own mirror image) is the reference; every other frame is mirrored if that
+ * overlaps the reference better (feet-centre aligned). Which way the set faces is not known (a pixel guess at "eyes
+ * left or right" failed on real pets), so it walks the way that frame faced. */
+static void pet_mirror(PetPic *p)
+{
+    for (int y = 0; y < p->h; y++) {
+        uint16_t *r = p->px + y * p->w;
+        for (int a = 0, b = p->w - 1; a < b; a++, b--) { uint16_t t = r[a]; r[a] = r[b]; r[b] = t; }
+    }
+}
+static int pet_overlap(const PetPic *a, const PetPic *b)
+{
+    int sc = 0, dx = (b->w - a->w) / 2, dy = b->h - a->h;
+    for (int y = 0; y < a->h; y++) for (int x = 0; x < a->w; x++) {
+        int bx = x + dx, by = y + dy;
+        uint16_t ca = a->px[y * a->w + x];
+        uint16_t cb = (bx >= 0 && bx < b->w && by >= 0 && by < b->h) ? b->px[by * b->w + bx] : PET_KEY;
+        if (ca == PET_KEY && cb == PET_KEY) continue;
+        if (ca == PET_KEY || cb == PET_KEY) sc -= 1;
+        else sc += ca == cb ? 3 : 1;
+    }
+    return sc;
+}
+static bool pet_frames_face(PetPic **fr, int n, uint8_t hints)   /* true: the set now surely faces right */
+{
+    if (n < 1) return false;
+    int ref = 0, best = 0x7FFFFFFF;                /* the reference: the least symmetric frame (clearly turned) */
+    int rel_of[PET_FRAMES];
+    bool flipped[PET_FRAMES] = { 0 };
+    for (int i = 0; i < n; i++) {
+        int s0 = pet_overlap(fr[i], fr[i]);        /* (the frame against itself: the best possible score) */
+        PetPic *m = fr[i];
+        /* own-mirror overlap: copy-free - compare the frame with its mirror pixel by pixel */
+        int sym = 0;
+        for (int y = 0; y < m->h; y++) for (int x = 0; x < m->w; x++) {
+            uint16_t c = m->px[y * m->w + x], d = m->px[y * m->w + m->w - 1 - x];
+            if (c == PET_KEY && d == PET_KEY) continue;
+            sym += c == d ? 3 : (c == PET_KEY || d == PET_KEY) ? -1 : 1;
+        }
+        int rel = s0 ? sym * 1000 / s0 : 1000;     /* 1000 = mirror image of itself */
+        rel_of[i] = rel;
+        if (rel < best) { best = rel; ref = i; }
+    }
+    for (int i = 0; i < n; i++) {
+        if (i == ref) continue;
+        int s1 = pet_overlap(fr[i], fr[ref]);
+        pet_mirror(fr[i]);
+        if (pet_overlap(fr[i], fr[ref]) <= s1) pet_mirror(fr[i]); else flipped[i] = true;
+    }
+    /* Which way the set faces now: frames seen while the pet walked (the game turns it the way it goes; 2026-12-14,
+     * the owner's 4U pet walked backwards). Nearly symmetric frames (facing the front) say nothing. Left -> mirror all. */
+    int dir = 0;
+    for (int i = 0; i < n; i++) {
+        int b = hints >> (2 * i) & 3;
+        if (!b || b == 3 || rel_of[i] > 950) continue;
+        int d = b == 1 ? 1 : -1;
+        dir += flipped[i] ? -d : d;
+    }
+    if (dir < 0) for (int i = 0; i < n; i++) pet_mirror(fr[i]);
+    return dir != 0;
+}
+/* The pet's picture in the menus (owner 2026-12-14): facing the front or right, never left. A turned picture is matched
+ * against the walking frames (turned to face right above): mirrored if its mirror image fits them better. Without
+ * walking frames that say which way they face, the picture stays as the game showed it. */
+static void pet_face_main(PetPic *p, PetPic **fr, int n, uint8_t hints)
+{
+    if (!pet_frames_face(fr, n, hints)) return;
+    int s0 = pet_overlap(p, p), sym = 0;
+    for (int y = 0; y < p->h; y++) for (int x = 0; x < p->w; x++) {
+        uint16_t c = p->px[y * p->w + x], d = p->px[y * p->w + p->w - 1 - x];
+        if (c == PET_KEY && d == PET_KEY) continue;
+        sym += c == d ? 3 : (c == PET_KEY || d == PET_KEY) ? -1 : 1;
+    }
+    if (s0 && sym * 1000 / s0 > 950) return;       /* (facing the front) */
+    int a = -0x7FFFFFFF, b = -0x7FFFFFFF;
+    for (int i = 0; i < n; i++) { int v = pet_overlap(p, fr[i]); if (v > a) a = v; }
+    pet_mirror(p);
+    for (int i = 0; i < n; i++) { int v = pet_overlap(p, fr[i]); if (v > b) b = v; }
+    if (b <= a) pet_mirror(p);
+}
+static void load_pet_prepare(const char *romfile)  /* the loading screen's pet: picture (L1) and walking frames */
+{
+    char path[160];
+    save_path(path, sizeof path, romfile, ".pet");
+    if (!s_load_pet) s_load_pet = heap_caps_malloc(sizeof(PetPic), MALLOC_CAP_SPIRAM);
+    uint8_t hb = 0;
+    s_load_pet_on = s_load_pet && pet_load_file(path, s_load_pet, NULL, s_load_fr, &s_load_fr_n, &hb);
+    if (!s_load_pet_on) s_load_fr_n = 0;
+    if (s_load_fr_n) pet_face_main(s_load_pet, s_load_fr, s_load_fr_n, hb);   /* (turns the frames too) */
 }
 /* The ROM list's copy (2026-12-14, owner's option 3): twice the size (each pet pixel 2x2 panel pixels) when that fits
  * in mw x mh, else as big as fits (sharp, a few doubled rows/columns). out holds mw * mh pixels. */
@@ -4172,6 +4400,63 @@ static const char *s_save_alt;                    /* (dev) write the save to thi
  * P's); 4U / 4U+: age at hunger + 0x29, no generation on their status screen. Meets/On/Some: Param +0x36 = age in
  * years, +0x3A = generation (16 bit) (owner's On status screen "1Y/O", "GEN 2"; +0x1C is the age in minutes); not before
  * hatching (stage +0x52 = 0) or after the pet left (+0x16 bit 0x10). */
+/* Character names (2026-12-14): the P's English ROM carries a table of 8-byte entries (character number, pointer to
+ * the name in the game's text letters, A = 0xE0, 0 at the end; ps_en.bin 0x557220: 0 AOKUMOTCHI .. 8 PETITHANATCHI
+ * ..). It is looked for in the player's own ROM (nothing shipped): at least 10 entries in a row whose names end in
+ * TCHI. The pet's character number is the first byte of its data (P's A0RAM 0x12a8 = hunger - 4; owner's
+ * PETITHANATCHI = 8). Babies / young forms are not in the table: no name then. Other games: no such table found
+ * (iD L shows no name; Plus Color / 4U+ names are not plain letters). */
+static int32_t s_name_tab = -1;                    /* file offset of the table, 0 = none, -1 = not looked yet */
+static bool rom_name_at(Emu *e, uint32_t ptr, char *out, int n)
+{
+    if (ptr < e->dev.rom_base || ptr - e->dev.rom_base + 24 > e->dev.rom_size) return false;
+    uint32_t o = ptr - e->dev.rom_base;
+    int k = 0;
+    for (; k < n - 1; k++) {
+        const uint8_t *p = e->rom_src[((o + k) >> 16) & 127];
+        if (!p) return false;
+        uint8_t c = p[(o + k) & 0xFFFF];
+        if (!c) break;
+        if (c < 0xE0 || c > 0xF9) return false;
+        out[k] = (char)('A' + c - 0xE0);
+    }
+    out[k] = 0;
+    return k >= 4 && k < n - 1 && !strcmp(out + k - 4, "TCHI");
+}
+static uint32_t rom32(Emu *e, uint32_t off)
+{
+    const uint8_t *p = e->rom_src[(off >> 16) & 127];
+    if (!p) return 0xFFFFFFFFu;
+    off &= 0xFFFF;
+    return (uint32_t)p[off] | p[off + 1] << 8 | p[off + 2] << 16 | (uint32_t)p[off + 3] << 24;
+}
+static void name_table_find(Emu *e)
+{
+    s_name_tab = 0;
+    char nm[24];
+    const uint32_t top = e->dev.rom_base >> 24;
+    for (uint32_t off = 0; off + 8 * 10 < e->dev.rom_size; off += 4) {
+        if ((off & 0xFFFF) > 0xFFF8) continue;     /* (an entry never straddles a 64 KB block here) */
+        uint32_t id = rom32(e, off), ptr = rom32(e, off + 4);
+        if (id > 255 || ptr >> 24 != top) continue;
+        int run = 0;
+        for (uint32_t a = off; run < 10 && a + 8 < e->dev.rom_size && (a & 0xFFFF) <= 0xFFF8; a += 8, run++)
+            if (rom32(e, a) > 255 || !rom_name_at(e, rom32(e, a + 4), nm, sizeof nm)) break;
+        if (run >= 10) { s_name_tab = (int32_t)off; break; }
+    }
+    ESP_LOGI(TAG, "Character names: %s", s_name_tab ? "table found in the ROM" : "none in this ROM");
+}
+static bool char_name(Emu *e, unsigned id, char *out, int n)
+{
+    if (s_name_tab < 0) name_table_find(e);
+    if (!s_name_tab || !id) return false;          /* (0 = also a fresh pet: not trusted) */
+    for (uint32_t a = (uint32_t)s_name_tab; a + 8 < e->dev.rom_size && (a & 0xFFFF) <= 0xFFF8; a += 8) {
+        uint32_t i = rom32(e, a);
+        if (i > 255) return false;
+        if (i == id) return rom_name_at(e, rom32(e, a + 4), out, n);
+    }
+    return false;
+}
 static void pet_info_write(const char *romfile)
 {
     if (s_t18) {
@@ -4197,9 +4482,10 @@ static void pet_info_write(const char *romfile)
     const CareInfo *c = care_find(s_emu);
     if (!c) return;
     const bool u4 = c->mul == 0 && c->mask == 0;  /* (4U / 4U+: happiness maximum from the stage byte) */
-    uint8_t b[8] = { 'P', 'A', 'G', '1', 0, 255, 0, 0 };
+    uint8_t b[24] = { 'P', 'A', 'G', '1', 0, 255, 0, 0 };
     b[4] = u4 ? *care_p(s_emu, (uint16_t)(c->hun + 0x29)) : *care_p(s_emu, (uint16_t)(c->pts + 6));
     if (!u4) b[5] = *care_p(s_emu, (uint16_t)(c->pts + 8));
+    if (s_bar_game == 2) char_name(s_emu, *care_p(s_emu, (uint16_t)(c->hun - 4)), (char *)b + 8, 16);   /* (P's) */
     char path[160];
     save_path(path, sizeof path, romfile, ".age");
     if (b[4] > 99 || (b[5] != 255 && (b[5] == 0 || b[5] > 99))) { remove(path); return; }   /* (no pet now: egg / no data) */
@@ -4217,8 +4503,24 @@ static void pet_write(const char *romfile)        /* after a good save */
     size_t len = 8 + (size_t)p->w * p->h * 2;
     FILE *f = fopen(path, "wb");
     bool ok = f && fwrite(p, 1, len, f) == len;
+    const int nfw = pet_frames_to_write();
+    if (f && ok && nfw >= 2) {                     /* the walking frames after the picture (older readers stop before) */
+        uint8_t hd[8] = { 'P', 'E', 'T', 'F', (uint8_t)nfw, 0, 0, 0 };
+        for (int i = 0; i < nfw; i++) hd[5] |= (uint8_t)((s_pet_fr_v[i] > 0 ? 1 : s_pet_fr_v[i] < 0 ? 2 : 0) << (2 * i));
+        if (TL_DEVLOG) ESP_LOGI(TAG, "Pet walking frames: walk votes %d %d %d %d", s_pet_fr_v[0], nfw > 1 ? s_pet_fr_v[1] : 0, nfw > 2 ? s_pet_fr_v[2] : 0, nfw > 3 ? s_pet_fr_v[3] : 0);
+        ok = fwrite(hd, 1, 8, f) == 8;
+        for (int i = 0; ok && i < nfw; i++) {
+            size_t fl = 8 + (size_t)s_pet_fr[i]->w * s_pet_fr[i]->h * 2;
+            ok = fwrite(s_pet_fr[i], 1, fl, f) == fl;
+        }
+    }
     if (f) ok = fclose(f) == 0 && ok;
-    ESP_LOGI(TAG, "Pet picture %s: %ux%u at %u,%u (%d pixels)", ok ? "saved" : "NOT saved", p->w, p->h, p->x, p->y, s_pet_vis);
+    if (ok) {                                      /* LOADING PET's preview shows the pet saved last */
+        nvs_handle_t nv;
+        if (nvs_open("settings", NVS_READWRITE, &nv) == ESP_OK) { nvs_set_str(nv, "lastpet", romfile); nvs_commit(nv); nvs_close(nv); }
+    }
+    ESP_LOGI(TAG, "Pet picture %s: %ux%u at %u,%u (%d pixels, %d walking frames)", ok ? "saved" : "NOT saved", p->w, p->h, p->x, p->y, s_pet_vis,
+             nfw >= 2 ? nfw : 0);
 #if TL_DEVLOG
     if (ok) {                                      /* for the Mac: tools/petsprite/petlog.py turns these into pictures */
         printf("PETPIC %s %u %u\n", romfile, p->w, p->h);
@@ -4613,7 +4915,7 @@ static void emu_task(void *arg)
 
         if (s_snap_req) { snap_capture(); s_snap_req = false; s_snap_done = true; }
         {   static int64_t pet_t; int64_t tn = esp_timer_get_time();   
-            if (tn - pet_t > (s_pet_ok ? 30000000 : 1000000)) { pet_t = tn; pet_grab_colour(false); pet_why_log(tn); }   }
+            if (tn - pet_t > (pet_look_often(tn) ? 1000000 : 30000000)) { pet_t = tn; pet_grab_colour(false); pet_why_log(tn); }   }
             /* pet picture (2026-12-14): a look every second until there is a good picture, then every 30 s (the newest one is
              * saved; growing up shows); none while the screen is off or the pet is out */
         if (s_emu_job) { s_emu_job(s_emu_job_arg); s_emu_job = NULL; s_emu_job_done = true; }   /* DLC: flash work between chunks */
@@ -5062,7 +5364,7 @@ static void t18_emu_task(void *arg)
         if (clk_pend && now >= clk_pend) { clk_pend = 0; t18_board_time(); ESP_LOGI(TAG, "The game set its own clock; put back to the board's date and time"); }
         if (s_snap_req) { if (t18g_snapshot()) pet_grab_t18(true); s_snap_req = false; s_snap_done = true; }
         {   static int64_t pet_t; int64_t tn = esp_timer_get_time();   
-            if (tn - pet_t > (s_pet_ok ? 30000000 : 1000000)) { pet_t = tn; pet_grab_t18(false); pet_why_log(tn); }   }
+            if (tn - pet_t > (pet_look_often(tn) ? 1000000 : 30000000)) { pet_t = tn; pet_grab_t18(false); pet_why_log(tn); }   }
             /* pet picture (2026-12-14): a look every second until there is a good picture, then every 30 s (the newest one is
              * saved; growing up shows); none while the screen is off or the pet is out */
         if (s_emu_job) { s_emu_job(s_emu_job_arg); s_emu_job = NULL; s_emu_job_done = true; }
@@ -5212,8 +5514,7 @@ static bool t18_start(const char *filename)
     char path[160];
     rom_path(path, sizeof path, filename);
     rom_display_name(filename, s_loading_name, sizeof s_loading_name);
-    if (!s_load_pet) s_load_pet = heap_caps_malloc(sizeof(PetPic), MALLOC_CAP_SPIRAM);
-    s_load_pet_on = s_load_pet && pet_load(filename, s_load_pet, NULL);   /* the pet on the loading screen */
+    load_pet_prepare(filename);                    /* the pet on the loading screen */
     draw_loading(0);
     struct stat st;
     s_load_err = NULL;
@@ -5288,7 +5589,7 @@ static bool t18_start(const char *filename)
     if (xjit) t18_extra_cache(); /* reserve worker first; cache uses only remaining memory */
     t18_board_time();                              /* the game always starts at the real date and time */
     s_time_warp = 1;
-    s_bar_hunger = s_bar_happy = s_bar_loc = s_bar_hmax = -1; s_bars_wait_frame = false; s_bars_shown_loc = 0; s_pet_ok = false;
+    s_bar_hunger = s_bar_happy = s_bar_loc = s_bar_hmax = -1; s_bars_wait_frame = false; s_bars_shown_loc = 0; s_pet_ok = false; s_name_tab = -1; pet_frames_seed(filename);
     s_bar_game = 5; s_date = NULL; s_date_plus = false; s_pet_shift = 0; s_hexa = false;   /* Meets/On bars (2026-12-05) */
     s_bezel_col = rom_info(filename)->m == M_MEETS ? RGB565(232, 196, 160) : RGB565(160, 206, 204);   /* provisional: peach / soft teal */
     s_shell_rom_col = s_bezel_col;
@@ -5766,7 +6067,7 @@ static bool cls_start(const char *path, const char *filename, const ClsInfo *ci)
     fig_restore(filename);                        /* (Tama-Go: the figure that was on the toy) */
     loading_finish();
     s_time_warp = 1;
-    s_bar_hunger = s_bar_happy = s_bar_loc = s_bar_hmax = -1; s_bars_wait_frame = false; s_bars_shown_loc = 0; s_pet_ok = false;
+    s_bar_hunger = s_bar_happy = s_bar_loc = s_bar_hmax = -1; s_bars_wait_frame = false; s_bars_shown_loc = 0; s_pet_ok = false; s_name_tab = -1; pet_frames_seed(filename);
     s_bar_game = 0; s_date = NULL; s_date_plus = false; s_pet_shift = 0; s_hexa = false;   /* (no status bars) */
     s_bezel_col = RGB565(ci->r, ci->g, ci->b);
     s_shell_rom_col = s_bezel_col;
@@ -5842,8 +6143,7 @@ static bool game_start(const char *filename)
     char path[160];
     rom_path(path, sizeof path, filename);
     rom_display_name(filename, s_loading_name, sizeof s_loading_name);
-    if (!s_load_pet) s_load_pet = heap_caps_malloc(sizeof(PetPic), MALLOC_CAP_SPIRAM);
-    s_load_pet_on = s_load_pet && pet_load(filename, s_load_pet, NULL);   /* the pet on the loading screen */
+    load_pet_prepare(filename);                    /* the pet on the loading screen */
     draw_loading(0);
 
     s_emu = s_emu_buf;
@@ -5940,7 +6240,7 @@ static bool game_start(const char *filename)
     s_rtc_wr_seen = g_tc_rtc_wr;
     s_time_warp = 1;
     g_tc_bat_adc = 0x350;                          /* healthy battery for the game (BATTERY TEST resets) */
-    s_bar_hunger = s_bar_happy = s_bar_loc = s_bar_hmax = -1; s_bars_wait_frame = false; s_bars_shown_loc = 0; s_pet_ok = false;
+    s_bar_hunger = s_bar_happy = s_bar_loc = s_bar_hmax = -1; s_bars_wait_frame = false; s_bars_shown_loc = 0; s_pet_ok = false; s_name_tab = -1; pet_frames_seed(filename);
     s_date_plus = rom_is_plus(filename);
     s_pet_shift = rom_info(filename)->m == M_HEXA ? 4 : 0;
     s_hexa = rom_info(filename)->m == M_HEXA;
@@ -7022,6 +7322,20 @@ static int s_list_sep = -1;
 static int s_list_rows = 0;                         /* items on screen; 0 = LIST_ROWS (two-line lists set fewer) */   /* item index above which draw_list puts a faded line (quick menu: before RESTART ROM) */
 static const uint8_t *s_list_chars;                 /* (Friends link) per item a character picture from the ROM, 0 none */
 typedef struct { const uint16_t *px; uint8_t w, h, dw, dh; } ListPic;   /* w x h pet pixels, shown dw x dh */
+static int64_t s_marq_t0;                         /* when the highlighted row's sliding line started */
+static bool s_list_marq;                           /* draw_list: the highlighted row's line slides (redraw often) */
+static int s_marq_over, s_marq_drawn;              /* how far it is too long / the offset last drawn */
+/* The sliding line's offset now: 1.2 s still, then 2 menu pixels per 120 ms to its end, 1.5 s still, again. Redrawn only
+ * when the offset changes and at most every 120 ms - each redraw of the whole screen keeps the keys waiting (owner
+ * 2026-12-14: A was slower to move down the list while the line slid). */
+static int marq_offset(int over)
+{
+    const int ms = (int)((esp_timer_get_time() - s_marq_t0) / 1000), slide = (over + 1) / 2 * 120, cyc = 1200 + slide + 1500;
+    const int t = ms % cyc;
+    if (t < 1200) return 0;
+    if (t < 1200 + slide) { int o = (t - 1200) / 120 * 2; return o > over ? over : o; }
+    return over;
+}
 static const ListPic *s_list_pics;                  /* (ROM list, 2026-12-14) per item the pet picture (px NULL = none): text moves right */
 #define LIST_PIC_X 24                               /* (two-line rows) text x after a pet picture of up to 64 panel pixels */
 static void played_text(time_t t, char *out, size_t n)   /* "PLAYED TODAY" / "PLAYED YESTERDAY" / "LAST PLAYED DEC 13" */
@@ -7050,7 +7364,11 @@ static void rom_pets_load(ListPic *rpic, time_t *rtime)   /* each ROM's pet pict
         int tw, th;
         {   char path[160]; struct stat st; save_path(path, sizeof path, s_rom_file[i], ".sav");
             if (stat(path, &st) == 0) rtime[i] = st.st_mtime;   }
-        if (thumbs && pp && pet_load(s_rom_file[i], pp, NULL)) {
+        static PetPic *lfr[PET_FRAMES];            /* (the walking frames: which way the picture should face) */
+        int lfn = 0; uint8_t lhb = 0;
+        char ppath[160]; save_path(ppath, sizeof ppath, s_rom_file[i], ".pet");
+        if (thumbs && pp && pet_load_file(ppath, pp, NULL, lfr, &lfn, &lhb)) {
+            if (lfn) pet_face_main(pp, lfr, lfn, lhb);
             pet_thumb(pp, TW, TH, thumbs + (size_t)i * TW * TH, &tw, &th);
             rpic[i] = (ListPic){ thumbs + (size_t)i * TW * TH, pp->w, pp->h, (uint8_t)tw, (uint8_t)th };
         }
@@ -7066,9 +7384,7 @@ static void rom_pets_load(ListPic *rpic, time_t *rtime)   /* each ROM's pet pict
                     else snprintf(ag, sizeof ag, "AGE %u", b[4]);
                     snprintf(s_rom_sub[i], sizeof s_rom_sub[i], "%s", ag);
                     if (b[8]) {                    /* "POMPOTCHI - AGE 1 - GEN 2", shorter if the line is too long */
-                        snprintf(t, sizeof t, "%s - %s", (char *)b + 8, ag);
-                        if (vlcd_text_small(0, 0, t, 0, true) > VL - LIST_PIC_X - 4) snprintf(t, sizeof t, "%s - AGE %u", (char *)b + 8, b[4]);
-                        if (vlcd_text_small(0, 0, t, 0, true) > VL - LIST_PIC_X - 4) snprintf(t, sizeof t, "%s", (char *)b + 8);
+                        snprintf(t, sizeof t, "%s - %s", (char *)b + 8, ag);   /* (too long: draw_list slides it, owner's B) */
                         snprintf(s_rom_sub[i], sizeof s_rom_sub[i], "%s", t);
                     }
                 }
@@ -7095,6 +7411,9 @@ static inline int list_rows(int n)
 }
 static void draw_list(const char *title, const char *const *items, int n, int sel, int top)
 {
+    {   static const char *const *last_items; static int last_sel = -1;   /* a new highlight: its sliding line starts over */
+        if (items != last_items || sel != last_sel) { last_items = items; last_sel = sel; s_marq_t0 = esp_timer_get_time(); }   }
+    s_list_marq = false;
     vlcd_clear(0);
     vlcd_title(title);
     if (n == 0) { vlcd_text(4, LIST_Y + 2, "NO ROMS FOUND", 1); vlcd_text_small(4, LIST_Y + 16, "PUT .BIN FILES IN SD:/ROMS/", 1, false); }
@@ -7113,10 +7432,29 @@ static void draw_list(const char *title, const char *const *items, int n, int se
             snprintf(first, sizeof first, "%.*s", (int)(nl - items[top + i]), items[top + i]);
             if (s_list_pics) {                         /* ROM list (2026-12-14, owner's option 3): pet at the left, name + a small line */
                 const ListPic *lp = &s_list_pics[top + i];
-                if (lp->px) ovpic_add(lp->px, lp->w, lp->h, 3 + (66 - lp->dw) / 2, y * 3 + (66 - lp->dh) / 2, lp->dw, lp->dh);
+                /* no pet picture yet (or README pictures, where the pets would be the games' art): our egg instead (owner 2026-12-14) */
+                if (lp->px && !TL_MENUSHOT) ovpic_add(lp->px, lp->w, lp->h, 3 + (66 - lp->dw) / 2, y * 3 + (66 - lp->dh) / 2, lp->dw, lp->dh);
+                else egg_draw(1, 0, 12, y + 22);
                 char nm[24]; snprintf(nm, sizeof nm, "%.*s", (VL - LIST_PIC_X - 2) / 8, first);
                 vlcd_text(LIST_PIC_X, y + 3, nm, on ? 2 : 1);
-                int lw = vlcd_text_small(LIST_PIC_X, y + 13, nl + 1, on ? 2 : 1, false);
+                /* the small line: too long for the room -> the highlighted row slides it sideways (pause, slide to its end,
+                 * pause, back to the start; owner's option B 2026-12-14), the others end in ".." */
+                const int room = VL - 4 - LIST_PIC_X, full = vlcd_text_small(0, 0, nl + 1, 0, true);
+                int lw = full;
+                if (full <= room) vlcd_text_small(LIST_PIC_X, y + 13, nl + 1, on ? 2 : 1, false);
+                else if (on) {
+                    const int over = full - room, off = marq_offset(over);
+                    s_marq_over = over; s_marq_drawn = off;
+                    s_clip_l = LIST_PIC_X; s_clip_r = VL - 4;
+                    vlcd_text_small(LIST_PIC_X - off, y + 13, nl + 1, 2, false);
+                    s_clip_l = 0; s_clip_r = VL;
+                    s_list_marq = true;
+                } else {
+                    char cut[48]; int k = (int)strlen(nl + 1);
+                    if (k > (int)sizeof cut - 3) k = (int)sizeof cut - 3;
+                    do { snprintf(cut, sizeof cut, "%.*s..", k, nl + 1); k--; } while (k > 0 && vlcd_text_small(0, 0, cut, 0, true) > room);
+                    lw = vlcd_text_small(LIST_PIC_X, y + 13, cut, 1, false);
+                }
                 if (on && s_list_right && s_list_right[top + i] && s_list_right[top + i][0]) {   /* the year at the right of */
                     int w = vlcd_small_digits(0, 0, s_list_right[top + i], 0, true);              /* the second line, if it fits */
                     if (LIST_PIC_X + lw + 4 <= VL - 6 - w) vlcd_small_digits(VL - 6 - w, y + 14, s_list_right[top + i], XYEAR, false);
@@ -7189,7 +7527,16 @@ static int run_list_refresh(const char *title, const char *const *items, int n, 
             if (top > n - rows) top = n - rows;
             if (top < 0) top = 0;
         }
-        if (redraw) { draw_list(title, items, n, sel, top); redraw = false; }
+        if (s_list_marq && marq_offset(s_marq_over) != s_marq_drawn) redraw = true;   /* the sliding line moved on */
+        if (redraw) {
+            int64_t d0 = esp_timer_get_time();
+            draw_list(title, items, n, sel, top); redraw = false;
+#if TL_DEVLOG
+            { static int64_t mx; int64_t d = esp_timer_get_time() - d0; if (d > mx) { mx = d; ESP_LOGI(TAG, "List redraw took %lld ms (longest so far)", (long long)(d / 1000)); } }
+#else
+            (void)d0;
+#endif
+        }
         uint8_t down = keys_poll();
         if (s_power_req) { *sel_io = sel; return -1; }   /* in a game's quick menu: close it, the game loop leaves */
         static int64_t a_t, a_rep;                    /* hold A to scroll (long lists: ROMs, DLC) */
@@ -7271,7 +7618,7 @@ static void brightness_load_apply(void)
         if (nvs_get_i32(nvs, "romorder", &v) == ESP_OK && v >= 0 && v <= 2) s_rom_order = (int)v;
         if (nvs_get_i32(nvs, "romsort", &v) == ESP_OK && v >= 0 && v <= 2) s_rom_sort = (int)v;
         if (nvs_get_i32(nvs, "menubar", &v) == ESP_OK && v >= 0 && v <= 5) s_menu_bar = (int)v;
-        if (nvs_get_i32(nvs, "loader", &v) == ESP_OK && v >= 0 && v <= 1) s_loader = (int)v;
+        if (nvs_get_i32(nvs, "loader", &v) == ESP_OK && v >= 0 && v <= 2) s_loader = (int)v;
         if (nvs_get_i32(nvs, "size", &v) != ESP_OK) v = 0;
         if (v == 12 || v == 14 || v == 15) s_size_q = (int)v;   /* (3.25x was dropped) */
 #if CONFIG_TAMANEST_BOARD_LCD154
@@ -8420,12 +8767,42 @@ static void size_info(int k)                       /* a little picture of the sc
 /* LOADING (owner 2026-11-22): the two eggs, each shown rolling along a bar in the info box while highlighted. */
 static void loader_pick(void)
 {
-    static const char *const N[2] = { "ROLL", "SPIN" };   /* (were TUMBLE / ROLL; owner 2026-11-22) */
+    static const char *const N[3] = { "ROLL", "SPIN", "PET" };   /* (were TUMBLE / ROLL; owner 2026-11-22) */
     int k = s_loader, pct = 0;
+    /* PET's demo: the pet saved last (any game); none yet -> the SPIN egg */
+    PetPic *demo[PET_FRAMES] = { 0 };
+    int dn = 0;
+    {
+        char best[300] = "", path[300];
+        time_t bt = 0;
+        {   char rf[128]; size_t rl = sizeof rf; nvs_handle_t nv;   /* the game that saved a pet last (NVS lastpet) */
+            if (nvs_open("settings", NVS_READONLY, &nv) == ESP_OK) {
+                if (nvs_get_str(nv, "lastpet", rf, &rl) == ESP_OK) save_path(best, sizeof best, rf, ".pet");
+                nvs_close(nv);
+            }
+            struct stat st;
+            if (best[0] && stat(best, &st) != 0) best[0] = 0;
+        }
+        DIR *d = best[0] ? NULL : opendir("/sdcard/saves");   /* (none remembered yet: the newest .pet file) */
+        struct dirent *de;
+        while (d && (de = readdir(d))) {
+            size_t l = strlen(de->d_name);
+            if (l < 5 || strcasecmp(de->d_name + l - 4, ".pet") || de->d_name[0] == '.') continue;
+            snprintf(path, sizeof path, "/sdcard/saves/%s", de->d_name);
+            struct stat st;
+            if (stat(path, &st) == 0 && st.st_mtime >= bt) { bt = st.st_mtime; snprintf(best, sizeof best, "%s", path); }
+        }
+        if (d) closedir(d);
+        PetPic *one = best[0] ? heap_caps_malloc(sizeof(PetPic), MALLOC_CAP_SPIRAM) : NULL;
+        uint8_t hb = 0;
+        if (one && pet_load_file(best, one, NULL, demo, &dn, &hb)) { if (!dn) { heap_caps_free(demo[0]); demo[0] = one; one = NULL; dn = 1; hb = 0; } }
+        if (dn) pet_frames_face(demo, dn, hb);
+        heap_caps_free(one);
+    }
     while (1) {
         vlcd_clear(0);
         vlcd_title(IC_LOADING " LOADING");
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < 3; i++) {
             int y = LIST_Y + i * LIST_PITCH;
             if (i == k) vlcd_rect(0, y, VL, LIST_PITCH, 3);
             vlcd_text(4, y + 2, N[i], i == k ? 2 : 1);
@@ -8437,7 +8814,9 @@ static void loader_pick(void)
         vlcd_frame(bx, by, bw, bh, 2);
         int fill = (bw - 4) * (pct > 100 ? 100 : pct) / 100;
         if (fill > 0) vlcd_rect(bx + 2, by + 2, fill, bh - 4, 2);
-        egg_draw(k, fill, bx + 2 + fill, by);
+        if (k == 2 && dn) walk_draw(demo, dn, fill, bx + 2 + fill, by);
+        else egg_draw(k == 2 ? 1 : k, fill, bx + 2 + fill, by);
+        if (k == 2) vlcd_text_small_center(76, dn ? "THE LAST PET YOU SAVED" : "NO PET SAVED YET: AN EGG", 2);
         vlcd_text_center(134, "A:NEXT B:OK C:BACK", 1);
         vlcd_clock();
         vlcd_battery();
@@ -8446,12 +8825,14 @@ static void loader_pick(void)
         if (pct > 120) pct = 0;                        /* a short rest at 100%, then again */
         for (int t = 0; t < 6; t++) {                  /* ~60 ms per step, keys read every 10 ms */
             uint8_t down = keys_poll();
-            if (down & 4) return;
-            if (down & 2) { if (k != s_loader) { s_loader = k; save_flag("loader", s_loader); } return; }
-            if (down & 1) { k = (k + 1) % 2; pct = 0; break; }
+            if (down & 4) goto done;
+            if (down & 2) { if (k != s_loader) { s_loader = k; save_flag("loader", s_loader); } goto done; }
+            if (down & 1) { k = (k + 1) % 3; pct = 0; break; }
             vTaskDelay(pdMS_TO_TICKS(10));
         }
     }
+done:
+    for (int i = 0; i < PET_FRAMES; i++) heap_caps_free(demo[i]);
 }
 static void size_pick(void)
 {
@@ -10121,7 +10502,7 @@ static void screen_menu(bool in_game)
         list_item(fl, sizeof fl, IC_ORIENT " BUTTONS", ORIENT_NAME[s_flip]);
         static const char *const MB[6] = { "PLAIN", "LIGHT", "DARK", "LINED", "MID", "LINE" };
         list_item(mb, sizeof mb, IC_MENUBAR " MENU BAR", MB[s_menu_bar]);
-        static const char *const LO[2] = { "ROLL", "SPIN" };
+        static const char *const LO[3] = { "ROLL", "SPIN", "PET" };
         list_item(lo, sizeof lo, IC_LOADING " LOADING", LO[s_loader]);
         list_item(th, sizeof th, IC_THEME " THEME", THEMES[s_theme].n);   /* ("MENU COLOUR" + a long name did not fit 19 characters) */
         const bool cls = in_game && s_cls;
