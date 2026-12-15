@@ -1,3 +1,29 @@
+# TamaNest 1.9.2
+
+## Thank you, Rurounik
+
+Much of this release is **Rurounik**'s work again: Uratama, Santaclautchi and Devilgotchi, the faster colour-game
+pictures, the idea for the PIEZO sound, and the report that led to the fix for the 30-second hiccups. I brought it
+into TamaNest and tested it on both boards. Thank you, Rurounik!
+
+## New
+
+- **Three more classic toys:** **Tamagotchi Santaclautchi**, **Tamagotchi Devilgotchi** and
+  **Ura Jinsei Enjoi! Tamagotchi Plus (Uratama)**, the English Final Edition. Their clocks follow the device's clock
+  like the other classics, and each has its own icons. Santaclautchi's date and time screens need a long press of C
+  (about a second). The Devilgotchi runs from Rurounik's Devilgotchi file (`.tnx`), not a plain dump.
+- **The CLASSIC TMGC list opens much faster:** TamaNest remembers the ROMs it has already checked.
+- **No more hiccups every 30 seconds:** checking for the pet's picture now waits until the game is idle.
+- **Smoother colour games:** pictures are passed on as soon as the game has finished drawing them (at most 40 a
+  second), and loading screens draw faster.
+- **PIEZO sound for colour games:** quick menu > GAME > AUDIO > PIEZO gives a colour game the brighter sound of a
+  real toy's buzzer, like the Meets/On.
+- **LCD COLOURS** is now its own setting (SETTINGS > SCREEN, or quick menu > DISPLAY), and LCD EFFECT only chooses
+  the pattern (GRID, MATRIX or STRIPE). On the LCD 1.54 LCD COLOURS is off by default.
+- **Shell pictures:** a picture saved as WebP with a `.png` name now gets a clear message ("SAVE IT AGAIN AS PNG"),
+  and PNG pictures need less memory to load. If one still cannot load because the game leaves too little memory, the
+  screen says so.
+
 # TamaNest 1.9.1
 
 - **Walking pet on the loading screen:** SETTINGS > SCREEN > LOADING has a third choice, PET: the game's pet walks
