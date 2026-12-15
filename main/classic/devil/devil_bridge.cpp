@@ -160,3 +160,18 @@ extern "C" bool devil_reset_game(devil_session **d,const uint8_t *image,size_t s
     if(std::remove(path)!=0 && errno!=ENOENT){devil_close(fresh);return false;}
     *d=fresh;devil_close(old);return true;
 }
+/* TamaNest 2026-12-15 (added to Rurounik's bridge): the checkpoint in memory, so TamaNest's own save code (emulator
+ * task snapshot, then the ui task writes the file) can carry it; same format as devil_save / devil_restore. */
+extern "C" bool devil_snapshot(devil_session *d,uint8_t *out){
+    if(devil_fault(d))return false;
+    const uint64_t next=d->seq==UINT64_MAX?1:d->seq+1;
+    if(!tnx9::r38_checkpoint(d->live,d->sha,next,out,DEVIL_SAVE_BYTES,d->payload))return false;
+    d->seq=next;return true;
+}
+extern "C" bool devil_restore_bytes(devil_session *d,const uint8_t *b){
+    uint64_t seq=0;
+    if(!tnx9::r38_restore(d->live,d->sha,b,DEVIL_SAVE_BYTES,seq,d->scratch))return false;
+    d->seq=seq;d->live.buttons(0);sample_visual(d);d->audio.invalidate();publish_midi(d);return true;
+}
+/* TamaNest 2026-12-15: the game's RAM, so TamaNest can keep its clock on the board time */
+extern "C" uint8_t *devil_ram(devil_session *d){return d->live.ram.data();}

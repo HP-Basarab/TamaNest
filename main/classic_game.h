@@ -23,7 +23,13 @@ enum { CLS_TAMA = 0, CLS_TAMA_ALT = 1, CLS_DIGI = 2,   /* LCD wiring: icon segme
        /* (2026-12-13) Pokemon mini (Pokemon Breeder mini, English): PokeMini by JustBurn (GPL-3.0) through Rurounik's
         * wrapper (classic/pokemini); 96x64 pixels in shades, 72 frames a second, sampled sound (not tones), its own
         * clock; needs the Pokemon mini BIOS (else PokeMini's free BIOS) */
-       CLS_PMINI = 9 };
+       CLS_PMINI = 9,
+       /* (2026-12-15) Uratama (v16.0): Rurounik's Uratama profile of mameise's V3 core (classic/ura, GPL-3.0;
+        * 2 KB EEPROM, IR sender, his R20 stable LCD sampling); runs through the Connection V3 paths */
+       CLS_URA = 10,
+       /* (2026-12-15) Devilgotchi R55: Rurounik's TNX runtime (classic/devil, C++) for his "TNX9" program image
+        * (Devilgotchi.tnx, 1 MB); 32x16 dots and eight icons like the P1; 1048576 cycles a second */
+       CLS_DEVIL = 11 };
 /* where the game keeps its clock in RAM (nibbles; found on the Mac 2026-12-07, scratchpad clk/):
  * CLK_24 at 0x010: sec ones, tens, min ones, tens, hour 0..23 as low nibble + high bit (P1, P1J, P2, Angel, Morino)
  * CLK_12 at 0x01a: sec ones, tens, min ones, tens, hour 1..12, PM flag (Genjintchi, Mothra, Digimon V1-V4)
@@ -36,7 +42,10 @@ enum { CLS_TAMA = 0, CLS_TAMA_ALT = 1, CLS_DIGI = 2,   /* LCD wiring: icon segme
  *   0x86 PM, day 0x13D/0x13E, month 0x13F
  *   CLK_T7 (Tama-Go / Friends, from mameise's T7Emu notes): work RAM, binary: hour 0x306 (255 = the game asks for the
  *   time), minute 0x307, second 0x396 (Friends 0x136), day 0x305, month 0x304 */
-enum { CLS_CLK_NONE = 0, CLS_CLK_24, CLS_CLK_12, CLS_CLK_UMI, CLS_CLK_OTCH, CLS_CLK_MINI, CLS_CLK_V3, CLS_CLK_T7 };
+enum { CLS_CLK_NONE = 0, CLS_CLK_24, CLS_CLK_12, CLS_CLK_UMI, CLS_CLK_OTCH, CLS_CLK_MINI, CLS_CLK_V3, CLS_CLK_T7,
+       CLS_CLK_SANTA,     /* Santaclautchi R53: RAM 12..17 hour tens/ones, min tens/ones, sec tens/ones (24 h), 0xC0.. MMDDYY digits */
+       CLS_CLK_URA,       /* Uratama: Connection V3's clock one byte lower (0x80..0x85), its date 3 bytes higher (0x140..0x142) */
+       CLS_CLK_DEVIL };   /* Devilgotchi: nibbles 0x080/0x081 hour tens/ones (24 h), 0x039/0x037 min, 0x038/0x035 sec */
 /* a motion input: CLS_MOT_OTCH = Tamaotch's shake switch on K03, read by a sampling loop that wants short pulses
  * (see cls_shake) */
 enum { CLS_MOT_NONE = 0, CLS_MOT_OTCH, CLS_MOT_DTECT, CLS_MOT_CASE, CLS_MOT_DPOW };   /* CLS_MOT_DTECT: D-Tector's step counter, light sensor and
@@ -53,7 +62,7 @@ typedef struct {
     uint8_t icons;           /* CLS_ICO_*: the order the toy lights its 8 icons in (built-in icon set) */
     uint8_t motion;          /* CLS_MOT_* */
 } ClsInfo;
-enum { CLS_ICO_TAMA = 0, CLS_ICO_DIGI, CLS_ICO_TAMA2, CLS_ICO_MORINO, CLS_ICO_OTCH };
+enum { CLS_ICO_TAMA = 0, CLS_ICO_DIGI, CLS_ICO_TAMA2, CLS_ICO_MORINO, CLS_ICO_OTCH, CLS_ICO_SANTA };
 
 uint32_t cls_crc32(const void *p, uint32_t n);
 uint32_t cls_crc32_add(uint32_t crc, const void *p, uint32_t n);   /* go on from an earlier result (0 = start) */
@@ -162,7 +171,9 @@ void cls_clock_set(int secs);                           /* write a time of day i
  * Returns true when it wrote the time (*was = the game's time before). */
 bool cls_clock_follow(int board, int *was);
 void cls_clock_follow_reset(void);
-void cls_clock_date(int month, int day);              /* board date for clocks that keep one (V3); 0 = unknown */
+void cls_devil_menu(void);        /* Devilgotchi: the game's own menu key (the phone game's menu soft key) */
+bool cls_take_exit(void);         /* Devilgotchi asked to leave the game (true once) */
+void cls_clock_date(int month, int day, int year);    /* board date for clocks that keep one (V3, T7, Santaclautchi); 0 = unknown */
 
 uint32_t cls_snapshot_crc(void);                     /* (Friends) CRC of the copied state, as the .sav stores it */
 bool cls_friends_link(void);                          /* Friends: the local link (menus when the game connects) */

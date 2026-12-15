@@ -1403,22 +1403,29 @@ int tc_hle_pet(Emu *e, uint8_t *mask, int *box, int *total)
     }
     memset(mask, 0, 128 * 128);
     int vis = 0, x0 = 128, y0 = 128, x1 = -1, y1 = -1;
+    static uint8_t up[64];                                     /* (2026-12-15) only the layers above that overlap this one */
     for (int k = 0; k < m; k++) {
         const PetLy *l = &ly[k];
         if (!pet_slot(kind, l->pal) || (v1 && (l->f & 0x40))) continue;
         if (l->w < 30 || l->h < 30) continue;                  /* pets come in 30x36 / 32x32 / 40x32 cells; an iD L paint palette
                                                                    used slot 96 while the pet painted (2026-12-14) */
+        int nu = 0;
+        for (int j = k + 1; j < m; j++) {
+            const PetLy *o = &ly[j];
+            if (pet_slot(kind, o->pal)) continue;
+            if (v && ((o->f ^ l->f) & 0x4000)) continue;
+            if (v1 && (o->f & 0x40)) continue;
+            if (o->x >= l->x + l->w || o->x + o->w <= l->x || o->y >= l->y + l->h || o->y + o->h <= l->y) continue;
+            up[nu++] = (uint8_t)j;
+        }
         for (int32_t dy = 0; dy < l->h; dy++) for (int32_t dx = 0; dx < l->w; dx++) {
             int32_t X = l->x + dx, Y = l->y + dy;
             if (X < 0 || Y < 0 || X >= 128 || Y >= 128) continue;
             if (!pet_px(e, kind, v, l, (uint32_t)dx, (uint32_t)dy)) continue;
             if (mask[Y * 128 + X] == 1) continue;              /* already a visible pet pixel (overlays) */
             int cov = 0;
-            for (int j = k + 1; j < m && !cov; j++) {          /* layers above */
-                const PetLy *o = &ly[j];
-                if (pet_slot(kind, o->pal)) continue;
-                if (v && ((o->f ^ l->f) & 0x4000)) continue;
-                if (v1 && (o->f & 0x40)) continue;
+            for (int u = 0; u < nu && !cov; u++) {             /* layers above */
+                const PetLy *o = &ly[up[u]];
                 int32_t ox = X - o->x, oy = Y - o->y;
                 if (ox < 0 || oy < 0 || ox >= o->w || oy >= o->h) continue;
                 if (pet_px(e, kind, v, o, (uint32_t)ox, (uint32_t)oy)) cov = 1;

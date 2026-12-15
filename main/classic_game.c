@@ -7,6 +7,9 @@
 #include "classic/mini191x.h"
 #include "classic/v3/v3cpu.h"
 #include "classic/v3/v3lcd.inc"
+#include "classic/ura/uracpu.h"
+#include "classic/ura/uralcd.inc"
+#include "classic/devil/devil_bridge.h"
 #include "classic/t7/tn_6502_api.h"
 #include "classic/t7/tn_t7_port.h"
 #include "classic/friends_link.h"   /* (Friends: the local link, after Rurounik's Friends V8) */
@@ -65,6 +68,13 @@ static const ClsInfo KNOWN[] = {
     { "D-TECTOR",       "2002", 0x09ff669fu, 262144, 2400000, CLS_DTECT,    false, 150, 170, 200, CLS_CLK_NONE, CLS_ICO_TAMA, CLS_MOT_DTECT },
     /* Connection v3 (US/EU dump): Paramix Studio's V3 core */
     { "CONNECTION V3",  "2005", 0x301f0e87u, 524288, 4000000, CLS_V3,       false, 120, 200, 230, CLS_CLK_V3,   CLS_ICO_TAMA, 0 },
+    /* Santaclautchi R53 (2026-12-15, Rurounik's 128 KB program for the P1-type chip, his TNX128 bank extension in
+     * epson6200.h); P1-style LCD (alt); icon order not checked yet */
+    { "SANTACLAUTCHI",  "1998", 0xa51f576au, 131072, 1060000, CLS_TAMA_ALT, false, 214, 92, 92, CLS_CLK_SANTA, CLS_ICO_SANTA, 0 },
+    /* Devilgotchi R55 (2026-12-15): Rurounik's TNX9 program (Devilgotchi.tnx) for his own small 4-bit runtime */
+    { "DEVILGOTCHI",    "1998",   0x5668e974u, 1050272, 1048576, CLS_DEVIL,    false, 236, 186, 196, CLS_CLK_DEVIL, CLS_ICO_TAMA2, 0 },
+    /* Uratama (Ura Jinsei Enjoi! Tamagotchi Plus, 2006) v16.0 (2026-12-15, Rurounik's R19/R20): V3-type hardware with a 2 KB EEPROM */
+    { "URATAMA",        "2006", 0xce2dbaf4u, 524288, 4000000, CLS_URA,      false, 150, 196, 226, CLS_CLK_URA,  CLS_ICO_TAMA, 0 },
     /* Tamagotchi Friends (768 KB) and Tama-Go (640 KB): Paramix Studio's T7 core */
     { "FRIENDS",        "2014", 0xe9b7ab38u, 786432, 3030300, CLS_T7,       false, 246, 186, 210, CLS_CLK_T7,   CLS_ICO_TAMA, 0 },
     { "TAMA-GO",        "2016", 0x57401bedu, 655360, 3030300, CLS_T7,       false, 150, 214, 236, CLS_CLK_T7,   CLS_ICO_TAMA, 0 },
@@ -207,6 +217,12 @@ static unsigned s_hz;
 static uint32_t s_rows[16]; static uint8_t s_icons; static bool s_force = true;
 static uint16_t *s_sk_bg;                       /* PSRAM: the player's screen picture (NULL = plain) */
 static uint16_t s_sk_icons[8][16]; static bool s_sk_has_icons, s_keyed;
+/* Devilgotchi (CLS_DEVIL): Rurounik's session keeps its state; s_dvsnap = its checkpoint for saving */
+static devil_session *s_dv;
+static uint8_t *s_dvsnap;
+static uint64_t s_dvbase;                       /* devil cycles at the last rebase */
+static bool s_dvexit;
+static const uint8_t DEVIL_SHA[32] = DEVIL_SHA_INIT;   /* (the file was matched by size + CRC-32; the runtime checks it again) */
 /* D-Power (CLS_DPOW): the core keeps its state itself (dpower_port.cpp); s_dp = open, s_dsnap = its save copy */
 static bool s_dp;
 static uint8_t *s_dsnap;
@@ -228,6 +244,17 @@ static bool gpl(const ClsInfo *ci) { return ci && (ci->kind == CLS_MINI || ci->k
 /* Connection v3 (CLS_V3): the core keeps its state itself (v3cpu.c, ~3 KB incl. its 1 KB EEPROM) */
 static bool s_v3;
 static uint8_t *s_vsnap;                        /* PSRAM: copy for saving */
+/* (2026-12-15) the same paths run Uratama (CLS_URA) through Rurounik's Uratama core: one table of the core's calls */
+typedef struct {
+    void (*init)(const uint8_t *, uint32_t); void (*reset)(void); uint64_t (*run)(uint64_t); void (*set_keys)(uint32_t);
+    const uint8_t *(*vram)(int *); uint32_t (*tone_hz)(void); uint32_t (*state_size)(void);
+    void (*state_save)(uint8_t *); int (*state_load)(const uint8_t *, uint32_t); uint8_t *(*ram)(void);
+} V3Core;
+static const V3Core V3C = { v3_init, v3_reset, v3_run, v3_set_keys, v3_vram, v3_tone_hz, v3_state_size, v3_state_save, v3_state_load, v3_ram };
+static const V3Core URAC = { vintage_ura_init, vintage_ura_reset, vintage_ura_run, vintage_ura_set_keys, vintage_ura_present_vram,
+                             vintage_ura_tone_hz, vintage_ura_state_size, vintage_ura_state_save, vintage_ura_state_load, vintage_ura_ram };
+static const V3Core *s_vc = &V3C;
+static bool v3kind(const ClsInfo *ci) { return ci && (ci->kind == CLS_V3 || ci->kind == CLS_URA); }
 /* Tama-Go / Friends (CLS_T7): the core keeps its state itself (classic/t7); a save = its state + the toy's EEPROM
  * (16 pages of 256 bytes, kept in RAM by Rurounik's adapter) */
 static bool s_t7;
@@ -317,11 +344,12 @@ static void dt_reset_inputs(void);
 bool cls_open(const ClsInfo *ci, const uint8_t *rom)
 {
     cls_close();
-    if (ci->kind == CLS_V3) {
-        s_vsnap = CLS_ALLOC_BIG(v3_state_size());
+    if (v3kind(ci)) {
+        s_vc = ci->kind == CLS_URA ? &URAC : &V3C;
+        s_vsnap = CLS_ALLOC_BIG(s_vc->state_size());
         if (!s_vsnap) return false;
         s_ci = ci; s_rom = rom; s_v3 = true;
-        v3_init(rom, ci->size);                 /* (a fresh EEPROM; a save brings its own) */
+        s_vc->init(rom, ci->size);                 /* (a fresh EEPROM; a save brings its own) */
         cls_rebase();
         return true;
     }
@@ -342,6 +370,17 @@ bool cls_open(const ClsInfo *ci, const uint8_t *rom)
         if (!pmm_core_start((uint8_t *)rom, s_pm_bios)) { cls_close(); return false; }   /* (it uses the ROM in place) */
         s_pm = true; s_pm_bad = false;
         pmm_audio_enable(true);
+        cls_rebase();
+        return true;
+    }
+    if (ci->kind == CLS_DEVIL) {
+        s_dvsnap = CLS_ALLOC_BIG(DEVIL_SAVE_BYTES);
+        if (!s_dvsnap) return false;
+        s_ci = ci; s_rom = rom;
+        s_dv = devil_open(rom, ci->size, DEVIL_SHA);
+        if (!s_dv) { cls_close(); return false; }
+        devil_set_speed(s_dv, false);            /* (Rurounik's default for a new life: the physical toy's 500 ms cadence) */
+        s_dvexit = false;
         cls_rebase();
         return true;
     }
@@ -380,6 +419,8 @@ void cls_close(void)
     CLS_FREE(s_gsnap); s_gsnap = NULL; s_g = false;
     if (s_dp) dp_release();
     CLS_FREE(s_dsnap); s_dsnap = NULL; s_dp = false;
+    if (s_dv) devil_close(s_dv);
+    s_dv = NULL; CLS_FREE(s_dvsnap); s_dvsnap = NULL;
     if (s_pm) pmm_core_stop();
     CLS_FREE(s_pmsnap); CLS_FREE(s_pmfr); CLS_FREE(s_pmwk); s_pmsnap = s_pmfr = s_pmwk = NULL; s_pm = false;
     CLS_FREE(s_vsnap); s_vsnap = NULL; s_v3 = false;
@@ -482,12 +523,14 @@ void dmtest_poke(void) { cls_dm_test_child(); }   /* (Mac test only) */
 void dmtest_info(void) { if (s_dm) printf("  player V%u, sprite configured %d engaged %d draws %u failures %u, pc %04x ram4 %u ram11 %u\n", s_dm->player_version + 1, s_dm->sprite.configured, s_dm->sprite.engaged, (unsigned)s_dm->sprite.draws, (unsigned)s_dm->sprite.failures, s_c->s.pc, s_c->s.ram[4] & 15, s_c->s.ram[11] & 15); }
 #endif
 int cls_dm_event(int *opp) { int e = s_dm_ev; s_dm_ev = 0; if (opp) *opp = s_dm_opp; return e; }
+static unsigned dv_hz(uint8_t midi) { return midi ? (unsigned)(440.0 * pow(2.0, ((double)midi - 69.0) / 12.0) + 0.5) : 0; }
 static void cls_rebase(void)
 {
+    if (s_dv) s_dvbase = devil_cycles(s_dv);
     if (s_dm && s_dm->active) cl_dm_end(s_dm, s_c, false);
     s_dm_req = 0;
-    s_base = s_g || s_v3 || s_t7 || s_dp || s_pm ? 0 : s_c->s.ticks; s_us = 0; s_tcyc = 0;
-    s_hz = s_pm ? 0 : s_t7 ? t7_snd_tone_hz(NULL) : s_v3 ? v3_tone_hz() : s_g ? mini_tone() : s_dp ? dp_tone() : ep_hz(s_c);
+    s_base = s_g || s_v3 || s_t7 || s_dp || s_pm || s_dv ? 0 : s_c->s.ticks; s_us = 0; s_tcyc = 0;
+    s_hz = s_dv ? dv_hz(devil_pitch(s_dv)) : s_pm ? 0 : s_t7 ? t7_snd_tone_hz(NULL) : s_v3 ? s_vc->tone_hz() : s_g ? mini_tone() : s_dp ? dp_tone() : ep_hz(s_c);
     s_pm_frames = 0; s_pm_keys = 0xff;
     dp_reset_inputs();
     s_force = true; s_sh_left = 0; s_keys_prev = 0; s_ct_req = 0; s_ct_until = 0; s_gkeys = 0; cls_clock_follow_reset(); dt_reset_inputs();
@@ -498,7 +541,7 @@ static void cls_rebase(void)
 static void hb_lcd_on(void) { if (s_c && cls_is_homebrew(s_ci)) s_c->s.io[0x71] &= (uint8_t)~8; }
 void cls_reset(void)
 {
-    if (s_v3) { v3_reset(); cls_rebase(); return; }   /* (its EEPROM stays, like the real toy's) */
+    if (s_v3) { s_vc->reset(); cls_rebase(); return; }   /* (its EEPROM stays, like the real toy's) */
     if (s_t7) {                                       /* restart with the EEPROM kept, like the real toy's */
         static uint8_t ee[TN_T7_EE_BYTES];
         t7_eeprom_flush(); tn_t7_ee_export(ee);
@@ -514,6 +557,12 @@ void cls_reset(void)
     if (s_dp) {
         s_dp = dp_init(s_rom, s_ci->size);
         if (s_dp) cls_rebase();
+        return;
+    }
+    if (s_dv) {                                       /* a new game; the game's own settings (speed etc.) are kept */
+        if (!devil_reset_game(&s_dv, s_rom, s_ci->size, DEVIL_SHA, "/sdcard/.no_devil_save")) return;
+        s_dvexit = false;
+        cls_rebase();
         return;
     }
     if (s_pm) {                                       /* the BIOS's soft reset: its clock, RAM and EEPROM stay */
@@ -639,12 +688,12 @@ static void gpl_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsi
 /* Connection v3: ticks of 1/128 cycle at 4 MHz = 512 per microsecond; same pieces as GPL191X for the buzzer */
 static void v3_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz))
 {
-    if ((keys & 7) != s_gkeys) { s_gkeys = keys & 7; v3_set_keys(s_gkeys); }   /* bit 0 left (A), 1 middle, 2 right */
+    if ((keys & 7) != s_gkeys) { s_gkeys = keys & 7; s_vc->set_keys(s_gkeys); }   /* bit 0 left (A), 1 middle, 2 right */
     while (us) {
         const uint32_t n = us > GPL_PIECE_US ? GPL_PIECE_US : us;
         s_us += n; us -= n;
-        (void)v3_run((uint64_t)n * (V3_CLOCK / 1000000u * V3_TICKS));   /* (the core carries its own overrun on) */
-        const unsigned hz = v3_tone_hz();
+        (void)s_vc->run((uint64_t)n * (V3_CLOCK / 1000000u * V3_TICKS));   /* (the core carries its own overrun on) */
+        const unsigned hz = s_vc->tone_hz();
         if (hz != s_hz) { s_hz = hz; if (tone) tone(s_us * 1000u, hz); }
     }
 }
@@ -690,6 +739,31 @@ static volatile bool s_dp_reader;                    /* the game is in a card ro
 static void dp_reset_inputs(void) { memset(&s_dpin, 0, sizeof s_dpin); s_dp_touch = 0; s_dp_keys = 0; s_dp_card = 0; s_dp_window = 0; s_dp_reader = false; }
 void cls_dp_touch(uint8_t bits) { s_dp_touch = bits & (DP_LEFT | DP_DOWN | DP_RIGHT | DP_UP); }
 void cls_dp_card(uint32_t us, uint32_t window) { s_dp_card_ep = window; s_dp_card = us; }
+/* Devilgotchi: 1048576 cycles a second; its buzzer is given as a MIDI note at an exact cycle */
+static void (*s_dvtone)(uint64_t ns, unsigned hz);
+static void dv_tone_cb(uint64_t cycles, uint8_t midi, void *arg)
+{
+    (void)arg;
+    const unsigned hz = dv_hz(midi);
+    s_hz = hz;
+    if (s_dvtone) s_dvtone((cycles - s_dvbase) * 1000000000ULL / 1048576u, hz);
+}
+static void dv_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz))
+{
+    devil_buttons(s_dv, (uint8_t)(((keys & 1) << 2) | (keys & 2) | ((keys >> 2) & 1)));   /* (his A=4 B=2 C=1) */
+    s_us += us;
+    const uint64_t target = s_dvbase + s_us * 1048576ULL / 1000000ULL;
+    s_dvtone = tone;
+    while (devil_cycles(s_dv) < target && !devil_fault(s_dv)) {
+        const uint64_t old = devil_cycles(s_dv);
+        devil_run(s_dv, target, dv_tone_cb, NULL);
+        if (devil_cycles(s_dv) == old) break;
+    }
+    s_dvtone = NULL;
+    if (devil_take_exit(s_dv)) s_dvexit = true;
+}
+void cls_devil_menu(void) { if (s_dv) devil_menu_key(s_dv); }
+bool cls_take_exit(void) { const bool e = s_dvexit; s_dvexit = false; return e; }
 uint32_t cls_dp_card_window(void) { return s_dp ? s_dp_window : 0; }
 bool cls_dp_reader(void) { return s_dp && s_dp_reader; }
 static void dp_run_us_keys(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz))
@@ -740,6 +814,7 @@ void cls_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz
 {
     if (s_pm) { pm_run_us(us, keys); return; }
     if (s_dp) { dp_run_us_keys(us, keys, tone); return; }
+    if (s_dv) { if (!devil_fault(s_dv)) dv_run_us(us, keys, tone); return; }
     if (s_t7) { t7_run_us(us, keys, tone); return; }
     if (s_v3) { v3_run_us(us, keys, tone); return; }
     if (s_g) { gpl_run_us(us, keys, tone); return; }
@@ -797,7 +872,7 @@ void cls_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz
         if (s_c->s.illegal) break;
     }
 }
-uint64_t cls_time_ns(void) { return s_g || s_v3 || s_t7 || s_dp || s_pm ? s_us * 1000u : s_c ? ep_profile_ns(s_c->s.ticks - s_base, s_ci->osc3) : 0; }
+uint64_t cls_time_ns(void) { return s_g || s_v3 || s_t7 || s_dp || s_pm || s_dv ? s_us * 1000u : s_c ? ep_profile_ns(s_c->s.ticks - s_base, s_ci->osc3) : 0; }
 unsigned cls_tone_hz(void) { return s_hz; }
 
 /* ---- The game's own clock (see CLS_CLK_* in classic_game.h) ---- */
@@ -825,12 +900,16 @@ static void gpl_clock_set(int secs)
 /* Connection V3 (found by mameise, Paramix V3Emu): seconds 0x81 (ones) 0x82 (tens), minutes 0x83 0x84, hour 0x85
  * (1..12, 0 = never set: the clock stands until it is set once in the game), 0x86 PM, day 0x13D (ones) 0x13E (tens),
  * month 0x13F (1..12) */
-static int s_ck_mo, s_ck_day;
-void cls_clock_date(int month, int day) { s_ck_mo = month; s_ck_day = day; }
-#define V3R(a) v3_ram()[(a) - 0x40]
+static int s_ck_mo, s_ck_day, s_ck_yr;
+void cls_clock_date(int month, int day, int year) { s_ck_mo = month; s_ck_day = day; s_ck_yr = year; }
+/* (2026-12-15) Uratama (CLS_CLK_URA, found on the Mac): the same clock one byte lower (0x80..0x85) and the date three
+ * bytes higher (0x140 day ones, 0x141 tens, 0x142 month) */
+#define V3R(a) s_vc->ram()[(a) - 0x40]
+#define V3C(a) V3R((a) - (s_ci->clk == CLS_CLK_URA ? 1 : 0))
+#define V3D(a) V3R((a) + (s_ci->clk == CLS_CLK_URA ? 3 : 0))
 static bool v3_clock_get(int *secs)
 {
-    const int s1 = V3R(0x81), s10 = V3R(0x82), m1 = V3R(0x83), m10 = V3R(0x84), h12 = V3R(0x85), pm = V3R(0x86);
+    const int s1 = V3C(0x81), s10 = V3C(0x82), m1 = V3C(0x83), m10 = V3C(0x84), h12 = V3C(0x85), pm = V3C(0x86);
     if (s1 > 9 || s10 > 5 || m1 > 9 || m10 > 5 || h12 < 1 || h12 > 12 || pm > 1) return false;
     *secs = (h12 % 12 + 12 * pm) * 3600 + (m10 * 10 + m1) * 60 + s10 * 10 + s1;
     return true;
@@ -838,10 +917,10 @@ static bool v3_clock_get(int *secs)
 static void v3_clock_set(int secs)
 {
     const int h = secs / 3600, m = secs / 60 % 60, sec = secs % 60;
-    V3R(0x81) = (uint8_t)(sec % 10); V3R(0x82) = (uint8_t)(sec / 10); V3R(0x83) = (uint8_t)(m % 10); V3R(0x84) = (uint8_t)(m / 10);
-    V3R(0x85) = (uint8_t)(h % 12 ? h % 12 : 12); V3R(0x86) = (uint8_t)(h >= 12);
+    V3C(0x81) = (uint8_t)(sec % 10); V3C(0x82) = (uint8_t)(sec / 10); V3C(0x83) = (uint8_t)(m % 10); V3C(0x84) = (uint8_t)(m / 10);
+    V3C(0x85) = (uint8_t)(h % 12 ? h % 12 : 12); V3C(0x86) = (uint8_t)(h >= 12);
     if (s_ck_mo >= 1 && s_ck_mo <= 12 && s_ck_day >= 1 && s_ck_day <= 31) {
-        V3R(0x13D) = (uint8_t)(s_ck_day % 10); V3R(0x13E) = (uint8_t)(s_ck_day / 10); V3R(0x13F) = (uint8_t)s_ck_mo;
+        V3D(0x13D) = (uint8_t)(s_ck_day % 10); V3D(0x13E) = (uint8_t)(s_ck_day / 10); V3D(0x13F) = (uint8_t)s_ck_mo;
     }
     s_force = true;
 }
@@ -867,12 +946,26 @@ static void t7_clock_set(int secs)
 }
 bool cls_clock_get(int *secs)
 {
+    if (s_dv) {
+        if (s_ci->clk != CLS_CLK_DEVIL) return false;
+        const uint8_t *r = devil_ram(s_dv);
+        const int ht = r[0x80] & 15, ho = r[0x81] & 15, mt = r[0x39] & 15, mo = r[0x37] & 15, st = r[0x38] & 15, so = r[0x35] & 15;
+        if (ht > 2 || ho > 9 || ht * 10 + ho > 23 || mt > 5 || mo > 9 || st > 5 || so > 9) return false;
+        *secs = (ht * 10 + ho) * 3600 + (mt * 10 + mo) * 60 + st * 10 + so;
+        return true;
+    }
     if (s_t7) return s_ci->clk == CLS_CLK_T7 && t7_clock_get(secs);
-    if (s_v3) return s_ci->clk == CLS_CLK_V3 && v3_clock_get(secs);
+    if (s_v3) return (s_ci->clk == CLS_CLK_V3 || s_ci->clk == CLS_CLK_URA) && v3_clock_get(secs);
     if (s_g) return s_ci->clk == CLS_CLK_MINI && gpl_clock_get(secs);
     if (!s_c || !s_ci || !s_ci->clk) return false;
     const uint8_t *r = s_c->s.ram;
     int h;
+    if (s_ci->clk == CLS_CLK_SANTA) {            /* (layout from Rurounik's santa_policy.h save checks) */
+        const int ht = r[12] & 15, ho = r[13] & 15, mt = r[14] & 15, mo = r[15] & 15, st = r[16] & 15, so = r[17] & 15;
+        if (ht > 2 || ho > 9 || ht * 10 + ho > 23 || mt > 5 || mo > 9 || st > 5 || so > 9) return false;
+        *secs = (ht * 10 + ho) * 3600 + (mt * 10 + mo) * 60 + st * 10 + so;
+        return true;
+    }
     const int o = s_ci->clk == CLS_CLK_OTCH ? 0x102 : s_ci->clk == CLS_CLK_UMI ? 0x011 : s_ci->clk == CLS_CLK_12 ? 0x01a : 0x010;
     const int s1 = r[o] & 15, s10 = r[o + 1] & 15, m1 = r[o + 2] & 15, m10 = r[o + 3] & 15;
     if (s1 > 9 || s10 > 5 || m1 > 9 || m10 > 5) return false;
@@ -900,11 +993,29 @@ void cls_clock_set(int secs)
 {
     secs %= 86400; if (secs < 0) secs += 86400;
     if (s_t7) { if (s_ci->clk == CLS_CLK_T7) t7_clock_set(secs); return; }
-    if (s_v3) { if (s_ci->clk == CLS_CLK_V3) v3_clock_set(secs); return; }
+    if (s_v3) { if (s_ci->clk == CLS_CLK_V3 || s_ci->clk == CLS_CLK_URA) v3_clock_set(secs); return; }
     if (s_g) { if (s_ci->clk == CLS_CLK_MINI) gpl_clock_set(secs); return; }
+    if (s_dv) {
+        if (s_ci->clk != CLS_CLK_DEVIL) return;
+        uint8_t *r = devil_ram(s_dv);
+        const int h = secs / 3600, m = secs / 60 % 60, sec = secs % 60;
+        r[0x80] = (uint8_t)(h / 10); r[0x81] = (uint8_t)(h % 10); r[0x39] = (uint8_t)(m / 10); r[0x37] = (uint8_t)(m % 10);
+        r[0x38] = (uint8_t)(sec / 10); r[0x35] = (uint8_t)(sec % 10);
+        return;
+    }
     if (!s_c || !s_ci || !s_ci->clk) return;
     uint8_t *r = s_c->s.ram;
     const int h = secs / 3600, m = secs / 60 % 60, sec = secs % 60;
+    if (s_ci->clk == CLS_CLK_SANTA) {
+        r[12] = (uint8_t)(h / 10); r[13] = (uint8_t)(h % 10); r[14] = (uint8_t)(m / 10); r[15] = (uint8_t)(m % 10);
+        r[16] = (uint8_t)(sec / 10); r[17] = (uint8_t)(sec % 10);
+        if (s_ck_mo >= 1 && s_ck_mo <= 12 && s_ck_day >= 1 && s_ck_day <= 31 && s_ck_yr >= 2000 && s_ck_yr <= 2099) {
+            const int y = s_ck_yr % 100;
+            r[0xc0] = (uint8_t)(s_ck_mo / 10); r[0xc1] = (uint8_t)(s_ck_mo % 10); r[0xc2] = (uint8_t)(s_ck_day / 10);
+            r[0xc3] = (uint8_t)(s_ck_day % 10); r[0xc4] = (uint8_t)(y / 10); r[0xc5] = (uint8_t)(y % 10);
+        }
+        return;
+    }
     const int o = s_ci->clk == CLS_CLK_OTCH ? 0x102 : s_ci->clk == CLS_CLK_UMI ? 0x011 : s_ci->clk == CLS_CLK_12 ? 0x01a : 0x010;
     r[o] = sec % 10; r[o + 1] = sec / 10; r[o + 2] = m % 10; r[o + 3] = m / 10;
     if (s_ci->clk == CLS_CLK_24) { r[o + 4] = h & 15; r[o + 5] = h >> 4; }
@@ -952,8 +1063,8 @@ bool cls_clock_follow(int board, int *was)
     s_ck_prev = board % 86400;
     return true;
 }
-static bool v3_screen_on(void) { int m; v3_vram(&m); return m != 0; }
-bool cls_screen_on(void) { return s_pm ? true : s_dp ? dp_lcd_on() : s_t7 ? true : s_v3 ? v3_screen_on() : s_g ? dt_lcd_on() : s_c && !(s_c->s.io[0x71] & 8); }
+static bool v3_screen_on(void) { int m; s_vc->vram(&m); return m != 0; }
+bool cls_screen_on(void) { return s_dv ? true : s_pm ? true : s_dp ? dp_lcd_on() : s_t7 ? true : s_v3 ? v3_screen_on() : s_g ? dt_lcd_on() : s_c && !(s_c->s.io[0x71] & 8); }
 
 /* ---- The picture: the toy's LCD drawn on the 128x128 game screen. 32x16 dots at a 4 px pitch (3x3 dot,
  * 1 px gap) in the middle (y 32..95), four icons above and four below (16x16, our own art). Dots and icons
@@ -1013,6 +1124,7 @@ const uint16_t (*cls_icon_art(void))[16]
     case CLS_ICO_DIGI:   return CLS_ICONS_DIGI;
     case CLS_ICO_TAMA2:  return CLS_ICONS_TAMA2;
     case CLS_ICO_MORINO: return CLS_ICONS_MORINO; case CLS_ICO_OTCH: return CLS_ICONS_TAMAOTCH;
+    case CLS_ICO_SANTA: return CLS_ICONS_SANTA;
     default:             return CLS_ICONS_TAMA;
     }
 }
@@ -1180,16 +1292,20 @@ static const uint8_t V3_SEG[10][2] = { { 0, 7 }, { 1, 0 }, { 1, 1 }, { 1, 2 }, {
 static uint8_t s_vpix[30 * 32 / 8 + 2]; static int s_vmode = -1;
 static bool v3_picture(uint16_t *pic)
 {
-    int mode; const uint8_t *v = v3_vram(&mode);
+    int mode; const uint8_t *v = s_vc->vram(&mode);
+    const bool ura = s_vc == &URAC;
     uint8_t bits[sizeof s_vpix];
     memset(bits, 0, sizeof bits);
     for (int y = 0; y < 30; y++)
         for (int x = 0; x < 32; x++) {
-            const int k = V3_LCD[y][x];
+            const int k = ura ? URA_LCD[y][x] : V3_LCD[y][x];
             if (mode == 2 || (mode == 1 && ((v[k >> 3] >> (k & 7)) & 1))) bits[(y * 32 + x) >> 3] |= (uint8_t)(1u << (x & 7));
         }
     uint16_t ic = 0;
-    for (int i = 0; i < 10; i++) if (mode == 2 || (mode == 1 && ((v[V3_SEG[i][0]] >> V3_SEG[i][1]) & 1))) ic |= (uint16_t)(1u << i);
+    for (int i = 0; i < 10; i++) {
+        const int k = ura ? URA_ICONS[i] : V3_SEG[i][0] * 8 + V3_SEG[i][1];
+        if (mode == 2 || (mode == 1 && ((v[k >> 3] >> (k & 7)) & 1))) ic |= (uint16_t)(1u << i);
+    }
     bits[sizeof bits - 2] = (uint8_t)ic; bits[sizeof bits - 1] = (uint8_t)(ic >> 8);
     if (!s_force && mode == s_vmode && !memcmp(bits, s_vpix, sizeof bits)) return false;
     s_force = false; s_vmode = mode; memcpy(s_vpix, bits, sizeof bits);
@@ -1205,7 +1321,13 @@ static bool v3_picture(uint16_t *pic)
                     *q = on ? INK : s_keyed ? CLS_KEY_GH : s_sk_bg ? mix565(INK, *q, 3, 64) : GHOST;
                 }
         }
-    for (int k = 0; k < 10; k++) px_icon(pic, CLS_PX_V3[k], PX_IX(k), k < 5 ? -2 : 109, (ic >> k) & 1 ? 3 : 0);
+    /* Uratama: mameise's V3 icons, except slots 5 and 7, which are its own (a bag, a treasure chest): our redrawings of
+     * them in the same outline style (2026-12-15) */
+    static const uint32_t URA_BAG[20] = { 0x00000,0x00000,0x00f00,0x01080,0x01080,0x1fff8,0x20004,0x20004,0x3fffc,0x20604,
+                                          0x20904,0x20604,0x20004,0x10008,0x08010,0x06060,0x01980,0x00600,0x00000,0x00000 };
+    static const uint32_t URA_CHEST[20] = { 0x00000,0x00000,0x00000,0x00000,0x0fff0,0x14028,0x24024,0x24f24,0x3e97c,0x24b24,
+                                            0x24f24,0x24024,0x24024,0x24024,0x24024,0x24024,0x3fffc,0x00000,0x00000,0x00000 };
+    for (int k = 0; k < 10; k++) px_icon(pic, ura && k == 5 ? URA_BAG : ura && k == 7 ? URA_CHEST : CLS_PX_V3[k], PX_IX(k), k < 5 ? -2 : 109, (ic >> k) & 1 ? 3 : 0);
     return true;
 }
 /* Tama-Go / Friends picture: 48x31 dots in four shades as 2x2 game pixels (96x62) in the middle (x 16..111,
@@ -1263,9 +1385,12 @@ bool cls_picture(uint16_t *pic)
     if (s_t7) return t7_picture(pic);
     if (s_v3) return v3_picture(pic);
     if (s_g) return gpl_picture(pic);
-    if (!s_c && !s_dp) return false;
+    if (!s_c && !s_dp && !s_dv) return false;
     uint32_t rows[16]; uint8_t icons = 0;
-    if (s_dp) {                                  /* D-Power: 32x16 dots like the Digimon, no icons */
+    if (s_dv) {                                  /* Devilgotchi: frame and icons latched together at its HALT */
+        if (!devil_visual_ready(s_dv)) return false;
+        memcpy(rows, devil_rows(s_dv), sizeof rows); icons = devil_icons(s_dv);
+    } else if (s_dp) {                                  /* D-Power: 32x16 dots like the Digimon, no icons */
         dp_display(s_dpix);
         for (int y = 0; y < 16; y++) { uint32_t b = 0; for (int x = 0; x < 32; x++) if (s_dpix[y * 32 + x]) b |= 1u << x; rows[y] = b; }
     } else if (s_ci->kind == CLS_YAS) { uint8_t l; ep_frame_yas(s_c, rows, &l); icons = (uint8_t)((l ^ 0x3f) & 0x3f); }   /* lamps */
@@ -1318,8 +1443,9 @@ bool cls_snapshot(void)
 {
     if (s_g) { if (!s_gsnap) return false; mini_save(s_gsnap); return true; }
     if (s_dp) { if (!s_dsnap) return false; dp_save(s_dsnap); return true; }
+    if (s_dv) return s_dvsnap && devil_snapshot(s_dv, s_dvsnap);
     if (s_pm) return s_pmsnap && !s_pm_bad && pmm_core_save(s_pmsnap);
-    if (s_v3) { if (!s_vsnap) return false; v3_state_save(s_vsnap); return true; }
+    if (s_v3) { if (!s_vsnap) return false; s_vc->state_save(s_vsnap); return true; }
     if (s_t7) {
         if (fl_busy()) return false;               /* (Friends: not in the middle of a link; it saves itself after) */
         return t7_snap_now();
@@ -1342,9 +1468,10 @@ void cls_friends_unlimited(bool on) { s_fl_unlimited = on; if (s_t7) fl_set_unli
 bool cls_write_snapshot(const char *path)
 {
     if (!s_ci) return false;
-    const bool g = gpl(s_ci), v = s_ci->kind == CLS_V3, t = s_ci->kind == CLS_T7, d = s_ci->kind == CLS_DPOW, m = s_ci->kind == CLS_PMINI;
-    const void *data = m ? (const void *)s_pmsnap : d ? (const void *)s_dsnap : t ? (const void *)s_tsnap : v ? (const void *)s_vsnap : g ? (const void *)s_gsnap : (const void *)s_snap;
-    const uint32_t size = m ? PMM_STATE_SIZE : d ? dp_state_size() : t ? T7_SAVE_SIZE : v ? v3_state_size() : g ? mini_state_size() : (uint32_t)sizeof(ep_state);
+    const bool g = gpl(s_ci), v = v3kind(s_ci), t = s_ci->kind == CLS_T7, d = s_ci->kind == CLS_DPOW, m = s_ci->kind == CLS_PMINI,
+               dv = s_ci->kind == CLS_DEVIL;
+    const void *data = dv ? (const void *)s_dvsnap : m ? (const void *)s_pmsnap : d ? (const void *)s_dsnap : t ? (const void *)s_tsnap : v ? (const void *)s_vsnap : g ? (const void *)s_gsnap : (const void *)s_snap;
+    const uint32_t size = dv ? DEVIL_SAVE_BYTES : m ? PMM_STATE_SIZE : d ? dp_state_size() : t ? T7_SAVE_SIZE : v ? s_vc->state_size() : g ? mini_state_size() : (uint32_t)sizeof(ep_state);
     if (!data) return false;
     char tmp[200];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -1357,6 +1484,21 @@ bool cls_write_snapshot(const char *path)
     if (!ok) { remove(tmp); return false; }
     remove(path);
     return rename(tmp, path) == 0;
+}
+static bool dv_load_file(const char *path)
+{
+    if (!s_dvsnap) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    ClsHdr h; uint32_t crc = 0;
+    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == CLS_MAGIC && h.version == 1 && h.rom_crc == s_ci->crc
+              && h.size == DEVIL_SAVE_BYTES && fread(s_dvsnap, DEVIL_SAVE_BYTES, 1, f) == 1 && fread(&crc, 4, 1, f) == 1
+              && crc == cls_crc32(s_dvsnap, DEVIL_SAVE_BYTES);
+    fclose(f);
+    if (!ok || !devil_restore_bytes(s_dv, s_dvsnap)) return false;   /* (his checkpoint checks itself too) */
+    s_dvexit = false;
+    cls_rebase();
+    return true;
 }
 static bool dp_load_file(const char *path)
 {
@@ -1412,13 +1554,13 @@ static bool v3_load(const char *path)
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     ClsHdr h; uint32_t crc = 0;
-    const uint32_t size = v3_state_size();
+    const uint32_t size = s_vc->state_size();
     bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == CLS_MAGIC && h.version == 1 && h.rom_crc == s_ci->crc
               && h.size == size && fread(s_vsnap, size, 1, f) == 1 && fread(&crc, 4, 1, f) == 1
               && crc == cls_crc32(s_vsnap, size);
     fclose(f);
-    if (!ok || !v3_state_load(s_vsnap, size)) return false;
-    s_gkeys = 0; v3_set_keys(0);
+    if (!ok || !s_vc->state_load(s_vsnap, size)) return false;
+    s_gkeys = 0; s_vc->set_keys(0);
     cls_rebase();
     return true;
 }
@@ -1444,12 +1586,15 @@ static bool t7_load(const char *path)
     cls_rebase();
     return true;
 }
+/* the program counter's range: 12/16 KB 0x2000, 32 KB Digimon MODs 0x4000, Rurounik's TNX64 / TNX128 programs */
+static uint32_t ep_pc_end(uint32_t size) { return size == 131072 ? 0x10000 : size == 65536 ? 0x8000 : size == 32768 ? 0x4000 : 0x2000; }
 bool cls_load(const char *path)
 {
     if (s_t7) return t7_load(path);
     if (s_v3) return v3_load(path);
     if (s_g) return gpl_load(path);
     if (s_dp) return dp_load_file(path);
+    if (s_dv) return dv_load_file(path);
     if (s_pm) return pm_load_file(path);
     if (!s_c || !s_snap) return false;
     FILE *f = fopen(path, "rb");
@@ -1472,11 +1617,11 @@ bool cls_load(const char *path)
                  && fread(s_snap, sizeof *s_snap, 1, f) == 1 && t.crc == cls_crc32(s_snap, sizeof *s_snap);
         if (ok) {
             const ep_state *q = s_snap;
-            ok = q->npc < (s_ci->size == 32768 ? 0x4000 : 0x2000) && q->a < 16 && q->b < 16 && q->f < 16 && q->halt < 2;
+            ok = q->npc < ep_pc_end(s_ci->size) && q->a < 16 && q->b < 16 && q->f < 16 && q->halt < 2;
         }
     }
     fclose(f);
-    ok = ok && s_snap->pc < (s_ci->size == 32768 ? 0x4000 : 0x2000) && !s_snap->illegal;
+    ok = ok && s_snap->pc < ep_pc_end(s_ci->size) && !s_snap->illegal;
     if (!ok) return false;
     s_c->s = *s_snap;
     ep_keys(s_c, 0);

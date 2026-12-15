@@ -43,6 +43,12 @@ size_t devil_run(devil_session *d,uint64_t target,devil_tone_cb cb,void *arg);
 /* Single current-revision checkpoint. Invalid or missing file = new game. */
 bool devil_restore(devil_session *d,const char *path);
 bool devil_save(devil_session *d,const char *path);
+/* TamaNest 2026-12-15: the checkpoint in memory (DEVIL_SAVE_BYTES), for TamaNest's save code */
+bool devil_snapshot(devil_session *d,uint8_t *out);
+bool devil_restore_bytes(devil_session *d,const uint8_t *b);
+/* TamaNest 2026-12-15: the game's RAM (4096 nibbles), for its clock (0x080/0x081 hour tens/ones 24 h,
+ * 0x039/0x037 minute tens/ones, 0x038/0x035 second tens/ones) */
+uint8_t *devil_ram(devil_session *d);
 bool devil_reset_game(devil_session **d,const uint8_t *image,size_t size,const uint8_t sha[32],const char *path);
 #ifdef __cplusplus
 }

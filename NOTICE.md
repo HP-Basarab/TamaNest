@@ -70,8 +70,17 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
   PSRAM, and their AUDIO modes) and their wrapper (`pmmini_core.c`, `.h`, `pmmini_resample.h`; TamaNest changed two
   lines: PokeMini's own free BIOS when no BIOS file is found, and an include path). The Pokémon mini BIOS is not
   shipped.
+- **Uratama core** (`main/classic/ura/`: `vintage_uracpu.c`, `uracpu.h`, `uralcd.inc`, `v3ops.inc`) by **Rurounik**
+  (from their R19 work, GNU GPL version 3), used unchanged: a version of mameise's Connection V3 core (Paramix
+  Studio, GNU GPL version 3 or later, after BrickEmuPy's SPLB32 by azya52, CC0) for Ura Jinsei Enjoi! Tamagotchi Plus.
+- **Devilgotchi runtime** (`main/classic/devil/`) by **Rurounik** (from their R19 work, GNU GPL version 3): runs their
+  TNX file of the Devilgotchi; used unchanged except three small additions at the end of `devil_bridge.cpp` / `.h`
+  (marked: the save checkpoint in memory and the game's RAM for its clock).
+- **Santaclautchi:** the E0C6200 interpreter's TNX128 bank extension (in Rurounik's R19 `epson6200.h`, used unchanged)
+  runs Rurounik's 128 KB Santaclautchi.
 - **Icons of the Connection V3, Tama-Go and Friends** (`main/classic/paramix_icons.h`): the 20x20 icons drawn by
-  mameise for Paramix Studio, GNU GPL version 3 or later, used unchanged.
+  mameise for Paramix Studio, GNU GPL version 3 or later, used unchanged (Uratama uses the Connection V3 ones, with
+  TamaNest's own drawings in two places).
 - TamaNest's own: the glue and picture (`main/classic_game.c`), the icon art of the other classic toys
   (`main/classic/classic_icons.h`) and skins.
 
@@ -94,6 +103,9 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
   Their R04 work (TamaNest 1.8.0): the D-Power and the Pokémon mini port, English patches of the classic toys (the
   E0C6200 bank extension for the 32 KB Digimon patches), the Digimon battle update, the toys' native button
   chords (A+B+C for the fourth input) and the dimmer low brightness settings on the LCD 1.54.
+  Their R19 work (TamaNest 1.9.2): Uratama, Santaclautchi and Devilgotchi (see Classic core), the faster colour-game
+  picture updates (a finished picture is passed on as soon as the game has drawn it, at most 40 a second), the idea
+  of the PIEZO sound for colour games, and the report that led to TamaNest's quieter pet-picture checks.
 
 ## Fonts
 

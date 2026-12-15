@@ -67,6 +67,7 @@ int t18_hle_layers(const uint8_t **recs, uint32_t *n)
  * Covered pixels (a non-character layer above, higher index = on top) are marked 2. mask[128*128]: 1 = pet visible.
  * Returns the visible pixel count (-1: no layer list yet). */
 char t18_pet_dbg[240];
+uint32_t t18_pet_flags;                            /* the chosen character layer's flags: 0x10 = mirrored (faces right), 0x20 = upside down */
 static uint32_t pb8(uint32_t a)
 {
     uint32_t o = a - 0x20000000u;
@@ -159,6 +160,7 @@ int t18_hle_pet(uint8_t *mask, uint16_t *col, int *box, int *total)
     box[0] = box[1] = 128; box[2] = box[3] = -1;
     if (best < 0) return 0;
     const uint8_t *b = R0 + 20u * (uint32_t)best;
+    t18_pet_flags = g16(b + 14);
     int32_t bx0 = (int16_t)g16(b + 4), by0 = (int16_t)g16(b + 6), bx1 = bx0 + b[8], by1 = by0 + b[9];
     uint32_t kmin = n;                                         /* (its lowest layer: parts lie above it, not shadows below) */
     for (uint32_t k = 0; k < n; k++) {                         /* the box of all the character's layers */
