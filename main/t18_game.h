@@ -50,6 +50,7 @@ void t18g_param_wr(uint32_t off, uint32_t v, int n);
 void t18g_ram_copy(uint8_t *dst);
 int t18g_ram_rd(uint32_t addr);
 uint32_t t18g_loc_switch(void);           /* pet data offset of the downloaded-location switches (slot 0, slot 1 = +1), 0 = unknown */
+bool t18g_home_shortcut(bool armed);    /* FAST MENUS: skip the half-second wait back to the home screen (after each step) */
 uint32_t t18g_home_byte(void);            /* address of the "home room on screen" byte, 0 = not found */
 int t18g_away(void);                      /* 1 = the pet is out (outing / hotel), 0 = no, -1 = unknown for this ROM */           /* one byte of the game's RAM (0xF8000000..), -1 outside */
 

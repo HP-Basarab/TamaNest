@@ -24,10 +24,12 @@ uint32_t t18_hle_n;                  /* fills done natively */
 static struct {
     uint32_t L, fbv, tr, lo;         /* layer list, picture pointer, red table (green +0x200, blue +0x400), blend range */
     uint8_t toff, kind, cnt, rec;    /* table offset, form, layer count and first record in the list */
+    uint8_t en;                      /* TamaNest 2026-12-16: the English patcher's fill (picture-buffer layer = direct RGB565) */
     uint32_t sp, lr, a0, a1, a2, a3; /* the call in progress */
     uint16_t idx; uint8_t y, x, on;
 } hv;
 static int32_t hf_hit;
+static uint8_t hf_fb;                /* TamaNest: the last pixel came from the picture-buffer layer (flag 0x1000) */
 /* share of the firmware's cycles a native fill is charged with, in 1/16 (16 = as the firmware's code) */
 #ifndef T18_HLE_Q
 #define T18_HLE_Q 16u
@@ -36,6 +38,9 @@ uint32_t t18_hle_q = T18_HLE_Q;
 volatile uint32_t t18_hle_done;
 void (*t18_hle_done_fn)(void);   /* (TamaNest 2026-12-03: the platform takes the finished picture right here) */   /* fills finished (T18_PRES_FILL in main.c: a finished picture goes out) */
 int t18_hle_busy(void) { return hv.on; }
+/* (2026-12-16) the English patcher's version: its area routine writes real colours straight into the picture (the
+ * Japanese one writes colour numbers the real toy never shows), so the platform shows only finished fills */
+int t18_hle_en(void) { return t18_hle_pc > 1u && hv.en; }
 /* guest byte reads (images in the flash, tables in the SRAM): one copy of rd8, not one per use */
 static __attribute__((noinline)) uint32_t hr8(arm7_t *c, uint32_t a) { return rd8(c, a); }
 /* image bytes: straight from the flash block when it is mapped (as mp_r), else as the guest reads them */
@@ -231,10 +236,25 @@ HLE_COLD static uint32_t fp_code(uint32_t a, uint32_t len)
 #define HF_FP_PIX1 0xC86488CFu      /* kind 1: per-pixel routine and its sampling routine */
 #define HF_FP_SMP1 0xED689851u
 #define HF_FP_PIX2 0xAB5ABE09u              /* kind 2: per-pixel routine with the sampling inside */
+/* TamaNest 2026-12-16: the "Tamagotchi Meets English patcher" firmwares (fantasy, pastel, sanrio, sweets): the
+ * picture-buffer layer (flag 0x1000) holds RGB565 colours; the per-pixel routine returns them inverted (negative)
+ * and the fill writes a negative value straight to the picture (no colour tables, no tint), through new code 0x40
+ * bytes before the fill. The other pixels as before, with fewer loads (other cycles). */
+#define HF_FP_FILL_EN 0x464C7D05u
+#define HF_FP_PIX1_EN 0xDC63D806u
+#define HF_FP_PIX2_EN 0x184F8F38u
 
 /* counters of what the firmware's code would have walked through (fitted in host/ref.c) */
 enum { K_PIX, K_ROW, K_CALL, K_ST1, K_ST2, K_ST3, K_BLEND, K_NOHIT, K_XN, K_XB, K_FBP, K_S0, K_SH,
        K_SW, K_YF, K_XF, K_B8, K_B4O, K_B4E, K_B10, K_B10Y, K_B10X, K_B10R, K_DIV, K_Z, K_H, K_DN, K_DB, K_N };
+/* TamaNest: the English patcher's fill: cycles per counter = the kind's own + these (fitted, T18_HLE_CHECK) */
+#ifndef HF_EN_SH
+#define HF_EN_SH (-8)         /* a pixel through the colour tables (hit or none): the changed loads after the call */
+#endif
+#ifndef HF_EN_FB
+#define HF_EN_FB (-66)         /* a picture-buffer pixel: written directly, no tables, no tint */
+#endif
+static uint16_t hct_en[K_N];
 #ifdef T18_HLE_CHECK
 uint32_t hk[K_N];
 #define HK(k) (hk[k]++)
@@ -360,7 +380,7 @@ static inline uint32_t pixel(arm7_t *c, const hrow_t *rw, const uint8_t *R0, uin
         if (dx < 0) { HKC(K_XN); continue; }
         if (dx >= (int32_t)E->w) { HKC(K_XB); continue; }
         uint32_t m = E->m, v;
-        if (m & MFB) { HKC(K_FBP); *cy += E->pre; hf_hit = E->i; return rd16(c, fb + ((((y << 7) + x) & 0xFFFFu) << 1)); }
+        if (m & MFB) { HKC(K_FBP); *cy += E->pre; hf_hit = E->i; hf_fb = 1; return rd16(c, fb + ((((y << 7) + x) & 0xFFFFu) << 1)); }
         const uint8_t *e = R0 + 20u * E->i;
         if (m & MSLOW) v = smp(c, e, (uint32_t)dx & 0xFFu, (y - g16(e + 6)) & 0xFFu, cy, hc);
         else {
@@ -399,7 +419,7 @@ HLE_COLD static uint32_t pixel_all(arm7_t *c, const uint8_t *R0, uint32_t n, uin
         if (dx < 0) { HKC(K_XN); continue; }
         if (dx >= (int32_t)e[8]) { HKC(K_XB); continue; }
         uint32_t f = g16(e + 14);
-        if (f & 0x1000u) { HKC(K_FBP); hf_hit = i; return rd16(c, fb + ((((y << 7) + x) & 0xFFFFu) << 1)); }
+        if (f & 0x1000u) { HKC(K_FBP); hf_hit = i; hf_fb = 1; return rd16(c, fb + ((((y << 7) + x) & 0xFFFFu) << 1)); }
         uint32_t v = smp(c, e, (uint32_t)dx & 0xFFu, (y - g16(e + 6)) & 0xFFu, cy, hc);
         if (f & 0x2000u) { uint32_t d = hr8(c, g32(e) + 2u); HKC(K_DIV); v = d ? (~v & 0xFFFFu) % d : 0u; }
         if (v) { HKC(K_SH); hf_hit = i; return (v + g16(e + 12)) & 0xFFFFu; }
@@ -467,7 +487,7 @@ HLE_OPT static int t18_hle_fill(arm7_t *c, uint64_t target)
     const uint8_t *L = sp_(hv.L), *R0 = L + hv.rec;
     uint32_t n = L[hv.cnt];
     if (c->watch || n > T18_HLE_MAXL) return 0;
-    const uint16_t *hc = HCT[hv.kind - 1u];
+    const uint16_t *hc = hv.en ? hct_en : HCT[hv.kind - 1u];
     uint32_t mult = c->cyc_mult, cyc = 0;
     if (!(hv.on && hv.sp == c->r[13] && hv.lr == c->r[14] && hv.a0 == c->r[0] && hv.a1 == c->r[1] && hv.a2 == c->r[2] && hv.a3 == c->r[3])) {
         if (c->r[3] >= 255u || (c->r[1] & 0xFFu) == 255u) return 0;   /* would run forever in the firmware too */
@@ -497,11 +517,13 @@ HLE_OPT static int t18_hle_fill(arm7_t *c, uint64_t target)
                 cyc += span_cost;
             }
 #endif
+            hf_fb = 0;
             uint32_t v = rw.slow ? pixel_all(c, R0, n, x, y, fb, &cyc, hc) : pixel(c, &rw, R0, x, y, fb, &cyc, hc, first);
 #ifdef T18_HLE_CHECK
             rej_count(R0, n, y);
 #endif
-            uint32_t R, G, B;
+            uint32_t R, G, B, px;
+            if (hv.en && hf_fb) { px = v; goto put; }     /* (English patcher: the buffer's colour as it is) */
             if (v < 0x200u) { R = T[v]; G = T[0x200u + v]; B = T[0x400u + v]; }
             else { uint32_t a = hv.tr + hv.toff + v; R = hr8(c, a); G = hr8(c, a + 0x200u); B = hr8(c, a + 0x400u); }
             if (lo > v) { HK(K_ST1); cyc += HC(K_ST1); }
@@ -514,7 +536,8 @@ HLE_OPT static int t18_hle_fill(arm7_t *c, uint64_t target)
                 HK(K_BLEND); cyc += HC(K_BLEND);
             }
             HK(K_PIX); cyc += HC(K_PIX);
-            uint32_t px = (((R >> 3) & 0x1Fu) << 11) | ((G << 3) & 0x7E0u) | ((B & 0xFFu) >> 3);
+            px = (((R >> 3) & 0x1Fu) << 11) | ((G << 3) & 0x7E0u) | ((B & 0xFFu) >> 3);
+        put:
 #ifdef T18_HLE_CHECK
             if (hf_dry) hf_dry[idx] = (uint16_t)px; else
 #endif
@@ -567,7 +590,7 @@ static int t18_hle_pix(arm7_t *c)
     uint32_t n = L[hv.cnt];
     if (n > T18_HLE_MAXL) return 0;
     uint32_t fb = rd32a(c, hv.fbv), cyc = 0, x = c->r[0] & 0xFFFFu, y = c->r[1] & 0xFFFFu;
-    const uint16_t *hc = HCT[hv.kind - 1u];
+    const uint16_t *hc = hv.en ? hct_en : HCT[hv.kind - 1u];
     /* the fill's own path (the layers of the row picked out, as verified against the firmware); pixel_all only for
      * rows with very many layers, as in the fill. The row is reused while calls stay on it (the label routine walks
      * rows left to right) and the layer list is unchanged (checked by a sum of the records). */
@@ -575,7 +598,9 @@ static int t18_hle_pix(arm7_t *c)
     uint32_t sum = 2166136261u;
     for (uint32_t i = 0; i < n * 20u; i += 4) sum = (sum ^ g32(R0 + i)) * 16777619u;
     if (y != rw_y || sum != rw_sum || n != rw_n) { row_pick(c, &rw, R0, n, y, hc); rw_y = y; rw_sum = sum; rw_n = n; }
+    hf_fb = 0;
     uint32_t v = rw.slow ? pixel_all(c, R0, n, x, y, fb, &cyc, hc) : pixel(c, &rw, R0, x, y, fb, &cyc, hc, 0);
+    if (hv.en && hf_fb) v = ~v;                    /* (English patcher: a buffer colour comes back inverted) */
 #ifdef T18_PIX_CHECK
     /* the Mac: the firmware's code runs on; its result is compared when it returns (sv.c) */
     t18_pix_want = v; t18_pix_lr = c->r[14] & ~1u; t18_pix_sp = c->r[13]; t18_pix_pend = 1; t18_pix_cyc = cyc;
@@ -589,6 +614,27 @@ static int t18_hle_pix(arm7_t *c)
     return 1;
 }
 
+/* TamaNest: the other native routines, found by their own code (none of them needs the fill). Called when the fill is
+ * found, and (2026-12-16) by the platform after a few seconds of game time when it is not - a patched firmware whose
+ * drawing routine was rewritten (the English patcher's Meets) kept everything else interpreted (slow saves). */
+uint32_t t18_others_found;
+HLE_COLD void t18_hle_find_others(void)
+{
+    t18_others_found++;
+#ifdef T18_LEAF
+    { void t18_leaf_find(void); t18_leaf_find(); }   /* TamaNest: the polling routines (t18cpu.c) */
+#ifdef T18_XJIT
+    { void t18_spi_find(void); t18_spi_find(); }     /* TamaNest: the flash byte loop (t18cpu.c) */
+    { void t18_sx_find(void); t18_sx_find(); }       /* TamaNest: the flash send-and-receive loop (t18cpu.c) */
+    { void t18_mc_find(void); t18_mc_find(); }       /* TamaNest: the byte copy (t18cpu.c) */
+    { void t18_dl_find(void); t18_dl_find(); }       /* TamaNest: the Bluetooth module's delay loops (t18cpu.c) */
+#endif
+#ifdef T18_THUMB_FAST
+    { void t18_fp_find(void); t18_fp_find(); }       /* TamaNest: the flash driver's program call (t18cpu.c) */
+#endif
+#endif
+}
+
 /* find the fill routine in the guest's SRAM (the firmware copies its code there); 1 when found */
 HLE_COLD int t18_hle_find(void)
 {
@@ -598,7 +644,14 @@ HLE_COLD int t18_hle_find(void)
         /* push {r4-r7,lr}; mov r7,fp; mov r6,sl; mov r5,r9; mov r4,r8; push {r4-r7}; sub sp,#44; str r2,[sp,#12]; mov r8,r3 */
         if (g32(p) != 0x465FB5F0u || g32(p + 4) != 0x464D4656u || g32(p + 8) != 0xB4F04644u || g32(p + 12) != 0x9203B08Bu || g16(p + 16) != 0x4698u) continue;
         uint32_t a = 0xF8000000u + o;
-        if ((g16(p + 0xB0) & 0xF800u) != 0xF000u || fp_code(a, 0x1E8u) != HF_FP_FILL) continue;
+        if ((g16(p + 0xB0) & 0xF800u) != 0xF000u) continue;
+        const uint32_t ffp = fp_code(a, 0x1E8u), en = ffp == HF_FP_FILL_EN;
+        if (ffp != HF_FP_FILL && !en) continue;
+        if (en) {   /* the English patcher's direct path: cmp r0,#0; bmi -> mvns r0; strh [r4]; movs r0,#0; strh [r5]; strh [r6]; b fill+0x6E */
+            const uint8_t *s = p - 0x40;
+            if (o < 0x40u || g16(p + 0xB4) != 0x2800u || g16(p + 0xB6) != 0xD483u || g16(s) != 0x43C0u || g16(s + 2) != 0x8020u || g16(s + 4) != 0x2000u
+                || g16(s + 6) != 0x8028u || g16(s + 8) != 0x8030u || g16(s + 10) != 0xE050u) continue;
+        }
         uint32_t pix = bl_tgt(a + 0xB0u);
         if (pix - 0xF8000000u >= T18_SRAM_SIZE - 0x280u) continue;
         const uint8_t *q = sp_(pix);
@@ -608,17 +661,17 @@ HLE_COLD int t18_hle_find(void)
 #ifdef T18_HLE_FP
             { extern void t18_hle_fp(int, uint32_t, uint32_t, uint32_t); t18_hle_fp(1, fp_code(a, 0x1E8u), fp_code(pix, 0x130u), sm - 0xF8000000u < T18_SRAM_SIZE - 0xE0u ? fp_code(sm, 0xDCu) : 0); }
 #endif
-            if (sm - 0xF8000000u >= T18_SRAM_SIZE - 0xE0u || fp_code(pix, 0x130u) != HF_FP_PIX1 || fp_code(sm, 0xDCu) != HF_FP_SMP1) continue;
+            if (sm - 0xF8000000u >= T18_SRAM_SIZE - 0xE0u || fp_code(pix, 0x130u) != (en ? HF_FP_PIX1_EN : HF_FP_PIX1) || fp_code(sm, 0xDCu) != HF_FP_SMP1) continue;
             kind = 1; L = lit(pix + 16u); fbl = lit(pix + 0x3Au); dvl = lit(pix + 0xF8u); hv.cnt = 8; hv.rec = 12;
         } else if (g16(q + 12) == 0xB085u && (g16(q + 14) & 0xFF00u) == 0x4B00u && g16(q + 16) == 0x791Cu) {
 #ifdef T18_HLE_FP
             { extern void t18_hle_fp(int, uint32_t, uint32_t, uint32_t); t18_hle_fp(2, fp_code(a, 0x1E8u), fp_code(pix, 0x27Cu), 0); }
 #endif
-            if (fp_code(pix, 0x27Cu) != HF_FP_PIX2) continue;   /* kind 2: sub sp,#20; ldr r3,=list; ldrb r4,[r3,#4] */
+            if (fp_code(pix, 0x27Cu) != (en ? HF_FP_PIX2_EN : HF_FP_PIX2)) continue;   /* kind 2: sub sp,#20; ldr r3,=list; ldrb r4,[r3,#4] */
             kind = 2; L = lit(pix + 14u); fbl = lit(pix + 0x23Au); dvl = lit(pix + 0xF0u); hv.cnt = 4; hv.rec = 8;
         } else continue;
         uint32_t tr = lit(a + 0x46u);
-        if (lit(a + 0x4Au) != tr + 0x200u || lit(a + 0xCAu) != tr + 0x400u || lit(a + 0xE2u) != lit(a + 0xD6u) + 1u || fbl != lit(a + 0x6Eu)) continue;
+        if (lit(a + 0x4Au) != tr + 0x200u || lit(a + (en ? 0xCCu : 0xCAu)) != tr + 0x400u || lit(a + 0xE2u) != lit(a + 0xD6u) + 1u || fbl != lit(a + 0x6Eu)) continue;
         if (L - 0xF8000000u >= T18_SRAM_SIZE - 20u * 256u - 16u) continue;
         { uint32_t to = tr - 0xF8000000u;   /* tables (3 x 0x200 + offset) in the SRAM, not in the hole */
           if (to + 0x620u > T18_SRAM_SIZE || t18_hole_n(to, 0x620u)) continue; }
@@ -626,21 +679,13 @@ HLE_COLD int t18_hle_find(void)
         { uint8_t b[16]; for (uint32_t i = 0; i < 16; i++) b[i] = t18_flash_rd((dvl - 0x20000000u + i) & 0x7FFFFFu);
           if (dvl - 0x20000000u >= 0x800000u || g32(b) != 0xE3510000u || g32(b + 8) != 0xE92D4003u || g32(b + 12) != 0xEBFFFFB3u) continue; }
         hv.kind = (uint8_t)kind; hv.L = L; hv.fbv = fbl; hv.tr = tr; hv.lo = lit(a + 0xD6u);
-        hv.toff = (uint8_t)((g16(p + 0xBC) >> 6) & 31u); hv.on = 0;
+        hv.toff = (uint8_t)((g16(p + (en ? 0xC0 : 0xBC)) >> 6) & 31u); hv.on = 0; hv.en = (uint8_t)en;
+        if (en) for (int k = 0; k < K_N; k++) {
+            int32_t v = HCT[kind - 1u][k] + (k == K_SH || k == K_NOHIT ? HF_EN_SH : k == K_FBP ? HF_EN_FB : 0);
+            hct_en[k] = (uint16_t)(v < 0 ? 0 : v); }
         t18_hle_pc = a;
         t18_pix_pc = kind == 1u ? pix : 1u;
-#ifdef T18_LEAF
-        { void t18_leaf_find(void); t18_leaf_find(); }   /* TamaNest: the polling routines (t18cpu.c) */
-#ifdef T18_XJIT
-        { void t18_spi_find(void); t18_spi_find(); }     /* TamaNest: the flash byte loop (t18cpu.c) */
-        { void t18_sx_find(void); t18_sx_find(); }       /* TamaNest: the flash send-and-receive loop (t18cpu.c) */
-        { void t18_mc_find(void); t18_mc_find(); }       /* TamaNest: the byte copy (t18cpu.c) */
-        { void t18_dl_find(void); t18_dl_find(); }       /* TamaNest: the Bluetooth module's delay loops (t18cpu.c) */
-#endif
-#ifdef T18_THUMB_FAST
-        { void t18_fp_find(void); t18_fp_find(); }       /* TamaNest: the flash driver's program call (t18cpu.c) */
-#endif
-#endif
+        t18_hle_find_others();
         return 1;
     }
     return 0;
@@ -655,7 +700,7 @@ uint32_t t18_hle_cbad;   /* fills whose charged cycles differ from the counters 
 static struct { uint32_t on, sp, lr, fb, a0, a1, a2, a3; uint32_t cnt[K_N]; } ck;
 uint64_t t18_hle_own;   /* cycles of the routine's own code while checking (t18cpu.c) */
 uint32_t t18_hle_bad, t18_hle_ok, t18_hle_dv, t18_hle_px, t18_hle_sm;
-static inline int hle_own(uint32_t pc) { return ck.on && (pc - t18_hle_pc < 0x1E8u || pc - t18_hle_px < (hv.kind == 1 ? 0x130u : 0x27Cu) || (hv.kind == 1 && pc - t18_hle_sm < 0xDCu) || pc - t18_hle_dv < 0x144u); }
+static inline int hle_own(uint32_t pc) { return ck.on && (pc - t18_hle_pc < 0x1E8u || (hv.en && pc - (t18_hle_pc - 0x40u) < 0x10u) || pc - t18_hle_px < (hv.kind == 1 ? 0x130u : 0x27Cu) || (hv.kind == 1 && pc - t18_hle_sm < 0xDCu) || pc - t18_hle_dv < 0x144u); }
 void t18_hle_cfit(const uint32_t *cnt, int n, uint64_t cycles, int clean);   /* host/ref.c */
 static void t18_hle_chk(arm7_t *c)
 {

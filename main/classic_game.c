@@ -42,46 +42,48 @@ void t7_ram_write(uint16_t addr, uint8_t val);
 
 /* The classics (exact dumps by CRC-32, from Rurounik's ROM list). Shell colours are only a starting point
  * (SHELL picks others). */
+/* age (2026-12-15): the pet's age as two decimal RAM nibbles, found on the Mac with tools/classic/gpl/agesrch.c (each
+ * nibble changed in turn, then the toy's age screen opened). Angel: only the ones digit was found. */
 static const ClsInfo KNOWN[] = {
-    { "P1",             "1997", 0x5c864cb1u, 12288, 1600000, CLS_TAMA_ALT, false, 168, 200, 232, CLS_CLK_24, CLS_ICO_TAMA, 0 },
-    { "P1 JAPAN",       "1996", 0x15647a14u, 12288, 1600000, CLS_TAMA_ALT, false, 236, 184, 204, CLS_CLK_24, CLS_ICO_TAMA, 0 },
-    { "P2",             "1997", 0x9f97539eu, 12288, 1600000, CLS_TAMA_ALT, false, 176, 220, 188, CLS_CLK_24, CLS_ICO_TAMA, 0 },
-    { "ANGEL",          "1997", 0x87bcb59fu, 16384, 1060000, CLS_TAMA_ALT, true,  214, 200, 236, CLS_CLK_24, CLS_ICO_TAMA2, CLS_MOT_CASE },
-    { "MORINO",         "1998", 0x647ea772u, 16384, 1060000, CLS_TAMA_ALT, true,  190, 214, 160, CLS_CLK_24, CLS_ICO_MORINO, CLS_MOT_CASE },
-    { "UMINO",          "1998", 0xbaae4199u, 16384, 1060000, CLS_TAMA,     true,  160, 206, 220, CLS_CLK_UMI, CLS_ICO_TAMA2, CLS_MOT_CASE },
-    { "GENJINTCHI",     "1997", 0xbbf6b4feu, 16384, 1060000, CLS_TAMA,     true,  222, 196, 160, CLS_CLK_12, CLS_ICO_TAMA2, 0 },
-    { "MOTHRA",         "1997", 0x85e4bee9u, 16384, 1060000, CLS_TAMA,     false, 232, 210, 150, CLS_CLK_12, CLS_ICO_TAMA2, 0 },
-    { "DIGIMON V1",     "1997", 0xbd56e590u, 16384, 1060000, CLS_DIGI,     false, 186, 190, 196, CLS_CLK_12, CLS_ICO_DIGI, 0 },
-    { "DIGIMON V1 JP",  "1997", 0x08ffac1bu, 16384, 1060000, CLS_DIGI,     false, 186, 190, 196, CLS_CLK_12, CLS_ICO_DIGI, 0 },
-    { "DIGIMON V2",     "1997", 0x19a9e54eu, 16384, 1060000, CLS_DIGI,     false, 186, 190, 196, CLS_CLK_12, CLS_ICO_DIGI, 0 },
-    { "DIGIMON V3",     "1998", 0x3000cf30u, 16384, 1060000, CLS_DIGI,     false, 186, 190, 196, CLS_CLK_12, CLS_ICO_DIGI, 0 },
-    { "DIGIMON V4",     "1998", 0x27df4fd6u, 16384, 1060000, CLS_DIGI,     false, 186, 190, 196, CLS_CLK_12, CLS_ICO_DIGI, 0 },
+    { "P1",             "1997", 0x5c864cb1u, 12288, 1600000, CLS_TAMA_ALT, false, 168, 200, 232, CLS_CLK_24, CLS_ICO_TAMA, 0 , CLS_AGE(0x054, 0x055) },
+    { "P1 JAPAN",       "1996", 0x15647a14u, 12288, 1600000, CLS_TAMA_ALT, false, 236, 184, 204, CLS_CLK_24, CLS_ICO_TAMA, 0 , CLS_AGE(0x054, 0x055) },
+    { "P2",             "1997", 0x9f97539eu, 12288, 1600000, CLS_TAMA_ALT, false, 176, 220, 188, CLS_CLK_24, CLS_ICO_TAMA, 0 , CLS_AGE(0x054, 0x055) },
+    { "ANGEL",          "1997", 0x87bcb59fu, 16384, 1060000, CLS_TAMA_ALT, true,  214, 200, 236, CLS_CLK_24, CLS_ICO_TAMA2, CLS_MOT_CASE , CLS_AGE(0x05c, CLS_AGE_NOTENS) },
+    { "MORINO",         "1998", 0x647ea772u, 16384, 1060000, CLS_TAMA_ALT, true,  190, 214, 160, CLS_CLK_24, CLS_ICO_MORINO, CLS_MOT_CASE, 0 },
+    { "UMINO",          "1998", 0xbaae4199u, 16384, 1060000, CLS_TAMA,     true,  160, 206, 220, CLS_CLK_UMI, CLS_ICO_TAMA2, CLS_MOT_CASE , CLS_AGE(0x079, 0x07a) },
+    { "GENJINTCHI",     "1997", 0xbbf6b4feu, 16384, 1060000, CLS_TAMA,     true,  222, 196, 160, CLS_CLK_12, CLS_ICO_TAMA2, 0 , CLS_AGE(0x05e, 0x05f) },
+    { "MOTHRA",         "1997", 0x85e4bee9u, 16384, 1060000, CLS_TAMA,     false, 232, 210, 150, CLS_CLK_12, CLS_ICO_TAMA2, 0 , CLS_AGE(0x05e, 0x05f) },
+    { "DIGIMON V1",     "1997", 0xbd56e590u, 16384, 1060000, CLS_DIGI,     false, 186, 190, 196, CLS_CLK_12, CLS_ICO_DIGI, 0 , CLS_AGE(0x05e, 0x05f) },
+    { "DIGIMON V1 JP",  "1997", 0x08ffac1bu, 16384, 1060000, CLS_DIGI,     false, 186, 190, 196, CLS_CLK_12, CLS_ICO_DIGI, 0 , CLS_AGE(0x05e, 0x05f) },
+    { "DIGIMON V2",     "1997", 0x19a9e54eu, 16384, 1060000, CLS_DIGI,     false, 186, 190, 196, CLS_CLK_12, CLS_ICO_DIGI, 0 , CLS_AGE(0x05e, 0x05f) },
+    { "DIGIMON V3",     "1998", 0x3000cf30u, 16384, 1060000, CLS_DIGI,     false, 186, 190, 196, CLS_CLK_12, CLS_ICO_DIGI, 0 , CLS_AGE(0x05e, 0x05f) },
+    { "DIGIMON V4",     "1998", 0x27df4fd6u, 16384, 1060000, CLS_DIGI,     false, 186, 190, 196, CLS_CLK_12, CLS_ICO_DIGI, 0 , CLS_AGE(0x05e, 0x05f) },
     /* Tamaotch (1998, themed on actress Tamao Nakamura): its 4th menu item is a shake activity, read from a
      * vibration switch on K03 (CLS_MOT_OTCH) */
-    { "TAMAOTCH",       "1998", 0xa491fb55u, 16384, 1060000, CLS_TAMA,     false, 240, 196, 178, CLS_CLK_OTCH, CLS_ICO_OTCH, CLS_MOT_OTCH },
+    { "TAMAOTCH",       "1998", 0xa491fb55u, 16384, 1060000, CLS_TAMA,     false, 240, 196, 178, CLS_CLK_OTCH, CLS_ICO_OTCH, CLS_MOT_OTCH, 0 },
     /* Yasashii (1998, "kind" Tamagotchi): six buttons with lamps that light when the pet wants something, plus
      * Select / Cancel; no LCD icons (CLS_YAS) */
-    { "YASASHII",       "1998", 0x0549477au, 16384, 1060000, CLS_YAS,      false, 236, 206, 110, CLS_CLK_12, CLS_ICO_TAMA, 0 },
+    { "YASASHII",       "1998", 0x0549477au, 16384, 1060000, CLS_YAS,      false, 236, 206, 110, CLS_CLK_12, CLS_ICO_TAMA, 0, 0 },
     /* (2026-12-07) GPL191X toys: Rurounik's mini191x.c core (after BrickEmuPy's GPL191X model, CC0); osc3 = the
      * oscillator. No icons, clocks not mapped yet. */
-    { "MINI 2017",      "2017", 0x00200c10u, 262144, 1500000, CLS_MINI,     false, 240, 190, 210, CLS_CLK_MINI, CLS_ICO_TAMA, 0 },
-    { "D-TECTOR",       "2002", 0x09ff669fu, 262144, 2400000, CLS_DTECT,    false, 150, 170, 200, CLS_CLK_NONE, CLS_ICO_TAMA, CLS_MOT_DTECT },
+    { "MINI 2017",      "2017", 0x00200c10u, 262144, 1500000, CLS_MINI,     false, 240, 190, 210, CLS_CLK_MINI, CLS_ICO_TAMA, 0, 0 },
+    { "D-TECTOR",       "2002", 0x09ff669fu, 262144, 2400000, CLS_DTECT,    false, 150, 170, 200, CLS_CLK_NONE, CLS_ICO_TAMA, CLS_MOT_DTECT, 0 },
     /* Connection v3 (US/EU dump): Paramix Studio's V3 core */
-    { "CONNECTION V3",  "2005", 0x301f0e87u, 524288, 4000000, CLS_V3,       false, 120, 200, 230, CLS_CLK_V3,   CLS_ICO_TAMA, 0 },
+    { "CONNECTION V3",  "2005", 0x301f0e87u, 524288, 4000000, CLS_V3,       false, 120, 200, 230, CLS_CLK_V3,   CLS_ICO_TAMA, 0, 0 },
     /* Santaclautchi R53 (2026-12-15, Rurounik's 128 KB program for the P1-type chip, his TNX128 bank extension in
      * epson6200.h); P1-style LCD (alt); icon order not checked yet */
-    { "SANTACLAUTCHI",  "1998", 0xa51f576au, 131072, 1060000, CLS_TAMA_ALT, false, 214, 92, 92, CLS_CLK_SANTA, CLS_ICO_SANTA, 0 },
+    { "SANTACLAUTCHI",  "1998", 0xa51f576au, 131072, 1060000, CLS_TAMA_ALT, false, 214, 92, 92, CLS_CLK_SANTA, CLS_ICO_SANTA, 0, 0 },
     /* Devilgotchi R55 (2026-12-15): Rurounik's TNX9 program (Devilgotchi.tnx) for his own small 4-bit runtime */
-    { "DEVILGOTCHI",    "1998",   0x5668e974u, 1050272, 1048576, CLS_DEVIL,    false, 236, 186, 196, CLS_CLK_DEVIL, CLS_ICO_TAMA2, 0 },
+    { "DEVILGOTCHI",    "1998",   0x5668e974u, 1050272, 1048576, CLS_DEVIL,    false, 236, 186, 196, CLS_CLK_DEVIL, CLS_ICO_TAMA2, 0, 0 },
     /* Uratama (Ura Jinsei Enjoi! Tamagotchi Plus, 2006) v16.0 (2026-12-15, Rurounik's R19/R20): V3-type hardware with a 2 KB EEPROM */
-    { "URATAMA",        "2006", 0xce2dbaf4u, 524288, 4000000, CLS_URA,      false, 150, 196, 226, CLS_CLK_URA,  CLS_ICO_TAMA, 0 },
+    { "URATAMA",        "2006", 0xce2dbaf4u, 524288, 4000000, CLS_URA,      false, 150, 196, 226, CLS_CLK_URA,  CLS_ICO_TAMA, 0, 0 },
     /* Tamagotchi Friends (768 KB) and Tama-Go (640 KB): Paramix Studio's T7 core */
-    { "FRIENDS",        "2014", 0xe9b7ab38u, 786432, 3030300, CLS_T7,       false, 246, 186, 210, CLS_CLK_T7,   CLS_ICO_TAMA, 0 },
-    { "TAMA-GO",        "2016", 0x57401bedu, 655360, 3030300, CLS_T7,       false, 150, 214, 236, CLS_CLK_T7,   CLS_ICO_TAMA, 0 },
+    { "FRIENDS",        "2014", 0xe9b7ab38u, 786432, 3030300, CLS_T7,       false, 246, 186, 210, CLS_CLK_T7,   CLS_ICO_TAMA, 0, 0 },
+    { "TAMA-GO",        "2016", 0x57401bedu, 655360, 3030300, CLS_T7,       false, 150, 214, 236, CLS_CLK_T7,   CLS_ICO_TAMA, 0, 0 },
     /* (2026-12-13) Digimon D-Power EU 1.01: Rurounik's D-Power core; steps, a touch button and card slashes */
-    { "D-POWER",        "2002", 0x44ac8f7cu, 98304,  2200000, CLS_DPOW,     false, 236, 170, 120, CLS_CLK_NONE, CLS_ICO_TAMA, CLS_MOT_DPOW },
+    { "D-POWER",        "2002", 0x44ac8f7cu, 98304,  2200000, CLS_DPOW,     false, 236, 170, 120, CLS_CLK_NONE, CLS_ICO_TAMA, CLS_MOT_DPOW, 0 },
     /* (2026-12-13) Pokemon Breeder mini (2001), the English translation Rurounik's port was made for: PokeMini */
-    { "POKEMON BREEDER", "2001", 0xc0460385u, 524288, 4000000, CLS_PMINI,   false, 150, 190, 230, CLS_CLK_NONE, CLS_ICO_TAMA, 0 },
+    { "POKEMON BREEDER", "2001", 0xc0460385u, 524288, 4000000, CLS_PMINI,   false, 150, 190, 230, CLS_CLK_NONE, CLS_ICO_TAMA, 0, 0 },
 };
 #define NKNOWN ((int)(sizeof KNOWN / sizeof KNOWN[0]))
 int cls_known_count(void) { return NKNOWN; }
@@ -217,6 +219,7 @@ static unsigned s_hz;
 static uint32_t s_rows[16]; static uint8_t s_icons; static bool s_force = true;
 static uint16_t *s_sk_bg;                       /* PSRAM: the player's screen picture (NULL = plain) */
 static uint16_t s_sk_icons[8][16]; static bool s_sk_has_icons, s_keyed;
+static uint32_t s_sk_icons20[10][20]; static bool s_sk_has_icons20;   /* (2026-12-15) V3/Uratama skin icons, 20x20 (bit 0x80000 = left) */
 /* Devilgotchi (CLS_DEVIL): Rurounik's session keeps its state; s_dvsnap = its checkpoint for saving */
 static devil_session *s_dv;
 static uint8_t *s_dvsnap;
@@ -411,7 +414,7 @@ bool cls_open(const ClsInfo *ci, const uint8_t *rom)
 static uint16_t *s_pad_art; static uint8_t *s_pad_a;   /* PSRAM: the player's buttons.png (12 cells of 64x64) */
 void cls_close(void)
 {
-    CLS_FREE(s_sk_bg); s_sk_bg = NULL; s_sk_has_icons = false; s_keyed = false;
+    CLS_FREE(s_sk_bg); s_sk_bg = NULL; s_sk_has_icons = false; s_sk_has_icons20 = false; s_keyed = false;
     CLS_FREE(s_pad_art); s_pad_art = NULL; CLS_FREE(s_pad_a); s_pad_a = NULL;
     CLS_FREE(s_dm); s_dm = NULL;
     CLS_FREE(s_c); s_c = NULL;
@@ -1116,7 +1119,7 @@ static uint16_t mix565(uint16_t a, uint16_t b, int wa, int wt)   /* (a * wa + b 
 void cls_set_keyed(bool on) { s_keyed = on; s_force = true; }
 static bool s_sk_icons_off;                     /* (developer builds: show the built-in icons instead of the skin's) */
 void cls_skin_icons_off(bool off) { s_sk_icons_off = off; s_force = true; }
-bool cls_skin_icons_have(void) { return s_sk_has_icons; }
+bool cls_skin_icons_have(void) { return s_sk_has_icons || s_sk_has_icons20; }
 const uint16_t (*cls_icon_art(void))[16]
 {
     if (s_sk_has_icons && !s_sk_icons_off) return (const uint16_t (*)[16])s_sk_icons;
@@ -1135,6 +1138,12 @@ void cls_set_skin(const uint16_t *bg, const uint8_t *alpha, const uint16_t (*ico
         for (int i = 0; i < 128 * 128; i++) s_sk_bg[i] = alpha && alpha[i] < 255 ? mix565(bg[i], PAPER, alpha[i], 255) : bg[i];
     s_sk_has_icons = icons != NULL;
     if (icons) memcpy(s_sk_icons, icons, sizeof s_sk_icons);
+    s_force = true;
+}
+void cls_set_skin_icons20(const uint32_t (*icons)[20])
+{
+    s_sk_has_icons20 = icons != NULL;
+    if (icons) memcpy(s_sk_icons20, icons, sizeof s_sk_icons20);
     s_force = true;
 }
 /* Yasashii's buttons as 64x64 sprites for the panel's full resolution (owner 2026-12-07: smoother, and outside the
@@ -1327,7 +1336,16 @@ static bool v3_picture(uint16_t *pic)
                                           0x20904,0x20604,0x20004,0x10008,0x08010,0x06060,0x01980,0x00600,0x00000,0x00000 };
     static const uint32_t URA_CHEST[20] = { 0x00000,0x00000,0x00000,0x00000,0x0fff0,0x14028,0x24024,0x24f24,0x3e97c,0x24b24,
                                             0x24f24,0x24024,0x24024,0x24024,0x24024,0x24024,0x3fffc,0x00000,0x00000,0x00000 };
-    for (int k = 0; k < 10; k++) px_icon(pic, ura && k == 5 ? URA_BAG : ura && k == 7 ? URA_CHEST : CLS_PX_V3[k], PX_IX(k), k < 5 ? -2 : 109, (ic >> k) & 1 ? 3 : 0);
+    const bool skin = s_sk_has_icons20 && !s_sk_icons_off;   /* (2026-12-15) the player's icons.png */
+    for (int k = 0; k < 10; k++) {
+        const int ox = PX_IX(k), oy = k < 5 ? -2 : 109;
+        if (skin && s_keyed) {                   /* the caller draws the icon at the panel's resolution */
+            for (int y = oy < 0 ? 0 : oy; y < oy + 20 && y < 128; y++)
+                for (int x = ox; x < ox + 20 && x < 128; x++) pic[y * 128 + x] = (ic >> k) & 1 ? CLS_KEY_ION : CLS_KEY_IOFF;
+            continue;
+        }
+        px_icon(pic, skin ? s_sk_icons20[k] : ura && k == 5 ? URA_BAG : ura && k == 7 ? URA_CHEST : CLS_PX_V3[k], ox, oy, (ic >> k) & 1 ? 3 : 0);
+    }
     return true;
 }
 /* Tama-Go / Friends picture: 48x31 dots in four shades as 2x2 game pixels (96x62) in the middle (x 16..111,
@@ -1378,6 +1396,54 @@ static bool pm_picture(uint16_t *pic)
         for (int x = 0; x < 96; x++) q[x] = lut[f[x]];
     }
     return true;
+}
+int cls_dots(uint8_t *out, int max, int *w, int *h)
+{
+    if (s_pm || s_dp || !s_ci || s_ci->kind == CLS_YAS) return 0;   /* (Pokemon mini: a picture; D-Power, Yasashii: no walking pet) */
+    if (s_t7) {
+        if (max < 48 * 31) return 0;
+        *w = 48; *h = 31; memcpy(out, s_tpix, 48 * 31); return 1;
+    }
+    if (s_v3) {
+        if (max < 32 * 30) return 0;
+        *w = 32; *h = 30;
+        for (int i = 0; i < 32 * 30; i++) out[i] = (s_vpix[i >> 3] >> (i & 7)) & 1 ? 3 : 0;
+        return 1;
+    }
+    if (s_g) {
+        const bool dt = s_ci->kind == CLS_DTECT;
+        *w = dt ? 30 : 16; *h = dt ? 32 : 16;
+        if (max < *w * *h) return 0;
+        for (int i = 0; i < *w * *h; i++) out[i] = s_gpix[i] ? 3 : 0;
+        return 1;
+    }
+    if (!s_c && !s_dv) return 0;
+    if (max < 32 * 16) return 0;
+    *w = 32; *h = 16;
+    for (int y = 0; y < 16; y++) for (int x = 0; x < 32; x++) out[y * 32 + x] = (s_rows[y] >> x) & 1 ? 3 : 0;
+    return 1;
+}
+uint16_t cls_dot_colour(int v) { return v >= 3 ? INK : shade(v, PAPER); }
+int cls_icon_cells(int16_t (*cell)[4])
+{
+    if (s_v3) {                                  /* V3 / Uratama: 2 rows of 5, 20x20, rows partly above / below the picture */
+        for (int k = 0; k < 10; k++) { cell[k][0] = (int16_t)PX_IX(k); cell[k][1] = (int16_t)(k < 5 ? -2 : 109); cell[k][2] = cell[k][3] = 20; }
+        return 10;
+    }
+    if ((s_c && s_ci && s_ci->kind != CLS_YAS) || s_dv) {   /* E0C6200 toys, Devilgotchi: 2 rows of 4, 16x16 */
+        for (int k = 0; k < 8; k++) { cell[k][0] = (int16_t)((k & 3) * 32 + 8); cell[k][1] = (int16_t)(k < 4 ? 8 : 104); cell[k][2] = cell[k][3] = 16; }
+        return 8;
+    }
+    return 0;
+}
+bool cls_icon_px(int k, int x, int y)
+{
+    if (s_v3) {
+        if (k < 0 || k >= 10 || x < 0 || x >= 20 || y < 0 || y >= 20) return false;
+        return s_sk_has_icons20 && !s_sk_icons_off ? (s_sk_icons20[k][y] & (0x80000u >> x)) != 0 : (CLS_PX_V3[k][y] & (0x80000u >> x)) != 0;
+    }
+    if (k < 0 || k >= 8 || x < 0 || x >= 16 || y < 0 || y >= 16) return false;
+    return (cls_icon_art()[k][y] & (0x8000 >> x)) != 0;
 }
 bool cls_picture(uint16_t *pic)
 {
@@ -1628,4 +1694,13 @@ bool cls_load(const char *path)
     hb_lcd_on();
     cls_rebase();
     return true;
+}
+
+/* the pet's age for the game list (2026-12-15): from the copy the last save made, -1 = not known */
+int cls_pet_age(void)
+{
+    if (!s_c || !s_snap || !s_ci || !(s_ci->age >> 31) || cls_is_homebrew(s_ci)) return -1;
+    const unsigned o = s_ci->age & 0xFFF, t = (s_ci->age >> 12) & 0xFFF;
+    const int a = s_snap->ram[o] & 15, b = t == CLS_AGE_NOTENS ? 0 : s_snap->ram[t] & 15;
+    return a > 9 || b > 9 ? -1 : b * 10 + a;
 }

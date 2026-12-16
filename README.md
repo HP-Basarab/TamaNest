@@ -33,7 +33,7 @@ Questions, help or ideas? Join the [TamaNest Discord](https://discord.gg/X9EURyr
 | Tamagotchi P's | Full speed, custom status bars, EZTOOLS |
 | Tamagotchi 4U | Playable, but needs further optimisation before it is perfect; custom status bars, EZTOOLS |
 | Tamagotchi 4U+ | Playable, but needs further optimisation before it is perfect; custom status bars, EZTOOLS |
-| Tamagotchi Meets/On/Some | Full speed, MyMeets over Bluetooth, FAST MENUS, custom status bars, EZTOOLS, DLC. Tested: On Magic, Fairy and Wondergarden, Meets Magic (can slow down a little in busy scenes) and Some Fairy |
+| Tamagotchi Meets/On/Some | Full speed, MyMeets over Bluetooth, FAST MENUS, custom status bars, EZTOOLS, DLC. Tested: On Magic, Fairy and Wondergarden, Meets Magic (can slow down a little in busy scenes), Some Fairy, and Meets Sanrio (with the English patch) |
 
 English and Japanese dumps both work. Special editions are recognised automatically when they are known.
 
@@ -164,9 +164,10 @@ game in TamaNest's list, or like its `roms/` folder for every ROM of that toy, f
 - `shell.png` - the border around the game (480x480 fits exactly; the middle is hidden under the game). Transparent
   parts show the game's normal shell colour. It is used while SHELL COLOURS is set to PICTURE (the first choice).
 - `screen.png` - classic toys only (not the Pokémon mini): the picture behind the LCD dots (128x128 fits exactly).
-- `icons.png` - classic toys with 8 icons only (not the Mini, D-Tector, D-Power, Connection V3, Uratama, Friends, Tama-Go or Pokémon mini): the 8 icons,
-  either one row of 8 (128x16) or two rows of 4 (64x32), in the toy's
-  order. Dark pixels make the icon; light or transparent pixels are left out.
+- `icons.png` - classic toys with 8 icons (not the Mini, D-Tector, D-Power, Friends, Tama-Go or Pokémon mini): the 8 icons,
+  either one row of 8 (128x16) or two rows of 4 (64x32), in the toy's order. Connection V3 and Uratama have 10 icons:
+  one row of 10 or two rows of 5 (160x64 fits well). Dark pixels make the icon; light or transparent pixels are left
+  out.
 - `buttons.png` - Tamagotchi Yasashii only: its six buttons as a grid of 3 columns and 4 rows (192x256 fits
   exactly): top buttons (food, smile, heart) unlit, then lit, then bottom buttons (bath, light, scale) unlit, then lit.
   Transparent parts show the shell.
@@ -192,9 +193,10 @@ top to bottom).
 | Feature | What it does |
 |---|---|
 | **Feels like the real toy** | Runs the toy's own firmware with its own sounds and evolutions; the date and time follow the device's clock; the pet sleeps and wakes like the toy. |
+| **Clock sync** | Quick menu > GAME > CLOCK SYNC, for each game: ON (the game's clock follows the device's clock) or OFF (the game keeps its own time, for example a time you set in the game). |
 | **Automatic saves** | When you leave a game and every 5 minutes, plus a daily backup of each game's save (last 7 days). The game's own saves (purchases, items) are kept. |
 | **ROM folders** | Put ROMs loose in `roms/` or in folders of your own (one level). TamaNest offers once to sort known ROMs into one folder per toy (SETTINGS > ROM FOLDERS: AUTO / OFF). If a ROM file changes, TamaNest notices, reads it again and asks before loading a save made with the old file (SAVE CHECK). |
-| **Game list** | Each colour game shows its current pet (taken from the screen when the game saves) with its age and generation, for the Meets/On also its name, for example POMPOTCHI - AGE 1 - GEN 2. For the English P's also its name, for example PETITHANATCHI - AGE 0 - GEN 1 (long lines slide sideways on the highlighted game). Games without a pet yet show an egg and when they were last played. The loading screen shows the pet too, or (SETTINGS > SCREEN > LOADING > PET) the pet walks along the loading bar. |
+| **Game list** | Each colour game shows its current pet (taken from the screen when the game saves) with its age and generation, for the Meets/On also its name, for example POMPOTCHI - AGE 1 - GEN 2. For the English P's also its name, for example PETITHANATCHI - AGE 0 - GEN 1 (long lines slide sideways on the highlighted game). Games without a pet yet show an egg and when they were last played. CLASSIC TMGC shows each classic's pet and, for most Tamagotchis and the Digimon, its age; editions of the same toy (for example P1, P1 JAPAN and P1 EN) are grouped into one row. The loading screen shows the pet too, or (SETTINGS > SCREEN > LOADING > PET) the pet walks along the loading bar. |
 | **Shell colours** | Quick menu > BORDER > SHELL COLOURS, for each game: AUTO (the toy's own colour), OFF, 19 built-in colours or your own (see below). At the normal size the colour changes live around the game. |
 | **Custom shells** | Quick menu > BORDER > CUSTOM SHELLS: shell pictures from `skins/TMGC COLOUR SHELLS/` for any colour game, chosen live (see below). |
 | **Friends link** | Tamagotchi Friends: EXCHANGE, BFF, VISIT and SPECIAL without a second toy. In the game's connection menu TamaNest lists a new friend to meet, or friends you have met before with their friendship level. |
@@ -203,11 +205,11 @@ top to bottom).
 | **LCD effect** | SETTINGS > SCREEN, or quick menu > DISPLAY: LCD COLOURS ON/OFF (softer colours like a real LCD; on by default on the 2.16, off on the 1.54) and LCD EFFECT, the pattern: OFF, GRID (a fine pixel grid), MATRIX (the 2.16's default: dark gaps between the pixels, like the real screens) or STRIPE (a red and a blue edge on each pixel), each explained on screen. INTENSITY (B steps 1X, 2X, 3X) sets how strong the pattern is. The pattern also covers the shell, status bars, battery and clock at the normal size. Classic toys draw their own LCD dots, so it does not apply to them. |
 | **Menu colour** | SETTINGS > SCREEN > THEME: TamaNest's menus in green, mint, sea glass, blue, lavender, pastel pink, pink, berry, amber or grey. |
 | **Custom status bars** | Hunger and happiness beside the game, in each toy's own style (hidden while the pet is out of its home). |
-| **Quick menu** | Hold C for 2 s while playing: brightness, sound, DISPLAY (size, LCD effect, saturation, palette, buttons), BORDER (shell colours, custom shells, status bars, border clock, battery), GAME (audio, game speed, fast menus or screen off), EZTOOLS, DLC, screenshot, SAVE & QUIT, RESTART ROM, EXPORT SAVE. |
+| **Quick menu** | Hold C for 2 s while playing: brightness, sound, DISPLAY (size, LCD effect, saturation, palette, buttons), BORDER (shell colours, custom shells, status bars, border clock, battery), GAME (audio, game speed, clock sync, fast menus or screen off), EZTOOLS, DLC, screenshot, SAVE & QUIT, RESTART ROM, EXPORT SAVE. |
 | **EZTOOLS** | EZGOTCHI: edit Gotchi Points. EZCARE: fill hunger and happiness, cure sickness. |
 | **Export save** | Writes the game with your pet as a `.sav` / ROM image to `exports/`, cross compatible with TamaEmu and Paramix. Their exported `.sav` files work too: put them in `roms/` as they are (no renaming). |
 | **MyMeets (Meets/On/Some)** | Connect the MyMeets app (or MixingMeets) over Bluetooth, like the real toy: Gotchi Points, items and more. Bluetooth is only on while the game is in its app mode. |
-| **FAST MENUS (Meets/On/Some)** | Quick menu > GAME: lists in the On's menus scroll faster than on the real toy (gameplay is not sped up). |
+| **FAST MENUS (Meets/On/Some)** | Quick menu > GAME: the On's menus open and scroll faster than on the real toy, and closing a menu with C goes straight back to the room. Only menus: walks, outings, games and animations keep their own speed. |
 | **Screenshots** | Quick menu > SCREENSHOT IN 3S: a 3-second countdown, then the game screen is saved to `screenshots/`. |
 | **DLC** | Put download files (items, food, games, destinations - also community patches, which arrive as destinations; locations for Meets/On/Some, two at a time) in the game's folder in `dlc/` (subfolders are fine), then quick menu > DLC > ADD FROM SD. Works for iD, iD L, P's, 4U, 4U+ and Meets/On/Some. Files whose check number does not match (often fan-made) show a **!** and can be added anyway. |
 | **AUDIO** | Quick menu > GAME > AUDIO, for each game: ENHANCED (brighter, the default), FILTERED (softer), ORIGINAL (a plain buzzer tone; on Meets/On a match for the real toy's buzzer) or, for colour games, PIEZO (the Meets/On buzzer sound). |

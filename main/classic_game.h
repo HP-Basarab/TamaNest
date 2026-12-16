@@ -61,7 +61,10 @@ typedef struct {
     uint8_t clk;             /* CLS_CLK_* */
     uint8_t icons;           /* CLS_ICO_*: the order the toy lights its 8 icons in (built-in icon set) */
     uint8_t motion;          /* CLS_MOT_* */
+    uint32_t age;            /* CLS_AGE(ones, tens): RAM nibbles of the pet's age (decimal digits), 0 = not known */
 } ClsInfo;
+#define CLS_AGE(ones, tens) (0x80000000u | (uint32_t)(ones) | (uint32_t)(tens) << 12)
+#define CLS_AGE_NOTENS 0xFFF
 enum { CLS_ICO_TAMA = 0, CLS_ICO_DIGI, CLS_ICO_TAMA2, CLS_ICO_MORINO, CLS_ICO_OTCH, CLS_ICO_SANTA };
 
 uint32_t cls_crc32(const void *p, uint32_t n);
@@ -151,6 +154,17 @@ uint16_t cls_paper(void);
 /* a player's own skin (copied; NULL = the plain look): bg 128x128 RGB565 behind the dots with alpha (NULL = opaque),
  * icons[8][16] bit masks (bit 15 = left pixel) in the toy's order, top row then bottom row */
 void cls_set_skin(const uint16_t *bg, const uint8_t *alpha, const uint16_t (*icons)[16]);
+/* (2026-12-15) Connection V3 / Uratama: the skin's 10 icons as 20x20 masks (bit 0x80000 = left), NULL = built-in */
+void cls_set_skin_icons20(const uint32_t (*icons)[20]);
+/* the icon cells on the 128x128 picture (game px, x y w h; may reach past its edges): 8 (E0C6200 toys, Devilgotchi),
+ * 10 (V3, Uratama) or 0 (no skin icons); cls_icon_px = whether pixel (x, y) of icon k's cell is ink */
+int cls_icon_cells(int16_t (*cell)[4]);
+/* (2026-12-15) the dot matrix as last shown, shades 0 (off) .. 3, w x h dots into out (max bytes); 0 = this toy has
+ * none to look at (Pokemon mini, D-Power, Yasashii). cls_dot_colour = the colour of shade v (1..3). */
+int cls_dots(uint8_t *out, int max, int *w, int *h);
+uint16_t cls_dot_colour(int v);
+bool cls_icon_px(int k, int x, int y);
+int cls_pet_age(void);              /* the pet's age from the last snapshot (cls_snapshot), -1 = not known */
 /* keyed picture (a screen picture drawn at the panel's full resolution by the caller): background pixels come out
  * as CLS_KEY_BG, segments that are off as CLS_KEY_GH (the caller puts its picture / a darker copy there) */
 #define CLS_KEY_BG 0x0001

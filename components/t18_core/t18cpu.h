@@ -121,6 +121,8 @@ void arm7_load(arm7_t *c, const arm7_state_t *s);
 #ifdef T18_HLE_FILL
 extern uint32_t t18_hle_pc, t18_hle_n;   /* 1.7.4: the firmware's picture fill natively (t18hle.c) */
 int t18_hle_find(void);
+void t18_hle_find_others(void);                 /* (the other native routines, without the fill) */
+extern uint32_t t18_others_found;
 extern volatile uint32_t t18_hle_done;
 int t18_hle_busy(void);
 #endif

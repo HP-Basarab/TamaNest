@@ -1,3 +1,40 @@
+# TamaNest 1.10.0
+
+## New
+
+- **Classic pets in the menu:** CLASSIC TMGC now shows each classic's pet next to its name, like COLOUR TMGC, with
+  the pet's age for most Tamagotchis and the Digimon (AGE 3). The pet is found on the toy's own dots while you play,
+  so a game shows its pet after its next save. The loading screen shows it too, and SETTINGS > SCREEN > LOADING > PET
+  works for the classics as well.
+- **Classic families:** editions of the same classic (for example P1, P1 JAPAN and P1 EN) are grouped into one row,
+  like the colour games.
+- **CLOCK SYNC:** quick menu > GAME > CLOCK SYNC, for each game. ON (as before): the game's clock follows the
+  device's clock. OFF: the game keeps its own time, so a time you set in the game stays.
+- **English-patched Meets:** the Meets English patch now runs at full speed with fast saves, and a pet's name no longer
+  shows up before its speech bubble or on top of menus.
+- **FAST MENUS is faster:** the On's menus now open and scroll about as quickly as you can press, and closing a menu
+  with C goes straight back to the room (the toy normally waits half a second there). Only the menus are sped up:
+  the pet, walks, outings and games keep their normal speed.
+- **10-icon skins:** a skin's `icons.png` can now replace the 10 icons of Connection V3 and Uratama (two rows of five,
+  or one row of ten).
+
+## Improvements
+
+- **The COLOUR TMGC list opens quickly after a restart:** TamaNest remembers which ROMs it has already checked.
+- **Meets/On animations during big saves:** to get through a big save quickly (for example hatching after a marriage
+  or a MyMeets gift), TamaNest used to run the whole game faster, so an animation playing at the same time could look
+  sped up. Now only the writing of the save is quicker; the pet and its animations keep their normal speed.
+- **MyMeets gifts save faster when memory is short:** when Bluetooth has to borrow memory from TamaNest's fast Meets/On
+  engine, a gift's save used to slow right down. In that case it is now about 3 times faster. More work on this is on
+  the way, so that Bluetooth does not need to borrow at all.
+- **Classic toys use a little less battery** while their screen is off. Further battery improvements are being worked
+  on.
+
+## Known issue
+
+- **CHECK ONLINE after playing a Meets/On game** can restart TamaNest once (nothing is lost). Check again after the
+  restart. A fix is being worked on.
+
 # TamaNest 1.9.2
 
 ## Thank you, Rurounik

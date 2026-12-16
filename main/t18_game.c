@@ -31,6 +31,7 @@ static bool s_written;
 static uint32_t s_rom_fp;             /* fingerprint of the ROM's first block (saves belong to one ROM) */
 static uint8_t *s_snap; static uint32_t s_snap_len;
 static uint64_t s_hle_look;           /* next look for the native picture fill (master ticks) */
+static int s_hle_tries;               /* (2026-12-16) looks without a fill: the other native routines are looked for anyway */
 
 /* ---- the guest's flash ---- */
 static uint8_t *cow(uint32_t b)
@@ -196,6 +197,9 @@ static void raw_find(void)
         }
     }
 }
+/* FAST MENUS home tick shortcut (2026-12-16, find_home_tick below) */
+static uint32_t s_tick_timer, s_tick_flag;           /* guest addresses, 0 = not found */
+static uint64_t s_tick_since; static uint16_t s_tick_prev_t; static uint8_t s_tick_prev_f; static bool s_tick_valid;
 static int s_draw_mode = 2;
 static uint32_t s_fill_seen;                       /* t18_hle_done at the last picture taken */
 static uint64_t s_pic_cyc;                         /* when the last picture was taken (master ticks) */
@@ -225,6 +229,7 @@ static void present(void *u, uint32_t src, uint32_t len)
     if (s_lcd_src != src || s_lcd_len != len) frame_probe_reset();
     s_lcd_src = src; s_lcd_len = len;
     if (s_probe && s_draw_mode >= 2) return;
+    { int t18_hle_en(void); if (t18_hle_en()) return; }      /* (English patcher: finished fills only, fill_done_cb) */
     /* (2026-12-03, owner: the real On never shows half-drawn pictures) no picture in the middle of a full-screen redraw in
      * any mode; AUTHENTIC = every refresh otherwise, up to 60 a second like the real panel */
     if (t18_hle_busy()) return;                              /* mid-redraw */
@@ -300,8 +305,15 @@ static void frame_probe(void)
     s_probe_src = s_lcd_src; s_probe_len = len; s_probe_valid = true;
     s_probe_due = now + settle;
 }
+/* (2026-12-16) English-patched Meets: the patch's area routine (names in speech bubbles) writes finished colours
+ * straight into the picture between fills - on its own the name showed before its bubble and over menus opened while
+ * it was up. Like the Japanese firmware's colour numbers (capture), those writes are shown only with the next finished
+ * fill: every finished fill is the picture (no rate limit: the display task sends the latest), nothing else is. */
+static uint64_t s_fill_cyc;
 static void fill_done_cb(void)
 {
+    int t18_hle_en(void);
+    if (T && s_pic && s_lcd_src && t18_hle_en()) { s_fill_cyc = tg18_cycles(T); frame_probe_reset(); capture(s_lcd_src, s_lcd_len); return; }
     if (!T || !s_pic || !s_lcd_src || s_draw_mode >= 2) return;
     if (tg18_cycles(T) - s_pic_cyc < (uint64_t)T18G_HZ / (s_draw_mode == 0 ? 60u : 30u)) return;
     capture(s_lcd_src, s_lcd_len);
@@ -352,6 +364,10 @@ void t18g_param_wr(uint32_t off, uint32_t v, int n)
     if (!s_param || !t18_sram) return;
     uint32_t a = s_param - 0xF8000000u + off;
     for (int i = 0; i < n; i++) t18_sram_wr(a + (uint32_t)i, (v >> (8 * i)) & 0xFFu, 1);
+    {   void t18rec_ble(int type, const uint8_t *d, int n);   /* (session recorder, main.c: the replay writes the same) */
+        const uint32_t g = a + 0xF8000000u; uint8_t d[8] = { (uint8_t)g, (uint8_t)(g >> 8), (uint8_t)(g >> 16), (uint8_t)(g >> 24) };
+        for (int i = 0; i < n && i < 4; i++) d[4 + i] = (uint8_t)(v >> (8 * i));
+        t18rec_ble(3, d, 4 + (n < 4 ? n : 4)); }
 }
 
 bool t18g_open(const uint8_t *const blk[128], void *state_mem)
@@ -381,7 +397,7 @@ bool t18g_open(const uint8_t *const blk[128], void *state_mem)
     t18_hle_pc = 1u;                                  /* look for the picture fill again (another ROM) */
     t18_raw_pc = 1u; t18_raw_n = 0; memset(t18_raw_v, 0, sizeof t18_raw_v); s_raw_seen = 0; s_raw_look = 0; s_lcd_src = 0; s_pic_cyc = 0;
     tg18_set_cpu_k(T, 4);
-    s_hle_look = 0; s_pic_new = false; s_clock_set = false; s_written = false;
+    s_hle_look = 0; s_hle_tries = 0; s_pic_new = false; s_clock_set = false; s_written = false; s_tick_timer = 0; s_tick_valid = false;
     return true;
 }
 
@@ -397,19 +413,96 @@ void t18g_close(void)
     free(s_snap); s_snap = NULL; s_snap_len = 0;
 }
 
-void t18g_reset(void) { if (T) { frame_probe_reset(); s_lcd_src = 0; s_pic_cyc = 0; s_pic_new = false; tg18_reset(T); extern uint32_t t18_hle_pc; t18_hle_pc = 1u; s_hle_look = 0; t18_raw_pc = 1u; t18_raw_n = 0; s_raw_look = 0; } }
+void t18g_reset(void) { s_tick_timer = 0; s_tick_valid = false; if (T) { frame_probe_reset(); s_lcd_src = 0; s_pic_cyc = 0; s_pic_new = false; tg18_reset(T); extern uint32_t t18_hle_pc; t18_hle_pc = 1u; s_hle_look = 0; s_hle_tries = 0; t18_raw_pc = 1u; t18_raw_n = 0; s_raw_look = 0; } }
+
+/* (2026-12-16) FAST MENUS: the home screen's half-second tick. The firmware's timer routine (RAM, found by its code) counts a
+ * one-shot timer (u16, ms, taken down in 100 ms steps) and sets bit 0x20 of a flag byte when it runs out; the home loop draws
+ * and animates on that tick and starts the timer again (500 ms). Coming back to the home screen (closing the icon menu with C,
+ * leaving a list...) the loop starts the timer anew, so the room appears only ~0.5 s later - on the real toy too. With FAST
+ * MENUS, right after a button press, that first wait is skipped: the tick is given at once, as the timer would when it ran
+ * out. Recognised by its signature: the tick had stayed unused for >= 400 ms (the loop was away in a menu; a tick picked up late during a redraw waits < 0.4 s) and the timer is
+ * started again. Same code and layout in every Meets/On/Some ROM checked (Sanrio at other addresses). */
+static void find_home_tick(void)
+{
+    static const uint16_t PAT[] = { 0x4b10, 0x881b, 0x2b00, 0xd018, 0x4a0f, 0x8812, 0x2a63, 0xd917, 0x2b64, 0xd906, 0x3b64,
+        0x041b, 0x0c1b, 0x4a0a, 0x8013, 0xd108, 0xe002, 0x2200, 0x4b07, 0x801a, 0x4a08, 0x7813, 0x2120, 0x430b, 0x7013 };
+    s_tick_timer = s_tick_flag = 0; s_tick_valid = false;
+    if (!t18_sram) return;
+    uint32_t hit = 0; int n = 0;
+    for (uint32_t o = 0; o + sizeof PAT + 0x40 <= T18_SRAM_SIZE; o += 2)
+        if (!memcmp(t18_sram + o, PAT, sizeof PAT)) { hit = o; n++; }
+    if (n != 1) return;
+    const uint32_t lt = ((hit + 4) & ~3u) + 0x40, lf = ((hit + 0x28 + 4) & ~3u) + 0x20;
+    uint32_t t, f; memcpy(&t, t18_sram + lt, 4); memcpy(&f, t18_sram + lf, 4);
+    if (t - 0xF8000000u >= T18_SRAM_SIZE - 1 || f - 0xF8000000u >= T18_SRAM_SIZE || (t & 1)) return;
+    s_tick_timer = t; s_tick_flag = f;
+}
+bool t18g_home_shortcut(bool armed)
+{
+    if (!T || !s_tick_timer) return false;
+    const uint32_t ot = s_tick_timer - 0xF8000000u, of = s_tick_flag - 0xF8000000u;
+    const uint16_t tm = (uint16_t)(t18_sram[ot] | t18_sram[ot + 1] << 8);
+    const uint8_t fl = t18_sram[of] & 0x20u;
+    const uint64_t now = tg18_cycles(T);
+    bool done = false;
+    if (s_tick_valid) {
+        if (fl && !s_tick_prev_f) s_tick_since = now;
+        if (armed && s_tick_prev_t == 0 && tm != 0 && !fl && s_tick_prev_f && now - s_tick_since >= (uint64_t)T18G_HZ * 4u / 10u) {
+            t18_sram[ot] = 0; t18_sram[ot + 1] = 0; t18_sram[of] |= 0x20u;
+            void t18rec_ble(int type, const uint8_t *d, int n);   /* (session recorder: the replay does the same) */
+            const uint8_t d1[6] = { (uint8_t)s_tick_timer, (uint8_t)(s_tick_timer >> 8), (uint8_t)(s_tick_timer >> 16), (uint8_t)(s_tick_timer >> 24), 0, 0 };
+            const uint8_t d2[5] = { (uint8_t)s_tick_flag, (uint8_t)(s_tick_flag >> 8), (uint8_t)(s_tick_flag >> 16), (uint8_t)(s_tick_flag >> 24), t18_sram[of] };
+            t18rec_ble(3, d1, 6); t18rec_ble(3, d2, 5);
+            done = true;
+        }
+    }
+    s_tick_valid = true;
+    s_tick_prev_t = done ? 0 : tm; s_tick_prev_f = done ? 0x20u : fl;
+    if (done) s_tick_since = now;
+    return done;
+}
+
+/* (2026-12-16) which native routines this firmware got (a missing one = that part runs interpreted) */
+static void natives_log(void)
+{
+    find_home_tick();
+    if (s_tick_timer) ESP_LOGI(TAG, "T18: home tick timer at %08lx, flag at %08lx (FAST MENUS shortcut)", (unsigned long)s_tick_timer, (unsigned long)s_tick_flag);
+    else ESP_LOGW(TAG, "T18: home tick timer not found (FAST MENUS: no shortcut back to the home screen)");
+    extern uint32_t t18_hle_pc, t18_memo_pc, t18_fp_pc, t18_lf_gb, t18_lf_c4, t18_spi_pc, t18_sx_pc, t18_mc_pc;   /* (t18_core: T18_XJIT, T18_LEAF) */
+    ESP_LOGI(TAG, "T18 natives: fill %s | polling memo %s | flash program %s, byte loop %s, send/receive %s, copy %s | leaves %s %s",
+             t18_hle_pc != 1u ? "yes" : "NO", t18_memo_pc ? "yes" : "no", t18_fp_pc ? "yes" : "NO", t18_spi_pc ? "yes" : "no",
+             t18_sx_pc ? "yes" : "no", t18_mc_pc ? "yes" : "no", t18_lf_gb ? "yes" : "-", t18_lf_c4 ? "yes" : "-");
+}
 
 void t18g_run_us(uint32_t us, int mask)
 {
     if (!T) return;
     extern uint32_t t18_hle_pc;
-    int t18_hle_find(void);
+    int t18_hle_find(void); void t18_hle_find_others(void);
     /* the firmware's picture fill runs natively once found (it copies it into its RAM after start-up) */
-    if (t18_hle_pc == 1u && tg18_cycles(T) >= s_hle_look) { s_hle_look = tg18_cycles(T) + T18G_HZ / 2; if (t18_hle_find()) ESP_LOGI(TAG, "T18: native picture fill at 0x%08lx", (unsigned long)t18_hle_pc); }
+    if (t18_hle_pc == 1u && tg18_cycles(T) >= s_hle_look) {
+        s_hle_look = tg18_cycles(T) + T18G_HZ / 2;
+        if (t18_hle_find()) { ESP_LOGI(TAG, "T18: native picture fill at 0x%08lx", (unsigned long)t18_hle_pc); natives_log(); }
+        else if (++s_hle_tries == 6 || s_hle_tries == 20) {   /* 3 s / 10 s: a patched drawing routine - the rest natively anyway */
+            t18_hle_find_others();
+            ESP_LOGW(TAG, "T18: picture fill NOT recognised (patched firmware?) - drawing runs slower");
+            natives_log();
+        }
+    }
     if (t18_raw_pc == 1u && tg18_cycles(T) >= s_raw_look) { s_raw_look = tg18_cycles(T) + T18G_HZ; raw_find(); }
     tg18_set_buttons(T, mask);
     uint64_t i0 = s_draw_mode >= 2 && !s_probe ? tg18_cpu(T)->idle_cycles : 0;
     tg18_run_us(T, us);
+    {   int t18_hle_en(void);
+        if (t18_hle_en()) {                         /* (English patcher: finished fills only; a scene without fills for 3 s
+                                                     * - none seen - still gets its picture) */
+            if (s_pic && s_lcd_src && tg18_cycles(T) - s_fill_cyc > (uint64_t)T18G_HZ * 3u && tg18_cycles(T) - s_pic_cyc > (uint64_t)T18G_HZ * 3u) {
+                int t18_hle_busy(void);
+                if (!t18_hle_busy()) capture(s_lcd_src, s_lcd_len);
+            }
+            return;
+        }
+    }
     /* SMOOTH: the picture when the game waits (>= 25% of this step idle), at most ~30 per second */
     if (s_probe && s_draw_mode >= 2) frame_probe();
     else if (s_draw_mode >= 2 && s_lcd_src && s_pic && (tg18_cpu(T)->idle_cycles - i0) * 4 > (uint64_t)us * (T18G_HZ / 1000000u)
