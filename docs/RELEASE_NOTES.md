@@ -1,3 +1,36 @@
+# TamaNest 1.11.0
+
+## Thank you, Rurounik
+
+EZGROW for Plus Color, iD, iD L, P's, 4U and 4U+, VIRTUAL DEKA and the Devilgotchi's EZTOOLS are **Rurounik**'s
+work. I brought them into TamaNest and tested them. Thank you, Rurounik!
+
+## New
+
+- **EZGROW** (quick menu > EZTOOLS): your pet grows to its next stage now. TamaNest only brings the moment forward;
+  the game evolves the pet itself, with its own animation. Works for Plus Color, Hexagontchi, iD, iD Lovely
+  Melody, iD L (incl. 15th Anniversary and Princess Spacy), P's English, 4U, 4U+ English and Meets/On/Some. On
+  Meets/On/Some, TamaNest asks the game itself whether the pet is asleep,
+  and if it is, EZGROW waits for another time.
+- **VIRTUAL DEKA** (quick menu > EZTOOLS): donate 1000 Gotchi Points to the Big Heart Tamagotchi for the
+  Magokorotchi item. For Plus Color, Hexagontchi, iD, iD Lovely Melody and iD L (incl. 15th Anniversary and Princess
+  Spacy).
+- **Devilgotchi EZTOOLS:** EZCARE and EZGROW for the Devilgotchi.
+- **Battery percentage while playing:** quick menu > BORDER > BATTERY: OFF, ICON or ICON+%.
+- **5% steps** for SOUND and BRIGHTNESS (SOUND now goes down to 5%).
+- **DARK MODE** (SETTINGS > SCREEN): dark menus, in every menu colour.
+- **DLC pictures:** ADD FROM SD shows a picture of each item, and B on an item opens a page with a big picture,
+  its name and what it is. The lists of installed items show pictures and names too.
+
+## Improvements
+
+- **Wi-Fi and MyMeets after a Meets/On game:** TamaNest now keeps more memory free, so CHECK ONLINE no longer
+  restarts TamaNest after a Meets/On game, and MyMeets gifts save at full speed.
+- **Meets/On "CANNOT LOAD SAVE":** when the ROM store was full, a Meets/On game could run short of memory and refuse
+  its save (the save itself was never harmed). It now goes into the ROM store instead (the first start after that
+  takes a little longer).
+- **Walking pet:** the P's loading-screen pet no longer mixes in pictures of its earlier stages.
+
 # TamaNest 1.10.0
 
 ## New
