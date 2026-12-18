@@ -172,8 +172,9 @@ esp_err_t bsp_display_brightness_set(int pct)
     /* a gentle curve: TamaNest's low settings (10-40 %) stay readable on this LCD */
     uint32_t duty = pct ? (uint32_t)(40 + pct * 983 / 100) : 0;
     /* (Rurounik R04, owner's request 2026-12-11) dimmer low settings: 10-30 % a third, 40-60 % half; 70-100 % unchanged */
-    if (pct == 10 || pct == 20 || pct == 30) duty = (duty + 1u) / 3u;
-    else if (pct == 40 || pct == 50 || pct == 60) duty = (duty + 1u) / 2u;
+    /* (2026-12-18: 5% steps - by range, so 5..30 % a third and 35..60 % half; stays in order) */
+    if (pct <= 30) duty = (duty + 1u) / 3u;
+    else if (pct <= 60) duty = (duty + 1u) / 2u;
     ledc_set_duty(BL_MODE, BL_CH, duty);
     return ledc_update_duty(BL_MODE, BL_CH);
 }

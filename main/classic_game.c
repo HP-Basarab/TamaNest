@@ -767,6 +767,11 @@ static void dv_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsig
 }
 void cls_devil_menu(void) { if (s_dv) devil_menu_key(s_dv); }
 bool cls_take_exit(void) { const bool e = s_dvexit; s_dvexit = false; return e; }
+/* Devilgotchi EZTOOLS (Rurounik's devil_eztools.h): 1 = EZCARE, 2 = EZGROW (the next native evolution minute);
+ * false when the game is not quietly in its room. Emulator task only. */
+bool cls_devil_ez(unsigned cmd) { return s_dv && devil_eztools(s_dv, cmd); }
+bool cls_is_devil(void) { return s_dv != NULL; }
+const uint8_t *cls_devil_ram(void) { return s_dv ? devil_ram(s_dv) : NULL; }
 uint32_t cls_dp_card_window(void) { return s_dp ? s_dp_window : 0; }
 bool cls_dp_reader(void) { return s_dp && s_dp_reader; }
 static void dp_run_us_keys(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz))

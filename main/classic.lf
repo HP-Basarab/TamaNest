@@ -12,3 +12,4 @@ entries:
     vintage_uracpu (extram_bss)
     devil_bridge (extram_bss)
     cls_pet (extram_bss)
+    v3cpu (extram_bss)

@@ -187,6 +187,9 @@ bool cls_clock_follow(int board, int *was);
 void cls_clock_follow_reset(void);
 void cls_devil_menu(void);        /* Devilgotchi: the game's own menu key (the phone game's menu soft key) */
 bool cls_take_exit(void);         /* Devilgotchi asked to leave the game (true once) */
+bool cls_devil_ez(unsigned cmd);  /* Devilgotchi EZTOOLS: 1 care, 2 grow (emulator task) */
+bool cls_is_devil(void);
+const uint8_t *cls_devil_ram(void);   /* (tests) */
 void cls_clock_date(int month, int day, int year);    /* board date for clocks that keep one (V3, T7, Santaclautchi); 0 = unknown */
 
 uint32_t cls_snapshot_crc(void);                     /* (Friends) CRC of the copied state, as the .sav stores it */

@@ -23,6 +23,8 @@ static const char *TAG = "TamaNest";
 /* main.c: lend the translator's fast memory to Bluetooth when it does not start without it, and take it back */
 bool t18_bt_lend_memory(void);
 void t18_bt_unlend_memory(void);
+bool t18_bt_shrink_memory(void);
+void t18_bt_unshrink_memory(void);
 #define BT_NEED_FREE (44 * 1024)               /* internal RAM free before a start without lending (start took ~28 KB) */
 
 #define RX_N 1024u          /* phone -> game: up to 60 bytes per write (MyMeets sends 20-byte chunks ~15 ms apart) */
@@ -40,7 +42,7 @@ static uint8_t s_own_addr;
 static volatile int s_state;                       /* 0 off, 1 on, 2 stopping (link closing), 3 starting, 4 stopped (helper done) */
 static volatile int s_busy, s_start_ok;           /* (the helper task switches Bluetooth on / off: the emulator never waits for it) */
 static int s_game_conn;                            /* what the game was told */
-static bool s_lent;
+static bool s_lent, s_shrunk;   /* (translator memory lent / its extra pieces given back while Bluetooth is on) */
 static int64_t s_retry_at, s_off_since, s_stop_at;
 
 bool t18ble_on(void) { return s_state != 0; }
@@ -200,6 +202,7 @@ void t18ble_stop_now(void)
     }
     s_state = 0;
     if (s_lent) { t18_bt_unlend_memory(); s_lent = false; }
+    if (s_shrunk) { t18_bt_unshrink_memory(); s_shrunk = false; }
 }
 
 void t18ble_service(void)
@@ -211,6 +214,13 @@ void t18ble_service(void)
         if (disc && now >= s_retry_at) {
             /* Bluetooth needs ~30 KB of internal RAM: when that is short, borrow the translator's memory first instead
              * of letting the start fail half-way (2026-12-07: a failed start could take TamaNest down) */
+            /* (2026-12-16) first the translator's extra pieces (it keeps running in its main block), the main block only
+             * if that is still not enough */
+            if (!s_lent && !s_shrunk && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < BT_NEED_FREE && t18_bt_shrink_memory()) {
+                s_shrunk = true;
+                ESP_LOGI(TAG, "MyMeets: translator gave back its extra pieces before Bluetooth starts (internal RAM free %u)",
+                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            }
             if (!s_lent && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < BT_NEED_FREE && t18_bt_lend_memory()) {
                 s_lent = true;
                 ESP_LOGI(TAG, "MyMeets: internal RAM short - translator memory lent before Bluetooth starts");
@@ -223,7 +233,7 @@ void t18ble_service(void)
         if (s_start_ok) { s_state = 1; return; }
         s_state = 0;
         if (!s_lent && t18_bt_lend_memory()) { s_lent = true; s_retry_at = now; }   /* not enough fast memory: the translator's, then again */
-        else { s_retry_at = now + 2000000; if (s_lent) { t18_bt_unlend_memory(); s_lent = false; } }
+        else { s_retry_at = now + 2000000; if (s_lent) { t18_bt_unlend_memory(); s_lent = false; } if (s_shrunk) { t18_bt_unshrink_memory(); s_shrunk = false; } }
         return;
     }
     if (s_state == 2) {
@@ -236,6 +246,7 @@ void t18ble_service(void)
     if (s_state == 4) {                            /* off: the memory back */
         s_state = 0;
         if (s_lent) { t18_bt_unlend_memory(); s_lent = false; }
+        if (s_shrunk) { t18_bt_unshrink_memory(); s_shrunk = false; }
         return;
     }
     /* the game learns of a phone when it connects (before it subscribes, as with the real module) */
