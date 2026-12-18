@@ -35,6 +35,7 @@ bool devil_visual_ready(const devil_session *d);
 const uint32_t *devil_rows(const devil_session *d);
 uint8_t devil_icons(const devil_session *d);
 uint8_t devil_pitch(const devil_session *d);
+bool devil_eztools(devil_session *d,unsigned cmd);
 bool devil_fault(const devil_session *d);
 unsigned devil_pc(const devil_session *d);
 unsigned devil_opcode(const devil_session *d);
