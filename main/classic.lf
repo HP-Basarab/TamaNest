@@ -13,3 +13,4 @@ entries:
     devil_bridge (extram_bss)
     cls_pet (extram_bss)
     v3cpu (extram_bss)
+    tn4u_ble (extram_bss)

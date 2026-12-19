@@ -25,6 +25,7 @@
 #include "skin_img.h"
 #include "jpg_thumb.h"
 #include "t18_ble.h"
+#include "tn4u_ble.h"                       /* (Rurounik: 4U/4U+ NFC over Bluetooth, BUMP) */
 #include <strings.h>
 #include <unistd.h>
 #include "freertos/FreeRTOS.h"
@@ -389,6 +390,7 @@ static volatile bool s_chime_req;                  /* play the Tamagotchi "selec
 #define IC_THEME    "\x8e"   /* SETTINGS > SCREEN > MENU COLOUR: paint palette (2026-12-06) */
 #define IC_AUDIO    "\x90"   /* quick menu > AUDIO: two beamed notes (2026-12-08) */
 #define IC_PALETTE  "\x91"   /* quick menu > PALETTE (classics): paint brush (2026-12-08) */
+#define IC_NFC "\x95"        /* quick menu > GAME > BUMP (4U / 4U+): contactless waves (2026-12-19) */
 #define IC_MOON "\x94"       /* SETTINGS > SCREEN > DARK MODE: a crescent moon (2026-12-18) */
 #define IC_CHILD "\x93"      /* a setting that belongs to the one above (INTENSITY under LCD EFFECT): a down-right arrow (2026-12-15) */
 #define IC_PICSHELL "\x92"   /* quick menu > BORDER > CUSTOM SHELLS: a framed picture (2026-12-14) */
@@ -799,7 +801,7 @@ static void vlcd_frame(int x, int y, int w, int h, uint8_t c)
 static void vlcd_text(int x, int y, const char *s, uint8_t c)
 {
     /* little icons for menu items (8x8), as control characters - see the IC_ names (2026-11-22) */
-    static const uint8_t ICONS[51][8] = {
+    static const uint8_t ICONS[52][8] = {
         { 0x18, 0x7E, 0x66, 0xC3, 0xC3, 0x66, 0x7E, 0x18 },   /* \x01 cog: ring with teeth, round hole */
         { 0x3C, 0x42, 0xBD, 0xA5, 0xBD, 0x81, 0x5A, 0x3C },   /* \x02 egg with a screen and a button */
         { 0x18, 0x42, 0x3C, 0xBD, 0xBD, 0x3C, 0x42, 0x18 },   /* \x03 brightness: sun */
@@ -851,11 +853,12 @@ static void vlcd_text(int x, int y, const char *s, uint8_t c)
         { 0xFF, 0x81, 0x85, 0x81, 0x91, 0xA9, 0xC5, 0xFF },   /* \x92 CUSTOM SHELLS: framed picture (sun, hills) */
         { 0x40, 0x40, 0x40, 0x44, 0x7E, 0x04, 0x00, 0x00 },   /* \x93 child setting: down, then right (INTENSITY under LCD EFFECT) */
         { 0x3C, 0x70, 0xE0, 0xE0, 0xE0, 0x70, 0x3C, 0x00 },   /* \x94 DARK MODE: crescent moon */
+        { 0x02, 0x09, 0x25, 0xD5, 0xD5, 0x25, 0x09, 0x02 },   /* \x95 BUMP (4U): contactless waves */
     };
     for (; *s; s++, x += 8) {
         unsigned ch = (unsigned char)*s;
         const uint8_t *g;
-        int ic = ch >= 1 && ch < 10 ? (int)ch - 1 : ch >= 11 && ch < 13 ? (int)ch - 2 : ch >= 14 && ch < 32 ? (int)ch - 3 : ch == 127 ? 29 : ch == 128 ? 30 : ch == 129 ? 31 : ch == 130 ? 32 : ch == 131 ? 33 : ch == 132 ? 34 : ch == 133 ? 35 : ch >= 134 && ch <= 148 ? (int)ch - 98 : -1;   /* (extend the end when an icon is added) */
+        int ic = ch >= 1 && ch < 10 ? (int)ch - 1 : ch >= 11 && ch < 13 ? (int)ch - 2 : ch >= 14 && ch < 32 ? (int)ch - 3 : ch == 127 ? 29 : ch == 128 ? 30 : ch == 129 ? 31 : ch == 130 ? 32 : ch == 131 ? 33 : ch == 132 ? 34 : ch == 133 ? 35 : ch >= 134 && ch <= 149 ? (int)ch - 98 : -1;   /* (extend the end when an icon is added) */
         if (ic >= 0 && ic < (int)(sizeof ICONS / sizeof ICONS[0])) g = ICONS[ic];
         else { if (ch < 32 || ch > 127) ch = '?'; g = font_menu[ch - 32]; }
         for (int r = 0; r < 8; r++)
@@ -915,7 +918,7 @@ static void low_power(bool on);
 static volatile int s_time_warp = 1;               /* GAME SPEED (EXTRAS, in a game): game time runs this many times faster; reset on game start */
 static void screen_menu(bool in_game);
 static void border_menu(void);
-static void game_menu(void);
+static bool game_menu(void);
 static bool s_pm_on[3];                           /* held or not (the locks count, so never take one twice) */
 static inline void pm_hold(esp_pm_lock_handle_t l, bool on)
 {
@@ -4124,6 +4127,8 @@ static void prof_report(void)
 /* ------------------------------------------------------------------------------------------------ */
 #define SAVE_MAGIC   0x31534C54u                   /* "TLS1" */
 #define SAVE_EVERY_S 300                           /* periodic save while playing */
+#define SAVE_ASLEEP_S 3600                         /* (2026-12-19) ... while the game's screen is off: little changes then,
+                                                    * and the board clock gives the game the time that passed */
 typedef struct { uint32_t magic, emu_size, ovl_slots, ovl_size, gram_bytes; } SaveHdr;
 #define SAVE_POOL_BYTES ((size_t)OVL_SLOTS * OVL_SIZE)
 #define SAVE_GRAM_BYTES ((size_t)GRAM_W * GRAM_H * 2)
@@ -5289,7 +5294,8 @@ static void color_grow_arm_job(void *arg)
     if (color_grow_state()!=CG_IDLE || !r18_grow_threshold(p,stage) ||
         mem_read8(s_emu,p->stage)!=stage || s_time_warp!=1 ||
         !r18_grow_code_ok(s_emu,p) ||
-        (p->rv!=0x024c680au && !r18_grow_home(s_emu,p))) {
+        (p->rv!=0x024c680au && !r18_grow_home(s_emu,p)) ||
+        (s_emu->dev.nfc_pn512 && tn4u_ble_busy())) {
         ESP_LOGW(TAG,"[EZGROW R41] arm refused: vector=%08lx fp=%08lx stage=%d state=%d",
                  (unsigned long)rv,(unsigned long)fp,stage,color_grow_state());
         return;
@@ -5312,7 +5318,8 @@ static void color_grow_step(void)
     }
     if (state==CG_ARMED) {
         if (now>=cg_deadline) { ESP_LOGW(TAG,"EZGROW Color: home room not ready"); color_grow_set_state(CG_IDLE); return; }
-        if (s_vlcd_direct || !s_present_on || s_emu->btn_mask || s_time_warp!=1) return;
+        if (s_vlcd_direct || !s_present_on || s_emu->btn_mask || s_time_warp!=1 ||
+            (s_emu->dev.nfc_pn512 && tn4u_ble_busy())) return;
         const R18GrowProfile *p=cg_armed_profile;
         if (!p || !r18_grow_fire(s_emu,p,cg_stage,&cg_tx)) return;
         ESP_LOGI(TAG,"EZGROW Color: stage %d -> %d, age %u -> %u, phase %u -> 59",
@@ -5369,6 +5376,7 @@ static void emu_task(void *arg)
 
     while (s_emu_running) {
         int64_t now = esp_timer_get_time();
+        if (s_emu->dev.nfc_pn512) tn4u_ble_service(s_emu, now);   /* (4U NFC: Bluetooth link, BUMP) */
         owed += (now - last) * 1000 * s_time_warp;
         if (s_tr_t0 && owed / 1000 > s_tr_behind_max) { s_tr_behind_max = (int32_t)(owed / 1000); s_tr_behind_at = (int32_t)((now - s_tr_t0) / 1000); }
 #if TL_DEVLOG
@@ -5378,6 +5386,15 @@ static void emu_task(void *arg)
         /* The game works in bursts (drawing a screen) with rests between. Lag from a burst is caught up in
          * the following rest, so the game clock keeps real time. Only beyond 2 s of lag do we give up. */
         if (owed > 2000000000LL) owed = 2000000000LL;
+        /* (2026-12-19) Lag is no longer raced through while the game's screen is on: catching up a second of lag
+         * flat out showed as fast-forward (the walk to a 4U BUMP visit, the moments after a 4U card was saved).
+         * Beyond 250 ms (100 ms during a 4U BUMP) the rest is dropped, but the game's clock still moves on (its
+         * seconds come from guest milliseconds). While the pet sleeps (screen off) the naps' lag is caught up as before. */
+        const int64_t lag_max = (s_emu->dev.nfc_pn512 && tn4u_ble_busy()) ? 100000000LL : 250000000LL;
+        if (owed > lag_max && !s_pet_asleep && s_emu->lcd.disp_on && s_emu->lcd.sleep_out) {
+            gns += (uint64_t)(owed - lag_max); owed = lag_max;
+            while (gns >= next_ms) { periph_rtc_ms(s_emu); next_ms += 1000000; }
+        }
 
         if (owed > 0) {
             pm_hold(s_pm_emu, true);
@@ -5732,7 +5749,8 @@ static void emu_task(void *arg)
         /* Caught up: sleep a tick. Still behind: keep going, only yielding briefly now and then so the
          * idle task (watchdog) gets to run. */
         static int64_t last_nap;
-        if (s_pet_asleep && s_emu->halted && owed < 2000000LL && (s_btn_mask & (uint8_t)~s_btn_hide) == s_emu->btn_mask && !s_pulse_keys) {
+        if (s_pet_asleep && s_emu->halted && owed < 2000000LL && (s_btn_mask & (uint8_t)~s_btn_hide) == s_emu->btn_mask && !s_pulse_keys &&
+            (!s_emu->dev.nfc_pn512 || !tn4u_ble_busy())) {
             /* the pet sleeps: nap until the game's next timer event or clock second (light sleep in between);
              * a key press wakes us early (ui task notifies) */
             uint32_t hz = guest_mclk(s_emu);
@@ -7114,6 +7132,7 @@ static bool game_start(const char *filename)
     tc_flash_hook = flash_hook; s_fs.state = 0;
     tc_lcd_row_hook = lcd_row_hook;
 
+    if (s_emu->dev.nfc_pn512) { char tp[160]; rom_path(tp, sizeof tp, filename); tn4u_ble_begin(s_emu, tp); }
     s_btn_mask = 0;
     s_emu_hold = true;                             /* (2026-12-16) the task first, held: its 16 KB stack before the screen strips */
     s_emu_running = true;
@@ -7135,6 +7154,7 @@ static void game_stop(void)
     while (s_presenting) vTaskDelay(pdMS_TO_TICKS(2));
     s_emu_running = false;
     while (s_emu_task_alive) vTaskDelay(pdMS_TO_TICKS(5));
+    if (s_emu && !s_t18 && !s_cls && s_emu->dev.nfc_pn512) tn4u_ble_end();
     s_game_hz = 0;
     s_audio_mode = CL_AUDIO_ORIGINAL;             /* (menus keep TamaNest's own sound) */
     tc_io_write_hook = NULL;
@@ -7575,6 +7595,11 @@ static void game_loop_run(void)
             if (wake_press_t) { ESP_LOGI(TAG, "Wake press: screen on %d ms after the press (key %s)", (int)((now - wake_press_t) / 1000), (s_keys & wake_keys) ? "still held" : "released"); wake_press_t = 0; }
             wake_keys = 0;
         }
+        if (s_emu && !s_t18 && !s_cls && s_emu->dev.nfc_pn512) {   /* (4U: C stops a Bluetooth link) */
+            static uint8_t tn4u_last_keys;
+            if ((s_keys & 4) && !(tn4u_last_keys & 4) && tn4u_ble_busy()) tn4u_ble_cancel();
+            tn4u_last_keys = s_keys;
+        }
         uint8_t keys_game = s_keys;   /* the game decides itself (real device: the waking press is not a game press) */
         qm_hold &= s_keys;                                /* keys still held from the quick menu: not for the game */
         keys_game &= (uint8_t)~qm_hold;
@@ -7924,7 +7949,7 @@ static void game_loop_run(void)
             }
         }
 #endif
-        if (now - last_save >= SAVE_EVERY_S * 1000000LL && !s_autotest) {   /* periodic save: snapshot between run chunks */
+        if (now - last_save >= (s_pet_asleep ? SAVE_ASLEEP_S : SAVE_EVERY_S) * 1000000LL && !s_autotest) {   /* periodic save: snapshot between run chunks */
             /* (2026-12-18) wake the emulator for it: while the pet slept the emulator naps up to 0.5-1 s and the old
              * 200 ms wait nearly always missed it - an On asleep for 20 h saved once. Missed -> tried again in 10 s. */
             last_save = now;
@@ -7932,7 +7957,7 @@ static void game_loop_run(void)
             for (int i = 0; i < 200 && !s_snap_done; i++) { if (s_emu_task_h) xTaskNotifyGive(s_emu_task_h); vTaskDelay(pdMS_TO_TICKS(5)); }
             s_snap_req = false;
             if (s_snap_done) save_write_snap(s_game_file);
-            else { last_save = now - (SAVE_EVERY_S - 10) * 1000000LL; ESP_LOGW(TAG, "Periodic save: the emulator did not answer - trying again in 10 s"); }
+            else { last_save = now - ((s_pet_asleep ? SAVE_ASLEEP_S : SAVE_EVERY_S) - 10) * 1000000LL; ESP_LOGW(TAG, "Periodic save: the emulator did not answer - trying again in 10 s"); }
         }
         {   /* asleep: look at the keys once a second, but a key interrupt wakes us at once; after a key, 10 ms
              * polling for a second so the press is seen (debounce needs two reads) */
@@ -10411,6 +10436,7 @@ static void game_restart(void)
     s_emu_running = false;
     while (s_emu_task_alive) vTaskDelay(pdMS_TO_TICKS(5));
     Emu *e = s_emu;
+    if (e->dev.nfc_pn512) tn4u_ble_end();
     Overlay ovl = e->ovl;
     uint32_t ovl_blk[4], pg_blk[4];
     static EXT_RAM_BSS_ATTR uint8_t pg_map[1024];
@@ -10435,6 +10461,7 @@ static void game_restart(void)
     s_ready_new = false;
     xSemaphoreGive(s_ready_mtx);
     ESP_LOGW(TAG, "RESTART ROM (flash kept)");
+    if (e->dev.nfc_pn512) { char tp[160]; rom_path(tp, sizeof tp, s_game_file); tn4u_ble_begin(e, tp); }
     s_emu_running = true;
     s_emu_task_alive = true;
     emu_task_create(emu_task, "paramix_task", 16384);
@@ -11731,6 +11758,20 @@ static void devil_ez_job(void *a)
 
 /* EZTOOLS (quick menu): EZGOTCHI points, EZCARE, EZGROW (Rurounik R16/R18: one native evolution), VIRTUAL DEKA.
  * true = close the quick menu (an evolution or the game's own screen should be seen). */
+/* classic EZTOOLS in the emulator task; Uratama asks to wait while its C-hold room animation plays (up to 15 s) */
+static struct { unsigned cmd; uint32_t v; int r; } s_clsez;
+static void cls_ez_job(void *a) { (void)a; s_clsez.r = cls_ez(s_clsez.cmd, &s_clsez.v); }
+static bool cls_ez_run(unsigned cmd, uint32_t v)
+{
+    const int64_t t0 = esp_timer_get_time();
+    do {
+        s_clsez.cmd = cmd; s_clsez.v = v; s_clsez.r = 0;
+        if (!emu_call(cls_ez_job, NULL)) return false;
+        if (s_clsez.r != -1) return s_clsez.r == 1;
+        vTaskDelay(pdMS_TO_TICKS(100));
+    } while (esp_timer_get_time() - t0 < 15000000);
+    return false;
+}
 static bool pet_tools_menu(void)
 {
     int sel = 0;
@@ -11749,6 +11790,44 @@ static bool pet_tools_menu(void)
             }
             if (r == 1) { ESP_LOGI(TAG, "Devilgotchi EZGROW: its next evolution at the next minute"); return true; }
             ESP_LOGI(TAG, "Devilgotchi EZCARE"); done = true;
+        }
+    }
+    if (s_cls && cls_ez_tools()) {                /* other classics (Rurounik's R45 classic EZTOOLS, exact dumps only) */
+        const int t = cls_ez_tools();
+        while (1) {
+            char gp[24], v[12]; const char *items[3]; int ids[3], n = 0;
+            uint32_t pts = 0;
+            if (t & CLS_EZ_POINTS) {
+                s_clsez.cmd = CLS_EZC_READ; s_clsez.v = 0;
+                if (emu_call(cls_ez_job, NULL) && s_clsez.r == 1) pts = s_clsez.v;
+                snprintf(v, sizeof v, "%lu", (unsigned long)pts);
+                list_item(gp, sizeof gp, IC_COIN " EZGOTCHI", v);
+                items[n] = gp; ids[n++] = 0;
+            }
+            items[n] = done ? IC_HEART " EZCARE: DONE" : IC_HEART " EZCARE"; ids[n++] = 1;
+            if (t & CLS_EZ_GROW) { items[n] = (t & CLS_EZ_HOURLY) ? IC_HEART " EZGROW (HOUR)" : IC_HEART " EZGROW"; ids[n++] = 2; }
+            if (sel >= n) sel = 0;
+            const int r = run_list(IC_TOOLS " EZTOOLS", items, n, sel);
+            if (r < 0) return false;
+            sel = r;
+            if (ids[r] == 0) {
+                const uint32_t nv = points_edit(pts, cls_ez_points_max());
+                if (nv != pts && !cls_ez_run(CLS_EZC_WRITE, nv))
+                    tool_msg(IC_TOOLS " EZGOTCHI", "EZGOTCHI WORKS WHEN YOUR PET IS AT HOME WITH NO MENU OPEN.", NULL);
+                continue;
+            }
+            const bool grow = ids[r] == 2;
+            if (!cls_ez_run(grow ? CLS_EZC_GROW : CLS_EZC_CARE, 0)) {
+                tool_msg(IC_TOOLS " EZTOOLS", grow
+                    ? "EZGROW WORKS WHEN YOUR PET IS AT HOME, AWAKE AND HEALTHY WITH NO MENU OPEN, AND IT STILL HAS A NORMAL EVOLUTION AHEAD (NOT A SPECIAL ONE)."
+                    : "EZCARE WORKS WHEN YOUR PET IS AT HOME, AWAKE AND HEALTHY WITH NO MENU OPEN.", NULL);
+                continue;
+            }
+            if (grow) {
+                ESP_LOGI(TAG, "Classic EZGROW: the game evolves the pet at its next %s", (t & CLS_EZ_HOURLY) ? "hour" : "minute");
+                return true;                         /* close the quick menu: the game evolves the pet itself */
+            }
+            ESP_LOGI(TAG, "Classic EZCARE"); done = true;
         }
     }
     const bool deka = virtual_deka_available();
@@ -11928,7 +12007,7 @@ static void quick_menu(void)
         list_item(sc, sizeof sc, IC_SCREEN " DISPLAY", ">");
         list_item(ex, sizeof ex, IC_EXTRAS " GAME", ">");
         char bo[24]; list_item(bo, sizeof bo, IC_SHELL " BORDER", ">");
-        const bool care = pet_known() || (s_cls && cls_is_devil());   /* (Devilgotchi: EZCARE / EZGROW) */
+        const bool care = pet_known() || (s_cls && (cls_is_devil() || cls_ez_tools()));   /* (Devilgotchi: EZCARE / EZGROW) */
         if (care) list_item(gp, sizeof gp, IC_TOOLS " EZTOOLS", ">");
         char dl[24]; list_item(dl, sizeof dl, IC_DLC " DLC", ">");
         const char *rs = restart_armed ? IC_RESTART " RESTART: B AGAIN" : IC_RESTART " RESTART ROM";
@@ -11977,7 +12056,7 @@ static void quick_menu(void)
         else if (id == Q_SOUND) sound_edit();
         else if (id == Q_SCREEN) screen_menu(true);
         else if (id == Q_BORDER) border_menu();
-        else if (id == Q_EXTRAS) game_menu();
+        else if (id == Q_EXTRAS) { if (game_menu()) break; }
         else if (id == Q_POINTS) { if (pet_tools_menu()) break; }
         else if (id == Q_DLC) { if (s_cls) figures_menu(); else dlc_menu(); }
         else if (id == Q_SKIN) {                      /* reload the skin (or none): emulator paused between steps */
@@ -12175,7 +12254,7 @@ static void border_menu(void)
 
 /* Quick menu > GAME: how the game runs and sounds (AUDIO, GAME SPEED, CLOCK SYNC, FAST MENUS (Meets/On) or SCREEN OFF
  * (classic toys), BUMP LIMIT (Friends)). */
-static void game_menu(void)
+static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
 {
     int sel = 0;
     while (1) {
@@ -12189,21 +12268,33 @@ static void game_menu(void)
         } else list_item(fm, sizeof fm, IC_FAST " FAST MENUS", s_fast_menus ? "ON" : "OFF");
         list_item(bl, sizeof bl, IC_HEART " BUMP LIMIT", s_bump_free ? "OFF" : "ON");
         list_item(ck, sizeof ck, IC_CLOCK " CLOCK SYNC", s_clock_sync ? "ON" : "OFF");
-        enum { G_AUDIO, G_SPEED, G_FAST, G_BUMP, G_CLOCK };
-        const char *items[5]; int ids[5], n = 0;
+        char bp[24];
+        list_item(bp, sizeof bp, IC_NFC " BUMP", "");
+        enum { G_AUDIO, G_SPEED, G_FAST, G_BUMP, G_CLOCK, G_TN4U };
+        const char *items[6]; int ids[6], n = 0;
+        if (s_emu && !s_t18 && !s_cls && s_emu->dev.nfc_pn512) { items[n] = bp; ids[n++] = G_TN4U; }   /* (4U / 4U+) */
         items[n] = au; ids[n++] = G_AUDIO;
         items[n] = gs; ids[n++] = G_SPEED;
         items[n] = ck; ids[n++] = G_CLOCK;
         if (s_t18 || s_cls) { items[n] = fm; ids[n++] = G_FAST; }   /* (FAST MENUS: Meets/On only) */
         if (s_cls && cls_friends_link()) { items[n] = bl; ids[n++] = G_BUMP; }
         int r = run_list(IC_EXTRAS " GAME", items, n, sel);
-        if (r < 0) return;
+        if (r < 0) return false;
         sel = r;
         switch (ids[r]) {
         case G_AUDIO: audio_pick(); break;
         case G_SPEED: s_time_warp = s_time_warp >= GAME_SPEED_MAX ? 1 : s_time_warp >= 8 ? GAME_SPEED_MAX : s_time_warp * 2; break;   /* x1 x2 x4 x8 MAX: also ages the pet */
         case G_FAST: if (s_cls) cls_off_step(); else fast_menus_toggle(); break;
         case G_CLOCK: clock_sync_toggle(); break;
+        case G_TN4U:
+            /* 4U / 4U+ BUMP (Rurounik's native BUMP; from the menu since 2026-12-19, was a 2 s touch hold): the game
+             * must be on its home room with the pet awake; the request waits up to 4 s for that after the menu closes */
+            if (!tn4u_ble_touch_allowed() && !tn4u_ble_busy()) {
+                tool_msg(IC_NFC " BUMP", "BUMP WORKS ON THE HOME SCREEN WHILE YOUR PET IS AWAKE. GO THERE AND TRY AGAIN.", NULL);
+                break;
+            }
+            tn4u_ble_bump_request(esp_timer_get_time());
+            return true;
         default: bump_limit_toggle(); break;
         }
     }

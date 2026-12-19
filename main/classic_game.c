@@ -4,6 +4,9 @@
 #include "classic_game.h"
 #include "classic/epson6200.h"
 #include "classic/classic_dm_link.h"   /* (Digimon battles: a second copy of the core, Rurounik) */
+#include "classic/classic_eztools.h"   /* (classic EZTOOLS: Rurounik R45, exact dumps only) */
+#include "classic/classic_ez_splb.h"
+static void ez_forget(void);
 #include "classic/mini191x.h"
 #include "classic/v3/v3cpu.h"
 #include "classic/v3/v3lcd.inc"
@@ -414,6 +417,7 @@ bool cls_open(const ClsInfo *ci, const uint8_t *rom)
 static uint16_t *s_pad_art; static uint8_t *s_pad_a;   /* PSRAM: the player's buttons.png (12 cells of 64x64) */
 void cls_close(void)
 {
+    ez_forget();
     CLS_FREE(s_sk_bg); s_sk_bg = NULL; s_sk_has_icons = false; s_sk_has_icons20 = false; s_keyed = false;
     CLS_FREE(s_pad_art); s_pad_art = NULL; CLS_FREE(s_pad_a); s_pad_a = NULL;
     CLS_FREE(s_dm); s_dm = NULL;
@@ -544,6 +548,7 @@ static void cls_rebase(void)
 static void hb_lcd_on(void) { if (s_c && cls_is_homebrew(s_ci)) s_c->s.io[0x71] &= (uint8_t)~8; }
 void cls_reset(void)
 {
+    ez_forget();
     if (s_v3) { s_vc->reset(); cls_rebase(); return; }   /* (its EEPROM stays, like the real toy's) */
     if (s_t7) {                                       /* restart with the EEPROM kept, like the real toy's */
         static uint8_t ee[TN_T7_EE_BYTES];
@@ -769,6 +774,60 @@ void cls_devil_menu(void) { if (s_dv) devil_menu_key(s_dv); }
 bool cls_take_exit(void) { const bool e = s_dvexit; s_dvexit = false; return e; }
 /* Devilgotchi EZTOOLS (Rurounik's devil_eztools.h): 1 = EZCARE, 2 = EZGROW (the next native evolution minute);
  * false when the game is not quietly in its room. Emulator task only. */
+/* ---- classic EZTOOLS (2026-12-19): Rurounik's R45 profiles (classic_eztools.h: E0C6200 toys, classic_ez_splb.h:
+ * Connection V3, Uratama, Tama-Go, Friends), exact dumps only (CRC + size), only from native safe states (home, no
+ * menu, not asleep/sick). Called in the emulator task between steps. */
+static const cl_ez_profile *s_ez_e;
+static const cx_ez_profile *s_ez_x, *s_ez_t;
+static uint8_t s_ez_morino; static uint64_t s_ez_morino_end;
+extern uint8_t g_wram[0x600];                     /* (the T7 core's work RAM, t7_internal.h) */
+static uint8_t ez_t7_rd(uint16_t a) { return a < 0x600 ? g_wram[a] : 0; }
+static void ez_t7_wr(uint16_t a, uint8_t v) { if (a < 0x600) g_wram[a] = v; }
+static const ClsInfo *s_ez_ci;
+static void ez_forget(void) { s_ez_ci = NULL; s_ez_morino = 0; }
+static void ez_bind(void)
+{
+    s_ez_e = NULL; s_ez_x = s_ez_t = NULL; s_ez_morino = 0;
+    if (!s_ci || cls_is_homebrew(s_ci)) return;
+    if (s_c && !s_dv) s_ez_e = cl_ez_find(s_ci->crc, s_ci->size);
+    else if (s_v3) s_ez_x = cx_ez_find(s_ci->crc, s_ci->size);
+    else if (s_t7) s_ez_t = cx_ez_t7_find(s_ci->crc, s_ci->size);
+}
+int cls_ez_tools(void)
+{
+    if (s_ez_ci != s_ci) { ez_bind(); s_ez_ci = s_ci; }
+    if (s_ez_e) return s_ez_e->family == CL_EZ_SANTA ? CLS_EZ_CARE : s_ez_e->family == CL_EZ_TAMAOTCH ? CLS_EZ_CARE | CLS_EZ_GROW | CLS_EZ_HOURLY : CLS_EZ_CARE | CLS_EZ_GROW;
+    if (s_ez_x || s_ez_t) return CLS_EZ_CARE | CLS_EZ_GROW | CLS_EZ_POINTS;
+    return 0;
+}
+uint32_t cls_ez_points_max(void) { return s_ez_x ? s_ez_x->max_points : s_ez_t ? 99999u : 0; }
+int cls_ez(unsigned cmd, uint32_t *value)
+{
+    uint32_t dummy = 0; if (!value) value = &dummy;
+    if (s_ez_ci != s_ci) { ez_bind(); s_ez_ci = s_ci; }
+    if (s_ez_e && s_c) {
+        if (cmd != CLS_EZC_CARE && cmd != CLS_EZC_GROW) return 0;
+        ep_keys(s_c, 0);
+        bool ok = cl_ez_apply(&s_c->s, s_ez_e, cmd == CLS_EZC_CARE ? CL_EZ_CARE : CL_EZ_GROW);
+        if (ok && cmd == CLS_EZC_GROW && s_ez_e->family == CL_EZ_MORINO) {
+            unsigned iv = s_c->s.ram[0x50];
+            s_ez_morino = (s_c->s.ram[0x5d] == 2 && iv >= 1 && iv <= 4) ? (uint8_t)iv : 0;
+            s_ez_morino_end = s_c->s.ticks + ep_profile_wall_ticks(600000000u, s_ci->osc3);
+        }
+        return ok;
+    }
+    unsigned c = cmd == CLS_EZC_CARE ? CX_EZ_CARE : cmd == CLS_EZC_GROW ? CX_EZ_GROW : cmd == CLS_EZC_READ ? CX_EZ_READ_POINTS : CX_EZ_WRITE_POINTS;
+    if (s_ez_x && s_v3) {
+        uint8_t *ram = s_ci->kind == CLS_URA ? vintage_ura_ram() : v3_ram();
+        if (cx_ez_ura_wait(ram, s_ez_x)) return -1;          /* (Uratama: wait out its C-hold room animation) */
+        return cx_ez_apply(ram, s_ez_x, c, value);
+    }
+    if (s_ez_t && s_t7) {
+        if (fl_busy() || s_fig_next || s_fb_state) return 0;  /* (no tools during a Friends link, bump or figure change) */
+        return cx_ez_t7_apply(ez_t7_rd, ez_t7_wr, s_ez_t, c, value);
+    }
+    return 0;
+}
 bool cls_devil_ez(unsigned cmd) { return s_dv && devil_eztools(s_dv, cmd); }
 bool cls_is_devil(void) { return s_dv != NULL; }
 const uint8_t *cls_devil_ram(void) { return s_dv ? devil_ram(s_dv) : NULL; }
@@ -849,6 +908,10 @@ void cls_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz
             }
         }
         if (s_dm->active) base &= 1u;          /* (during the battle only C reaches the game: its cancel) */
+    }
+    if (s_ez_morino) {                          /* (EZGROW on Morino: follow the larva's next timer intervals, Rurounik R33) */
+        if (keys || s_c->s.ticks >= s_ez_morino_end) s_ez_morino = 0;
+        else cl_ez_morino_follow(&s_c->s, s_ez_e, &s_ez_morino);
     }
     ep_keys(s_c, base | (s_sh_left && s_sh_phase == 2 ? 8 : 0) | (s_ct_until > s_c->s.ticks ? 8 : 0));
     s_us += us;

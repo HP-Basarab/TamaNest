@@ -106,6 +106,12 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
   Their R19 work (TamaNest 1.9.2): Uratama, Santaclautchi and Devilgotchi (see Classic core), the faster colour-game
   picture updates (a finished picture is passed on as soon as the game has drawn it, at most 40 a second), the idea
   of the PIEZO sound for colour games, and the report that led to TamaNest's quieter pet-picture checks.
+  Their R45 work (TamaNest 1.11.0 and 1.12.0): EZGROW for the colour toys, VIRTUAL DEKA and the Devilgotchi's
+  EZTOOLS (`main/ezgrow_color_r18.h`, `main/virtual_deka_r41.h`, `main/classic/devil/devil_eztools.h`), the classic
+  EZTOOLS (`main/classic/classic_eztools.h`, `classic_ez_splb.h`, `santa_policy.h`), and the 4U / 4U+ NFC over
+  Bluetooth (`components/tama_core/tn4u/`, `main/tn4u_ble.c`, `.h`: the PN512 model, BUMP, Touch Spot cards and the
+  app link with their companion app; TamaNest added the BUMP menu item and retries, the faster "TOUCH!" wait and the
+  profiles of more dumps, marked in the files).
 
 ## Fonts
 

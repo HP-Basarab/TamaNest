@@ -1,3 +1,29 @@
+# TamaNest 1.12.0
+
+## Thank you, Rurounik
+
+The 4U / 4U+ BUMP, Touch Spot cards and app link, and the classic EZTOOLS are **Rurounik**'s work. I brought them
+into TamaNest and tested them. Thank you, Rurounik!
+
+## New
+
+- **BUMP for the 4U and 4U+** (quick menu > GAME > BUMP): the toy's own NFC BUMP without a second toy. Choose it on
+  the home screen while your pet is awake; if a little animation is playing, TamaNest waits and tries again.
+- **Touch Spot cards and app link for the 4U and 4U+:** with Rurounik's companion app on an Android phone or tablet,
+  TamaNest receives Touch Spot cards and links with the app over Bluetooth.
+- **Classic EZTOOLS** (quick menu > EZTOOLS): EZCARE and EZGROW for P1, P1 (Japan), P2, Angel, Morino, Umino,
+  Genjintchi, Mothra, Tamaotch (EZGROW moves it on by an hour), Yasashii, Digimon V1 (English), V2, V3 and V4,
+  Connection V3, Uratama, Tama-Go and Friends, plus EZGOTCHI (points) for Connection V3, Uratama, Tama-Go and Friends.
+  The Santaclautchi has EZCARE.
+
+## Improvements
+
+- **Saves while the pet sleeps:** while the game's screen is off, TamaNest now saves every hour (every 5 minutes
+  while you play). Before, a sleeping pet was sometimes saved only when you left the game.
+- **P's catch game:** its occasional slow moments should be much less noticeable now, as the game no longer races
+  ahead afterwards to catch up.
+- **EZGROW** now also works on the Japanese P's and on more 4U+ dumps.
+
 # TamaNest 1.11.0
 
 ## Thank you, Rurounik

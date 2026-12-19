@@ -187,6 +187,11 @@ bool cls_clock_follow(int board, int *was);
 void cls_clock_follow_reset(void);
 void cls_devil_menu(void);        /* Devilgotchi: the game's own menu key (the phone game's menu soft key) */
 bool cls_take_exit(void);         /* Devilgotchi asked to leave the game (true once) */
+enum { CLS_EZ_CARE = 1, CLS_EZ_GROW = 2, CLS_EZ_POINTS = 4, CLS_EZ_HOURLY = 8 };   /* cls_ez_tools(): what this game offers */
+enum { CLS_EZC_CARE = 1, CLS_EZC_GROW, CLS_EZC_READ, CLS_EZC_WRITE };
+int cls_ez_tools(void);           /* classic EZTOOLS (Rurounik R45, exact dumps): 0 = none */
+uint32_t cls_ez_points_max(void);
+int cls_ez(unsigned cmd, uint32_t *value);   /* emulator task: 1 done, 0 not now, -1 wait (Uratama animation) */
 bool cls_devil_ez(unsigned cmd);  /* Devilgotchi EZTOOLS: 1 care, 2 grow (emulator task) */
 bool cls_is_devil(void);
 const uint8_t *cls_devil_ram(void);   /* (tests) */

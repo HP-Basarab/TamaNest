@@ -31,8 +31,8 @@ Questions, help or ideas? Join the [TamaNest Discord](https://discord.gg/X9EURyr
 | Tamagotchi iD Lovely Melody ver. | Full speed (the rhythm arcade game slows down), custom status bars, EZTOOLS |
 | Tamagotchi iD L, incl. 15th Anniversary and Princess Spacy ver. | Full speed, custom status bars, EZTOOLS |
 | Tamagotchi P's | Full speed, custom status bars, EZTOOLS |
-| Tamagotchi 4U | Playable, but needs further optimisation before it is perfect; custom status bars, EZTOOLS |
-| Tamagotchi 4U+ | Playable, but needs further optimisation before it is perfect; custom status bars, EZTOOLS |
+| Tamagotchi 4U | Playable, but needs further optimisation before it is perfect; custom status bars, EZTOOLS, BUMP, Touch Spot cards and app link |
+| Tamagotchi 4U+ | Playable, but needs further optimisation before it is perfect; custom status bars, EZTOOLS, BUMP, Touch Spot cards and app link |
 | Tamagotchi Meets/On/Some | Full speed, MyMeets over Bluetooth, FAST MENUS, custom status bars, EZTOOLS, DLC. Tested: On Magic, Fairy and Wondergarden, Meets Magic (can slow down a little in busy scenes), Some Fairy, and Meets Sanrio (with the English patch) |
 
 English and Japanese dumps both work. Special editions are recognised automatically when they are known.
@@ -62,7 +62,7 @@ English and Japanese dumps both work. Special editions are recognised automatica
 Put the ROM files (12 KB to 1 MB `.bin`, `.min` for the Pokémon mini, `.tnx` for the Devilgotchi) in `roms/` like the others; TamaNest recognises
 these exact dumps and lists them under CLASSIC TMGC in the main menu. English patches of the classic Tamagotchis and
 Digimon work too (beta): a file named like `TamagotchiP1_EN.bin` is listed with EN, other patched copies with MOD. Homebrew made for the P1 / P2 hardware (any other 12 KB `.bin`) is listed by its file name and runs like a P1 (its clock is its own). Their clock follows the device's clock: set it once on the toy's own clock
-screen and it jumps to the right time. Saves work as for the colour toys (no status bars or export; EZTOOLS only for the Devilgotchi). Quick menu >
+screen and it jumps to the right time. Saves work as for the colour toys (no status bars or export; EZTOOLS for most of them, see below). Quick menu >
 DISPLAY > PALETTE gives the LCD other colours (22 sets, or your own).
 
 > **Untested versions:** a firmware version that has not been tested and optimised yet will run, but it is likely to
@@ -194,7 +194,7 @@ top to bottom).
 |---|---|
 | **Feels like the real toy** | Runs the toy's own firmware with its own sounds and evolutions; the date and time follow the device's clock; the pet sleeps and wakes like the toy. |
 | **Clock sync** | Quick menu > GAME > CLOCK SYNC, for each game: ON (the game's clock follows the device's clock) or OFF (the game keeps its own time, for example a time you set in the game). |
-| **Automatic saves** | When you leave a game and every 5 minutes, plus a daily backup of each game's save (last 7 days). The game's own saves (purchases, items) are kept. |
+| **Automatic saves** | When you leave a game and every 5 minutes (every hour while the game's screen is off), plus a daily backup of each game's save (last 7 days). The game's own saves (purchases, items) are kept. |
 | **ROM folders** | Put ROMs loose in `roms/` or in folders of your own (one level). TamaNest offers once to sort known ROMs into one folder per toy (SETTINGS > ROM FOLDERS: AUTO / OFF). If a ROM file changes, TamaNest notices, reads it again and asks before loading a save made with the old file (SAVE CHECK). |
 | **Game list** | Each colour game shows its current pet (taken from the screen when the game saves) with its age and generation, for the Meets/On also its name, for example POMPOTCHI - AGE 1 - GEN 2. For the English P's also its name, for example PETITHANATCHI - AGE 0 - GEN 1 (long lines slide sideways on the highlighted game). Games without a pet yet show an egg and when they were last played. CLASSIC TMGC shows each classic's pet and, for most Tamagotchis and the Digimon, its age; editions of the same toy (for example P1, P1 JAPAN and P1 EN) are grouped into one row. The loading screen shows the pet too, or (SETTINGS > SCREEN > LOADING > PET) the pet walks along the loading bar. |
 | **Shell colours** | Quick menu > BORDER > SHELL COLOURS, for each game: AUTO (the toy's own colour), OFF, 19 built-in colours or your own (see below). At the normal size the colour changes live around the game. |
@@ -205,9 +205,10 @@ top to bottom).
 | **LCD effect** | SETTINGS > SCREEN, or quick menu > DISPLAY: LCD COLOURS ON/OFF (softer colours like a real LCD; on by default on the 2.16, off on the 1.54) and LCD EFFECT, the pattern: OFF, GRID (a fine pixel grid), MATRIX (the 2.16's default: dark gaps between the pixels, like the real screens) or STRIPE (a red and a blue edge on each pixel), each explained on screen. INTENSITY (B steps 1X, 2X, 3X) sets how strong the pattern is. The pattern also covers the shell, status bars, battery and clock at the normal size. Classic toys draw their own LCD dots, so it does not apply to them. |
 | **Menu colour** | SETTINGS > SCREEN > THEME: TamaNest's menus in green, mint, sea glass, blue, lavender, pastel pink, pink, berry, amber or grey. DARK MODE gives any of them dark menus. |
 | **Custom status bars** | Hunger and happiness beside the game, in each toy's own style (hidden while the pet is out of its home). |
-| **Quick menu** | Hold C for 2 s while playing: brightness, sound, DISPLAY (size, LCD effect, saturation, palette, buttons), BORDER (shell colours, custom shells, status bars, border clock, battery icon or icon and percentage), GAME (audio, game speed, clock sync, fast menus or screen off), EZTOOLS, DLC, screenshot, SAVE & QUIT, RESTART ROM, EXPORT SAVE. |
-| **EZTOOLS** | EZGOTCHI: edit Gotchi Points. EZCARE: fill hunger and happiness, cure sickness. EZGROW: grow to the next stage now; the game plays its own evolution (Plus Color, Hexagontchi, iD, iD L, P's, 4U, 4U+ and Meets/On/Some; not while the pet sleeps). VIRTUAL DEKA: donate 1000 Gotchi Points to the Big Heart Tamagotchi for the Magokorotchi item (Plus Color, Hexagontchi, iD, iD Lovely Melody, iD L). The Devilgotchi has EZCARE and EZGROW. |
+| **Quick menu** | Hold C for 2 s while playing: brightness, sound, DISPLAY (size, LCD effect, saturation, palette, buttons), BORDER (shell colours, custom shells, status bars, border clock, battery icon or icon and percentage), GAME (audio, game speed, clock sync, fast menus or screen off, BUMP on the 4U/4U+), EZTOOLS, DLC, screenshot, SAVE & QUIT, RESTART ROM, EXPORT SAVE. |
+| **EZTOOLS** | EZGOTCHI: edit Gotchi Points. EZCARE: fill hunger and happiness, cure sickness. EZGROW: grow to the next stage now; the game plays its own evolution (Plus Color, Hexagontchi, iD, iD L, P's, 4U, 4U+ and Meets/On/Some; not while the pet sleeps). VIRTUAL DEKA: donate 1000 Gotchi Points to the Big Heart Tamagotchi for the Magokorotchi item (Plus Color, Hexagontchi, iD, iD Lovely Melody, iD L). Classic toys: EZCARE and EZGROW for P1, P2, Angel, Morino, Umino, Genjintchi, Mothra, Tamaotch, Yasashii, the Devilgotchi, Digimon V1 (English) to V4, Connection V3, Uratama, Tama-Go and Friends (EZGOTCHI too for the last four); EZCARE for the Santaclautchi. |
 | **Export save** | Writes the game with your pet as a `.sav` / ROM image to `exports/`, cross compatible with TamaEmu and Paramix. Their exported `.sav` files work too: put them in `roms/` as they are (no renaming). |
+| **BUMP, Touch Spot cards and app link (4U/4U+)** | Quick menu > GAME > BUMP on the home screen: the toy's NFC BUMP without a second toy. Touch Spot cards and the app link come over Bluetooth from Rurounik's companion app for Android. |
 | **MyMeets (Meets/On/Some)** | Connect the MyMeets app (or MixingMeets) over Bluetooth, like the real toy: Gotchi Points, items and more. Bluetooth is only on while the game is in its app mode. |
 | **FAST MENUS (Meets/On/Some)** | Quick menu > GAME: the On's menus open and scroll faster than on the real toy, and closing a menu with C goes straight back to the room. Only menus: walks, outings, games and animations keep their own speed. |
 | **Screenshots** | Quick menu > SCREENSHOT IN 3S: a 3-second countdown, then the game screen is saved to `screenshots/`. |
@@ -256,7 +257,7 @@ TamaNest is free software under the **GNU GPL-3.0**.
 - Thanks to **Rurounik** for the classic toys and their extras (Uratama, Santaclautchi and Devilgotchi, the D-Power, the Pokémon mini port, English patch
   support, Digimon battles and their English-patch pictures, Tama-Go figures, Friends Bump and the Friends link, the
   AUDIO modes, the classic palettes, case taps, the Connection V3 restart, the D-Tector's step counter and touch
-  inputs), the MyMeets Bluetooth design, the button queue idea, the Meets/On drawing and speed-up ideas, the MATRIX
+  inputs, the classic EZTOOLS), the 4U/4U+ BUMP, Touch Spot cards and app link, the MyMeets Bluetooth design, the button queue idea, the Meets/On drawing and speed-up ideas, the MATRIX
   and STRIPE patterns of LCD EFFECT, the safer Meets/On start, the Wi-Fi retries, and findings and faster screen
   updates for the LCD 1.54 (from their own port to that board).
 - Fonts: **Press Start 2P** (CodeMan38) and **Silkscreen** (Jason Kottke), SIL Open Font License 1.1.
