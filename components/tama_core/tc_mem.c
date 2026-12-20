@@ -144,6 +144,9 @@ static uint8_t *rom_wptr(Emu *e, uint32_t off)
          * writes were lost and the guest could hang or crash (for example when buying an item). */
         if (!tc_big_erase) { e->flash_lost_writes++; return 0; }
         base = off & ~(OVL_SIZE - 1u);
+        /* (TamaNest 2026-12-19) straight into a spare page: with only 8 overlay slots, a save spread over more parts
+         * (4U item and card saves) moved a part out to a page (8 KB compare + 2 x 8 KB copy) on almost every write. */
+        if (tc_pg_wptr) { uint8_t *pg = tc_pg_wptr(e, base); if (pg) return pg + (off - base); }
     }
     for (int pass = 0; pass < 2; pass++) {
     if (pass && !(tc_ovl_evict && tc_ovl_evict(e))) break;
@@ -173,6 +176,7 @@ static uint8_t *rom_wptr(Emu *e, uint32_t off)
 }
 
 int (*tc_big_erase)(Emu *e, uint32_t base);
+uint8_t *(*tc_pg_wptr)(Emu *e, uint32_t base);
 /* Fast read pointers of a 64 KB block: direct only while no written copy exists. */
 __attribute__((noinline)) void tc_blk_update(Emu *e, uint32_t b)
 {
@@ -332,7 +336,16 @@ static void prof_io(uint32_t a)
 }
 /* Reads without side effects that do not change by themselves between peripheral events: the button
  * port and the interrupt flag/enable registers. Everything else in I/O counts as a side effect. */
-static inline int io_read_quiet(uint32_t a) { return a == 0x300380u || (a >= 0x300260u && a < 0x3002B0u); }
+/* (2026-12-20) during an infrared link session the IR status/control reads are quiet too (the RX data read is not: it
+ * clears the RX-ready bit), so a game waiting for the other device's bytes is skipped to the next byte event */
+static inline int io_read_quiet(uint32_t a) { return a == 0x300380u || (a >= 0x300260u && a < 0x3002B0u) ||
+                                                    (tc_ir_quiet && a - 0x300B10u < 8u && a != 0x300B11u); }
+#ifdef TC_DIAG
+#include "esp_cpu.h"
+#define IOT(acc, x) do { uint32_t _t0 = esp_cpu_get_cycle_count(); x; tc_prof.acc += esp_cpu_get_cycle_count() - _t0; } while (0)
+#else
+#define IOT(acc, x) do { x; } while (0)
+#endif
 uint8_t mem_read8(Emu *e, uint32_t a)
 {
     DEV;
@@ -345,7 +358,7 @@ uint8_t mem_read8(Emu *e, uint32_t a)
         return *rom_ptr(e, a - dev->rom_base);
     }
     if (a - dev->a0ram_base < dev->a0ram_size)  return e->a0ram[a - dev->a0ram_base];
-    if (a - dev->io_base < dev->io_size) { tc_prof.io_rd++; prof_io(a); if (!io_read_quiet(a)) { tc_side_ops++; tc_side_last = a; } return periph_read8(e, a); }
+    if (a - dev->io_base < dev->io_size) { tc_prof.io_rd++; prof_io(a); if (!io_read_quiet(a)) { tc_side_ops++; tc_side_last = a; } uint8_t _v; IOT(io_rd_cyc, _v = periph_read8(e, a)); return _v; }
     if (a - dev->ivram_base < dev->ivram_size)  return e->ivram[a - dev->ivram_base];
     if (a - dev->dstram_base < dev->dstram_size) return e->dstram[a - dev->dstram_base];
     return 0;
@@ -358,7 +371,7 @@ void mem_write8(Emu *e, uint32_t a, uint8_t v)
     if (a - dev->a0ram_base < dev->a0ram_size) { e->a0ram[a - dev->a0ram_base] = v; return; }
     if (a == dev->lcd_cmd_addr)  { e->lcd_writes++; lcd_cmd(e, v);  return; }
     if (a == dev->lcd_data_addr) { e->lcd_writes++; lcd_data(e, v); return; }
-    if (a - dev->io_base < dev->io_size) { tc_prof.io_wr++; periph_write8(e, a, v); if (tc_io_write_hook) tc_io_write_hook(e); return; }
+    if (a - dev->io_base < dev->io_size) { tc_prof.io_wr++; IOT(io_wr_cyc, periph_write8(e, a, v); if (tc_io_write_hook) tc_io_write_hook(e)); return; }
     if (a - dev->ivram_base < dev->ivram_size)  { e->ivram[a - dev->ivram_base] = v; return; }
     if (a - dev->dstram_base < dev->dstram_size) { e->dstram[a - dev->dstram_base] = v; return; }
     if (a - dev->rom_base < dev->rom_size) { flash_write(e, a, v, 1); return; }
@@ -424,7 +437,7 @@ void mem_write32(Emu *e, uint32_t a, uint32_t v)
         p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
         return;
     }
-    if (a - dev->io_base < dev->io_size - 3) { tc_prof.io_wr++; periph_write32(e, a, v); if (tc_io_write_hook) tc_io_write_hook(e); return; }
+    if (a - dev->io_base < dev->io_size - 3) { tc_prof.io_wr++; IOT(io_wr_cyc, periph_write32(e, a, v); if (tc_io_write_hook) tc_io_write_hook(e)); return; }
     if (a - dev->rom_base < dev->rom_size - 3) {
         flash_write(e, a, v & 0xFFFF, 2);
         flash_write(e, a + 2, v >> 16, 2);

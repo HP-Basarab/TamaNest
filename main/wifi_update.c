@@ -68,6 +68,7 @@ static esp_err_t base_init(void)                     /* network stack + event lo
     return ESP_OK;
 }
 
+bool g_wifi_lean;
 esp_err_t wifi_on(void)
 {
     if (s_on) return ESP_OK;
@@ -81,6 +82,8 @@ esp_err_t wifi_on(void)
     if (!s_netif) return ESP_ERR_NO_MEM;
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     cfg.nvs_enable = false;                          /* we keep the network ourselves; no extra NVS writes */
+    if (g_wifi_lean) cfg.static_tx_buf_num = 6;      /* (2026-12-20) the infrared link inside a game: internal RAM is short there.
+                                                      * Menus keep the default 16: with 6 a Wi-Fi transfer ran at 100 KB/s, not ~1 MB/s */
     esp_err_t e = esp_wifi_init(&cfg);
     if (e != ESP_OK) {
         ESP_LOGE(TAG,"[R03] esp_wifi_init: %s",esp_err_to_name(e));

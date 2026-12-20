@@ -190,6 +190,7 @@ extern uint32_t g_tc_rtc_wr;   /* writes of the guest to its clock registers (1.
 #ifdef TC_IRLINK
 /* 1.6.9: infrared to another Paradise (tc_periph.c); the platform passes the bytes */
 void tc_ir_setup(uint32_t mode_flag, uint32_t ctx_ptr);
+void tc_ir_off(void);
 int  tc_ir_avail(void);
 int  tc_ir_in(void);
 void tc_ir_out(uint8_t b);
@@ -221,6 +222,9 @@ extern int (*tc_ovl_evict)(Emu *e);
 /* Erase a 64 KB sector of the guest in the backing store (host image or Paradise flash).
  * Returns 1 if done. Without it, such erases are lost as before. */
 extern int (*tc_big_erase)(Emu *e, uint32_t base);
+/* (TamaNest 2026-12-19) A writable spare page for the 8 KB part at base of a 64 KB sector (made from the part's
+ * current contents on first use; the block becomes "paged"). NULL = none: the write uses an overlay slot as before. */
+extern uint8_t *(*tc_pg_wptr)(Emu *e, uint32_t base);
 extern uint8_t *tc_pg_page[256];   /* spare pages by number (pg_map); filled by the device */
 #ifdef TC_LZ
 extern const uint8_t *tc_lz_tab;   /* 1.7.3 GUEST_LZ: table of the packed cold blocks (0 = none) */
@@ -253,10 +257,14 @@ typedef struct TcProf {
     uint32_t spur_vec, spur_lvl, spur_il, spur_ie;
     uint32_t io_addr[8], io_cnt[8];   /* most read I/O addresses */
     uint32_t nb_skips;                /* busy main-loop passes skipped (net-neutral passes) */
+    uint64_t io_wr_cyc, io_rd_cyc, pn_cyc; uint32_t pn_n, pn_idle, pn_nb;   /* (2026-12-20 dev, TC_DIAG) ESP cycles in I/O writes / reads / periph_next */
 } TcProf;
 extern TcProf tc_prof;
 extern uint32_t tc_slow_ops;
 extern uint32_t tc_side_ops;
+extern uint8_t tc_ir_quiet;
+extern uint32_t tc_ir_gated;
+extern uint8_t tc_ir_touched;                      /* (2026-12-20) infrared link on: IR status reads do not count as side ops */
 extern uint32_t tc_dg_slow, tc_dg_blk[128];
 extern uint32_t tc_side_last;   /* (dev) address of the last side-effect access */
 extern uint32_t tc_dg_h, tc_dg_k[256], tc_dg_c[256]; extern uint64_t tc_dg_v[256]; void tc_dg_pc_add(uint32_t pc, uint32_t h);

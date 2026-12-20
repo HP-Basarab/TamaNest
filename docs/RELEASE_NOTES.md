@@ -1,3 +1,26 @@
+# TamaNest 1.13.0
+
+## New
+
+- **Connect two TamaNests:** the games' own connection menus now work between two TamaNests, over the air, just like
+  pointing two toys at each other. Play, visits, presents and the rest, for Plus Color, Hexagontchi, iD, iD Lovely
+  Melody, iD L and P's. Start the connection on both, as on the real toys. Both TamaNests need version 1.13.0 or
+  newer. (4U, 4U+, Meets and On all connect differently; they come later.) P's connections take a while to link for
+  now; they will load faster in a future update.
+- **BORDER TEXT** (quick menu > BORDER): the border clock and battery are now easy to read on dark shells. AUTO
+  switches to light text on a dark shell colour or picture; DARK and LIGHT choose one yourself.
+- **12 or 24 hour clock** (SETTINGS > DATE/TIME > CLOCK).
+
+## Improvements
+
+- **Saves with big patches and lots of DLC:** a game with a lot of changed save data (for example the Japanese P's
+  with the English patches and many downloads) now goes into the fast-load store by itself, so it no longer runs short
+  of memory. If a game ever does run out of room for its save data, TamaNest now stops it straight away, so only the
+  last few minutes are lost instead of the whole session.
+- **GAME SPEED:** above x1, TamaNest keeps saving every 5 minutes, also while the game's screen is off.
+- **Waking from menu sleep:** fixed a rare freeze on the 2.16 when waking up from the menus.
+- **Pets in the game list** are drawn with the same pixel grid as the menus.
+
 # TamaNest 1.12.0
 
 ## Thank you, Rurounik

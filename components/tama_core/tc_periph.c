@@ -271,11 +271,24 @@ uint32_t tc_tn4u_pass_skip(Emu *e, uint32_t iaddr, uint64_t cyc, uint64_t ziel, 
 #define IR_BAUD_HI (IR_BASE + 7u)
 #define SIO_TX   0x301704u
 #define IR_CTX_STATE 0x4E4u
+extern uint32_t tc_ir_gated;
+extern uint8_t tc_ir_touched;
 int  tc_ir_avail(void);
 int  tc_ir_in(void);
 void tc_ir_out(uint8_t b);
 static struct { uint64_t tx_ready_at, rx_next_at; uint32_t mode_flag, ctx_ptr; uint8_t on; } g_ir;
-void tc_ir_setup(uint32_t mode_flag, uint32_t ctx_ptr) { g_ir.mode_flag = mode_flag; g_ir.ctx_ptr = ctx_ptr; g_ir.on = 1; }
+/* (TamaNest 2026-12-20) Plus Color / Hexagontchi infrared: no UART. The game toggles P03 (the IR LED's carrier, from a
+ * timer interrupt) in bursts = marks; the receiver P05 reads low while a mark arrives (tamaemu's GPIO model). The core
+ * tells the platform when a burst starts and ends (tc_irg_tx, guest cycles; a burst ends 150 us after its last edge)
+ * and asks it whether the receiver sees a mark now (tc_irg_rx_low). */
+void tc_irg_tx(int on, uint64_t cyc);
+int  tc_irg_rx_low(uint64_t cyc);
+uint64_t tc_irg_rx_next(uint64_t cyc);           /* guest cycles until the receiver next changes (0 = nothing planned) */
+static struct { uint8_t burst; uint64_t last; } g_irg;
+#define IRG_TX_BIT 0x08u
+#define IRG_CLOSE_CYC(e) ((uint64_t)mclk(e) * 150u / 1000000u)
+void tc_ir_setup(uint32_t mode_flag, uint32_t ctx_ptr) { memset(&g_ir, 0, sizeof g_ir); memset(&g_irg, 0, sizeof g_irg); g_ir.mode_flag = mode_flag; g_ir.ctx_ptr = ctx_ptr; g_ir.on = 1; tc_ir_quiet = 0; }
+void tc_ir_off(void) { g_ir.on = 0; g_irg.burst = 0; tc_ir_quiet = 0; }   /* (TamaNest 2026-12-20) the next game may not use the link */
 /* 8N1 byte time: the IR divisor clock is 576 kHz (tamaemu: base / (div + 1), 300..1000000 baud, else 115200) */
 TC_SRAM static uint64_t ir_byte_cycles(Emu *e)
 {
@@ -318,7 +331,7 @@ TC_SRAM static void ir_rx_poll(Emu *e)
     /* receiver not armed (or the P's not in a session): the byte is lost, but the peer-detect flag rises */
     if ((g_ir.mode_flag && !ir_session(e)) || !IOB(IR_TRIG)) {
         while (tc_ir_avail()) {
-            (void)tc_ir_in();
+            (void)tc_ir_in(); tc_ir_gated++;
             if (ir_session(e) != 1) { IOB(0x300287) |= 0x08u; itc_scan(e); }
         }
         return;
@@ -336,16 +349,21 @@ TC_SRAM static void ir_tick(Emu *e)
 {
     if (g_ir.tx_ready_at && e->cycles >= g_ir.tx_ready_at) { g_ir.tx_ready_at = 0; ir_tx_done_raise(e); }
     if (!e->dev.ir_gpio && !e->dev.nfc_pn512) ir_rx_poll(e);
+    if (g_irg.burst && e->cycles - g_irg.last > IRG_CLOSE_CYC(e)) { g_irg.burst = 0; tc_irg_tx(0, g_irg.last); }
 }
 TC_SRAM static void ir_write8(Emu *e, uint32_t a, uint8_t v)
 {
     uint8_t old_trig = IOB(IR_TRIG);
+    tc_ir_touched = 1;                               /* (2026-12-20) the game set up its IR port: the platform starts its link early */
     e->ioram[a - e->dev.io_base] = v;
     if (a == IR_BASE) ir_tx_byte(e, v);
     if (a == IR_TRIG && v && !old_trig) g_ir.rx_next_at = e->cycles + ir_byte_cycles(e);   /* receiver start: one byte time */
 }
 #endif
 
+uint32_t tc_ir_gated;                            /* (2026-12-20) bytes from the link thrown away: receiver not armed / no session */
+uint8_t tc_ir_touched;                           /* (2026-12-20) set on any IR register write, cleared by the platform */
+uint8_t tc_ir_quiet;                             /* (2026-12-20) set by the platform while its link radio is on; see io_read_quiet in tc_mem.c */
 uint32_t g_tc_rtc_wr;
 uint16_t g_tc_bat_adc = 0x350;
 uint32_t g_tc_bat_reads;
@@ -373,7 +391,7 @@ extern int g_iolog;
 void periph_write8(Emu *e, uint32_t a, uint8_t v)
 {
 #ifdef IOLOG
-    if (g_iolog) printf("IO %.4f %06x <- %02x pc=%08x\n", (double)e->cycles / e->dev.osc3_hz, a, v, e->pc);
+    if (g_iolog) printf("IO %.7f %06x <- %02x pc=%08x\n", (double)e->cycles / e->dev.osc3_hz, a, v, e->pc);
 #endif
 #ifndef NO_PN
     if (e->dev.nfc_pn512 && a == IR_BASE) { e->ioram[a - e->dev.io_base] = v; pn_host_byte(e, v); return; }
@@ -389,6 +407,12 @@ void periph_write8(Emu *e, uint32_t a, uint8_t v)
         return;
     }
     if (a >= 0x300280 && a <= 0x30028F) { e->ioram[a - e->dev.io_base] &= (uint8_t)~v; itc_scan(e); return; }
+#ifdef TC_IRLINK
+    if (a == 0x300380 && g_ir.on && e->dev.ir_gpio && ((IOB(0x300380) ^ v) & IRG_TX_BIT)) {   /* carrier edge */
+        if (!g_irg.burst) { g_irg.burst = 1; tc_irg_tx(1, e->cycles); tc_ir_touched = 1; }
+        g_irg.last = e->cycles;
+    }
+#endif
     if (a == 0x3002A9) { if (v&0x10) tn4u_irq_owned=false; e->ioram[a - e->dev.io_base] &= (uint8_t)~v; itc_scan(e); return; }
     if (a == 0x301900) { if (v & 1) e->ioram[a - e->dev.io_base] &= (uint8_t)~1u; return; }
     if (a >= 0x301910 && a <= 0x30192B) g_tc_rtc_wr++;   /* 1.6.8: the game sets its clock (main.c puts the Paradise's time back) */
@@ -428,10 +452,16 @@ void periph_write8(Emu *e, uint32_t a, uint8_t v)
 
 uint8_t periph_read8(Emu *e, uint32_t a)
 {
+#ifdef IOLOG
+    if (g_iolog && (a & ~0xFFu) == 0x300300u) printf("IOR %.7f %06x pc=%08x\n", (double)e->cycles / e->dev.osc3_hz, a, e->pc);
+#endif
     if (a == 0x300380) {
         uint8_t p06 = e->dev.debug_strap_high ? 0x00 : 0x40;   /* charger, no debug */
         uint8_t v = (uint8_t)((0x07u | p06) & ~(e->btn_mask & 7));
         if (e->dev.ir_gpio) v |= (uint8_t)(1u << e->dev.ir_gpio_rx_bit);  /* IR idles high */
+#ifdef TC_IRLINK
+        if (e->dev.ir_gpio && g_ir.on && tc_irg_rx_low(e->cycles)) v &= (uint8_t)~(1u << e->dev.ir_gpio_rx_bit);   /* a mark arrives */
+#endif
         return v;
     }
     if (tn4u_enabled && e->dev.nfc_pn512 && a==0x300392) { uint8_t v=IOB(a); return (uint8_t)((v&~0x10u)|((g_pn.reg[5]&g_pn.reg[3]&3)?0:0x10)); }
@@ -696,7 +726,14 @@ void periph_tick(Emu *e, uint32_t cycles)
 }
 
 /* Cycles until the next peripheral event (timers, clock). */
-uint32_t periph_next(Emu *e)
+static uint32_t periph_next_(Emu *e);
+#ifdef TC_DIAG
+#include "esp_cpu.h"
+uint32_t periph_next(Emu *e) { uint32_t t0 = esp_cpu_get_cycle_count(); uint32_t v = periph_next_(e); tc_prof.pn_cyc += esp_cpu_get_cycle_count() - t0; tc_prof.pn_n++; return v; }
+#else
+uint32_t periph_next(Emu *e) { return periph_next_(e); }
+#endif
+static uint32_t periph_next_(Emu *e)
 {
     uint64_t best = 0xFFFFFFFFu;
     if (e->dev.nfc_pn512 && tn4u_adc_due) {
@@ -730,6 +767,10 @@ uint32_t periph_next(Emu *e)
         uint32_t n = (crb > cnt) ? crb - cnt : 1u;
         if (!eb) n = 0xFFFFFu;
         if (ea && cra && !t->a_fired && cra > cnt && cra - cnt < n) n = cra - cnt;
+        /* (TamaNest 2026-12-20) compare A already fired this period: the next one is after the wrap at B. Before, a timer
+         * with only its A interrupt on dropped out of the next-event time, so a game spinning on that interrupt (the
+         * Plus Color's IR carrier, 38 kHz) was fast-forwarded past it to the next other event (up to the 1-5 ms chunk end). */
+        else if (ea && cra && cra <= crb) { uint32_t w = ((crb > cnt) ? crb - cnt : 1u) + cra; if (w < n) n = w; }
         if (n == 0xFFFFFu) continue;
         uint64_t cyc = (uint64_t)n * presc_div[ck & 7];
         cyc = cyc > t->accum ? cyc - t->accum : 1;
@@ -740,6 +781,8 @@ uint32_t periph_next(Emu *e)
         uint64_t now = e->last_tick;
         if (g_ir.tx_ready_at) { uint64_t d = g_ir.tx_ready_at > now ? g_ir.tx_ready_at - now : 1u; if (d < best) best = d; }
         if (IOB(IR_TRIG) && tc_ir_avail()) { uint64_t d = g_ir.rx_next_at > now ? g_ir.rx_next_at - now : 1u; if (d < best) best = d; }
+        if (g_irg.burst) { uint64_t t = g_irg.last + IRG_CLOSE_CYC(e) + 1u, d = t > now ? t - now : 1u; if (d < best) best = d; }
+        if (e->dev.ir_gpio) { uint64_t d = tc_irg_rx_next(now); if (d && d < best) best = d; }
     }
 #endif
     return best ? (uint32_t)best : 1u;

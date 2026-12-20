@@ -96,7 +96,7 @@ src = r'''/* Threaded-dispatch interpreter for S1C33 (TamaLauncher). GENERATED b
             if (idle_pc == _f && idle_w == wcnt && idle_slow == tc_slow_ops && idle_sp == sp && idle_fl == fl && \
                 idle_alr == e->alr && idle_ahr == e->ahr) { \
                 if (idle_rv && !memcmp(idle_r, r, sizeof idle_r)) { \
-                    uint64_t _c = CYC(), _n = e->last_tick + periph_next(e); \
+                    uint64_t _c = CYC(), _n = e->last_tick + periph_next(e); PN_CNT(pn_idle); \
                     if (_n > ziel) _n = ziel; \
                     if (_n > _c) { left -= (int32_t)(_n - _c); tc_prof.idle_cyc += _n - _c; tc_idle_events++; } \
                     idle_pc = 0xFFFFFFFFu; idle_rv = 0; \
@@ -165,7 +165,7 @@ __attribute__((noinline)) static void nb_why(uint32_t f, uint32_t n, int side, i
 /* (2026-12-06, player report: P's catch game sometimes at 16 % speed for ~10 s) a rejected loop stayed rejected until four
  * other loops had been rejected after it, so a waiting loop that once changed something while the ball moved was never
  * skipped again. Rejections now expire after NB_REJ_CYC guest cycles (~1 s) and the loop is probed again. */
-#define NB_REJ_CYC ((tn4u_exact && tn4u_enabled && tn4u_bump_active && !g_pn.field) ? 1000000ull : 20000000ull)   /* (Rurounik R37: 4U BUMP) */
+#define NB_REJ_CYC (tc_ir_quiet ? 50000ull : (tn4u_exact && tn4u_enabled && tn4u_bump_active && !g_pn.field) ? 1000000ull : 20000000ull)   /* (Rurounik R37: 4U BUMP; 2026-12-20: infrared link - byte interrupts land in most passes) */
 static uint32_t nb_rej[4]; static uint32_t nb_rej_k; static uint64_t nb_rej_t[4];
 #define NB_REJ1(k, f) (nb_rej[k] == (f) && CYC() - nb_rej_t[k] < NB_REJ_CYC)
 #define NB_REJECTED(f) (NB_REJ1(0, f) || NB_REJ1(1, f) || NB_REJ1(2, f) || NB_REJ1(3, f))
@@ -174,10 +174,10 @@ static uint32_t nb_rej[4]; static uint32_t nb_rej_k; static uint64_t nb_rej_t[4]
             if (nb_pc == _f) { \
                 if (nb_n <= NB_LOG && nb_side == tc_side_ops && nb_sp == sp && nb_fl == fl && nb_alr == e->alr && nb_ahr == e->ahr && \
                     !memcmp(nb_r, r, sizeof nb_r) && NBT(nb_neutral(e, nb_n))) { \
-                    uint64_t _c = CYC(), _nx = e->last_tick + periph_next(e); \
+                    uint64_t _c = CYC(), _nx = e->last_tick + periph_next(e); PN_CNT(pn_nb); \
                     if (_nx > ziel) _nx = ziel; \
                     if (_nx > _c) { left -= (int32_t)(_nx - _c); tc_prof.idle_cyc += _nx - _c; tc_prof.nb_skips++; tc_idle_events++; } \
-                    nb_n = 0; nb_side = tc_side_ops; \
+                    nb_n = 0; nb_side = tc_side_ops; if (tc_ir_quiet) nb_fail = 0; /* (2026-12-20 link: count failures in a row) */ \
                 } else if ((NB_WHY(_f, nb_n, nb_side == tc_side_ops, nb_sp == sp && nb_fl == fl && nb_alr == e->alr && nb_ahr == e->ahr, nb_r, r), ++nb_fail >= 3)) { nb_rej_t[nb_rej_k & 3] = CYC(); nb_rej[nb_rej_k++ & 3] = _f; nb_pc = 0xFFFFFFFFu; nb_on = 0; } \
                 else { nb_n = 0; nb_side = tc_side_ops; nb_sp = sp; nb_fl = fl; nb_alr = e->alr; nb_ahr = e->ahr; memcpy(nb_r, r, sizeof nb_r); } \
             } else if ((nb_pc == 0xFFFFFFFFu || CYC() - nb_t0 > 100000u) && !NB_REJECTED(_f)) { \
@@ -305,6 +305,96 @@ static __attribute__((noinline)) uint64_t tn4u_delay_skip(Emu *e, const uint16_t
         if(n){r[5]+=n;return ((uint64_t)flags<<32)|n*9;}
     }
     return 0;
+}
+/* (2026-12-20) Plus Color / Hexagontchi infrared: the game sends and receives with timer 5 interrupting 25,000-74,000
+ * times a game second; its handler only adds 1 to a counter in A0RAM and acknowledges the timer, while the main code
+ * waits in 3-instruction loops for that counter ("ld.w rd,[ra]; cmp rd,0; jreq" = wait for the next interrupt, or
+ * "ld.w rd,[ra]; cmp rd,rb; jrule" = wait until it passes rb). Interpreting every interrupt, handler and loop pass cost
+ * ~12,000 ESP cycles per interrupt. Here such a wait runs in C: the clock jumps to each timer-5 compare, the interrupt's
+ * work is done exactly as its code would (return address and PSR pushed, pushn %r2, counter + 1, the flag cleared by
+ * the same halfword write, the same 17 words of time), then one loop pass. Only when the vector, the entry code and the
+ * handler are exactly that code; any other interrupt or event in between is left to the interpreter. */
+#ifdef TC_DIAG
+#define PN_CNT(f) (tc_prof.f++)
+#else
+#define PN_CNT(f) ((void)0)
+#endif
+int tc_irqwait_on = 1;
+uint32_t tc_irqwait_n, tc_irqwait_irq;
+static const uint16_t IW_HTAIL[11] = { 0x3021, 0x6011, 0x3c21, 0xc006, 0xc00a, 0x6c42, 0xc002, 0x6c01, 0x3821, 0x0242, 0x04c0 };
+static uint64_t iw_t5_next(Emu *e)                 /* absolute cycle of timer 5's next compare-A event */
+{
+    const uint32_t base = 0x300780 + 5 * 8;
+    if (!(IOB(base + 6) & 1)) return UINT64_MAX;
+    const uint8_t ck = IOB(0x3007E0 + 5 * 2);
+    if (!(ck & 8)) return UINT64_MAX;
+    const uint32_t cra = (uint32_t)(IOB(base) | (IOB(base + 1) << 8)), crb = (uint32_t)(IOB(base + 2) | (IOB(base + 3) << 8));
+    const T16 *t = &e->t16[5];
+    const uint32_t cnt = t->counter;
+    uint32_t n;
+    if (cra && !t->a_fired && cra > cnt) n = cra - cnt;
+    else if (cra && cra <= crb) n = ((crb > cnt) ? crb - cnt : 1u) + cra;
+    else return UINT64_MAX;
+    uint64_t cyc = (uint64_t)n * presc_div[ck & 7];
+    cyc = cyc > t->accum ? cyc - t->accum : 1;
+    return e->last_tick + cyc;
+}
+static __attribute__((noinline)) uint32_t tc_irqwait(Emu *e, uint32_t iaddr, const uint16_t *q, uint64_t ziel, int32_t kw)
+{
+    if (!tc_irqwait_on || e->pending_irq) return 0;
+    const uint32_t h0 = q[0], h1 = q[1];
+    if ((h0 & 0xFF00u) != 0x3000u) return 0;
+    const uint32_t rd = h0 & 15, ra = (h0 >> 4) & 15;
+    int kind; uint32_t rb = 0;
+    if (h1 == (0x6800u | rd) && q[2] == 0x18FEu) kind = 1;
+    else if ((h1 & 0xFF0Fu) == (0x2A00u | rd) && q[2] == 0x16FEu) { kind = 2; rb = (h1 >> 4) & 15; if (rb == rd) return 0; }
+    else return 0;
+    if (!e->f_ie || e->pending_irq || !(IOB(0x300274) & 0x80)) return 0;
+    const uint32_t lvl = (IOB(0x300268) >> 4) & 7;
+    if (lvl <= e->il) return 0;
+    const uint32_t vec = f_rd32(e, e->ttbr + 51u * 4u);
+    const uint32_t s1 = f_rd16(e, vec + 2), s2 = f_rd16(e, vec + 4);
+    if (f_rd16(e, vec) != 0x0202u || (s1 & 0xE000u) != 0xC000u || (s2 & 0xFC0Fu) != 0x6C01u || f_rd16(e, vec + 6) != 0x0681u) return 0;
+    const uint32_t ha = ((s1 & 0x1FFFu) << 6) | ((s2 >> 4) & 0x3Fu);
+    const uint32_t g0 = f_rd16(e, ha), g1 = f_rd16(e, ha + 2);
+    if ((g0 & 0xE000u) != 0xC000u || (g1 & 0xFC0Fu) != 0x6C02u) return 0;
+    for (int i = 0; i < 11; i++) if (f_rd16(e, ha + 4 + 2 * (uint32_t)i) != IW_HTAIL[i]) return 0;
+    const uint32_t ca = ((g0 & 0x1FFFu) << 6) | ((g1 >> 4) & 0x3Fu);
+    if (r[ra] != ca) return 0;
+    uint8_t *cp = f_ramp(e, ca, 4);
+    if (!cp) return 0;
+    const uint32_t loop = iaddr - 4;
+    const uint64_t cstart = e->cycles;
+    uint32_t irqs = 0, done = 0;
+    for (;;) {
+        if (e->cycles > e->last_tick) { periph_tick(e, (uint32_t)(e->cycles - e->last_tick)); e->last_tick = e->cycles; }
+        if (e->pending_irq || e->cycles >= ziel) break;
+        uint64_t tn = e->last_tick + periph_next(e), t5 = iw_t5_next(e);
+        if (tn > ziel) tn = ziel;
+        if (t5 > tn) { if (tn <= e->cycles) break; tc_prof.idle_cyc += tn - e->cycles; e->cycles = tn; continue; }
+        if (t5 > e->cycles) { tc_prof.idle_cyc += t5 - e->cycles; e->cycles = t5; }
+        periph_tick(e, (uint32_t)(e->cycles - e->last_tick)); e->last_tick = e->cycles;
+        if (e->pending_irq != 51u || e->pending_level != lvl) break;      /* (not only ours: the interpreter takes it) */
+        /* the interrupt: return address (the loop), PSR, then the entry code's pushn %r2 */
+        const uint32_t psr = (e->psr_rest & ~0xF1Fu) | e->f_n | ((uint32_t)e->f_z << 1) | ((uint32_t)e->f_v << 2) | ((uint32_t)e->f_c << 3) |
+                             ((uint32_t)e->f_ie << 4) | ((uint32_t)(e->il & 0xF) << 8);
+        uint32_t sp = e->sp;
+        f_wr32(e, sp - 4, loop); f_wr32(e, sp - 8, psr); f_wr32(e, sp - 12, r[2]); f_wr32(e, sp - 16, r[1]); f_wr32(e, sp - 20, r[0]);
+        e->pending_irq = 0; tc_prof.irq_taken++; irqs++;
+        const uint32_t v = (uint32_t)(cp[0] | (cp[1] << 8) | (cp[2] << 16) | ((uint32_t)cp[3] << 24)) + 1u;
+        cp[0] = (uint8_t)v; cp[1] = (uint8_t)(v >> 8); cp[2] = (uint8_t)(v >> 16); cp[3] = (uint8_t)(v >> 24);
+        mem_write16(e, 0x300284, 0x0080);           /* the handler's acknowledge (clears the timer-5 A flag) */
+        e->cycles += (uint64_t)(17 + 3) * (uint64_t)kw;   /* entry code + handler (17 words), then one loop pass (3) */
+        uint32_t fl;
+        (void)op_sub(v, kind == 1 ? 0u : r[rb], &fl);
+        r[rd] = v;
+        e->f_n = (fl >> 3) & 1; e->f_z = (fl >> 2) & 1; e->f_v = (fl >> 1) & 1; e->f_c = fl & 1;
+        if (kind == 1 ? v != 0 : v > r[rb]) { e->pc = iaddr + 2; done = 1; break; }
+    }
+    if (!irqs && e->cycles == cstart) return 0;
+    if (!done) e->pc = loop;
+    tc_irqwait_n++; tc_irqwait_irq += irqs;
+    return 1;
 }
 void IRAM_ATTR tc_turbo(Emu *e, uint64_t ziel)
 {
@@ -472,7 +562,13 @@ L_jc: {
                     skipped=tc_tn4u_pass_skip(e,iaddr,CYC(),ziel,left-1);
             }
             if(skipped){left-=(int32_t)skipped;tn4u_skip_cycles+=skipped;tc_prof.idle_cyc+=skipped;}
-            else { IDLE_JUMP(iaddr,target); }
+            else {
+                if (iaddr-target==4u && (hw==0x18FEu || hw==0x16FEu) && !slot && target>=fwlo && iaddr-fwlo<fwlen-1) {   /* (2026-12-20) timer-5 counter wait: in C (see tc_irqwait) */
+                    SYNC_OUT();                                  /* (returns 0 = nothing changed: carry on below) */
+                    if (tc_irqwait(e, iaddr, (const uint16_t *)(fwp + (target - fwlo)), ziel, KW)) { SYNC_IN(); chk = 1; NEXT(); }
+                }
+                IDLE_JUMP(iaddr,target);                         /* (one copy: the macro is big and tc_turbo lives in IRAM) */
+            }
             HLE_DRAW();
         }
         NEXT();

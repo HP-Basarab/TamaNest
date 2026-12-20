@@ -38,12 +38,13 @@ TC_INIT void tc_profile_plus_color(DeviceProfile *d)
 }
 
 /* Tamagotchi iD and iD Melody (2026-11-22, from tamaemu's "id" / "id-melody" profiles): Plus Color's memory map
- * (4 MB NOR at 0xC00000, vectors at its base) but the iD family's 18.432 MHz clock, no top parameter sectors,
- * retail debug strap like iD L, and UART IR. */
+ * (4 MB NOR at 0xC00000, vectors at its base) but the iD family's 18.432 MHz clock, retail debug strap like iD L,
+ * and UART IR. (TamaNest 2026-12-20) 8 KB parameter sectors at the TOP like the Plus Color (tamaemu has none): the iD
+ * keeps a downloaded item at 0x3F0000 and its pet at 0x3FE000 in the same 64 KB, and erases only the pet's 8 KB when
+ * it saves (after a connection); with one 64 KB sector that erase wiped the item and the home screen hung. */
 TC_INIT void tc_profile_id(DeviceProfile *d, bool melody)
 {
     tc_profile_plus_color(d);
-    d->flash_top_boot = false;
     d->debug_strap_high = false;
     d->sleep_flag = melody ? 0x000011E0u : 0x00000EFCu;
     d->osc3_hz = 18432000u;

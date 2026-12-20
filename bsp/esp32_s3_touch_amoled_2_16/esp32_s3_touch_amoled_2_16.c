@@ -4,6 +4,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_io_additions.h"
+#include "esp_lcd_panel_io_interface.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_check.h"
@@ -13,6 +14,7 @@
 #include "driver/ledc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 
 #include "esp_lcd_co5300.h"
 #include "esp_lcd_touch_cst9217.h"
@@ -450,6 +452,29 @@ static void bsp_lvgl_rounder_cb(lv_disp_drv_t *disp_drv, lv_area_t *area)
 }
 #endif
 /* TamaLauncher: the panel IO handle, to read the panel (scanline) */
+/* TamaNest 2026-12-20: every panel transfer takes turns. The SPI driver lets one task at a time own the bus for a
+ * device; the screen library's picture strips (lvgl task) and TamaNest's own commands (wake 0x11/0x29, brightness 0x51,
+ * sleep 0x28/0x10, from the menu task) could overlap after the menu woke up, and both tasks then waited for the bus for
+ * good (frozen screen, title missing; caught with OpenOCD on 2026-12-20). Same cause as the LCD 1.54 freeze. */
+static SemaphoreHandle_t s_io_mtx;
+static esp_err_t (*s_tx_param0)(esp_lcd_panel_io_t *, int, const void *, size_t);
+static esp_err_t (*s_tx_color0)(esp_lcd_panel_io_t *, int, const void *, size_t);
+static esp_err_t (*s_rx_param0)(esp_lcd_panel_io_t *, int, void *, size_t);
+static esp_err_t io_tx_param_l(esp_lcd_panel_io_t *io, int c, const void *p, size_t n)
+{ xSemaphoreTakeRecursive(s_io_mtx, portMAX_DELAY); esp_err_t e = s_tx_param0(io, c, p, n); xSemaphoreGiveRecursive(s_io_mtx); return e; }
+static esp_err_t io_tx_color_l(esp_lcd_panel_io_t *io, int c, const void *p, size_t n)
+{ xSemaphoreTakeRecursive(s_io_mtx, portMAX_DELAY); esp_err_t e = s_tx_color0(io, c, p, n); xSemaphoreGiveRecursive(s_io_mtx); return e; }
+static esp_err_t io_rx_param_l(esp_lcd_panel_io_t *io, int c, void *p, size_t n)
+{ xSemaphoreTakeRecursive(s_io_mtx, portMAX_DELAY); esp_err_t e = s_rx_param0(io, c, p, n); xSemaphoreGiveRecursive(s_io_mtx); return e; }
+static void io_serialise(esp_lcd_panel_io_handle_t io)
+{
+    if (!io || s_io_mtx) return;
+    s_io_mtx = xSemaphoreCreateRecursiveMutex();
+    if (!s_io_mtx) return;
+    s_tx_param0 = io->tx_param; io->tx_param = io_tx_param_l;
+    s_tx_color0 = io->tx_color; io->tx_color = io_tx_color_l;
+    if (io->rx_param) { s_rx_param0 = io->rx_param; io->rx_param = io_rx_param_l; }
+}
 esp_lcd_panel_io_handle_t bsp_display_get_io(void) { return io_handle; }
 
 esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_handle_t *ret_panel, esp_lcd_panel_io_handle_t *ret_io)
@@ -476,6 +501,7 @@ esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_hand
         },
     };
     ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)BSP_LCD_SPI_NUM, &io_config, &io_handle));
+    io_serialise(io_handle);
     const esp_lcd_panel_dev_config_t panel_config = {
         .reset_gpio_num = BSP_LCD_RST,
         .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
