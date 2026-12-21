@@ -8303,7 +8303,7 @@ static void dmc_session(const char *filename);
 static bool game_start(const char *filename)
 {
     /* The GPCE4 session owns its entire task and display lifecycle. */
-    if (rom_info(filename)->family == 4) { dmc_session(filename); return false; }
+    if (rom_info(filename)->family == 4) { play_add(filename, 1); dmc_session(filename); return false; }   /* (MOST PLAYED counts it here: no game_loop) */
     if (rom_info(filename)->family == 3) return t18_start(filename);   /* Meets / On */
     char path[160];
     rom_path(path, sizeof path, filename);
@@ -8496,7 +8496,8 @@ static bool game_start(const char *filename)
 
     if (s_emu->dev.nfc_pn512) { char tp[160]; rom_path(tp, sizeof tp, filename); tn4u_ble_begin(s_emu, tp); }
     irl_set_gpio(s_emu->dev.ir_gpio && !s_emu->dev.nfc_pn512);   /* Plus Color / Hexagontchi: LED marks, not UART bytes */
-    if (!s_emu->dev.nfc_pn512) {   /* (2026-12-20) infrared to another board: iD, iD L, P's (UART IR), Plus Color (GPIO) */
+    if (!s_emu->dev.nfc_pn512 && !tc_is_mix(s_emu)) {   /* (2026-12-20) infrared to another board: iD, iD L, P's (UART IR), Plus Color (GPIO);
+                                                     * not the M!X: its own link (mix_now.c, Rurounik R26) owns the radio */
         const RomModel b = rom_base(filename);
         const uint32_t rv = mem_read32(s_emu, s_emu->dev.ttbr_reset);
         uint32_t mf = 0, cx = 0;                   /* session gate (tamaemu docs/device-map.md; P's checked on the Mac 2026-12-20) */

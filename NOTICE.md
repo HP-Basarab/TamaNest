@@ -31,6 +31,14 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
   the firmware's polling, flash and delay loops (`t18cpu.c`), reading the ROM from TamaNest's ROM store, and the
   ESP32-S3 host (`main/t18_game.c`, `main/t18_ble.c`).
 
+## Digimon Color / Pendulum Color core (`components/dmc`)
+
+- Ported to TamaNest by **Rurounik** (their R26 work, December 2026) from **Fakonov's GPCE4 emulator**
+  (https://github.com/Fakonov/digimon-color-emulator-for-aipassport), GNU GPL version 2 or later (`components/dmc/COPYING`),
+  which adapts the unSP 2.0 CPU, the Generalplus GPCE4 SoC, the SPI flash and the ST7735 LCD of **MAME**. The unSP
+  sources credit Segher Boessenkool, Ryan Holtz and David Haywood. Provenance and Rurounik's changes are in
+  `components/dmc/ORIGIN.md`. No cartridge or internal ROM data is included: players supply both from their own toy.
+
 ## Classic core (`main/classic`)
 
 - **E0C6200 interpreter** (`main/classic/epson6200.h`) by **Rurounik** (TamaNest contribution of 2026-12-06, GNU GPL
@@ -115,6 +123,11 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
   Bluetooth (`components/tama_core/tn4u/`, `main/tn4u_ble.c`, `.h`: the PN512 model, BUMP, Touch Spot cards and the
   app link with their companion app; TamaNest added the BUMP menu item and retries, the faster "TOUCH!" wait and the
   profiles of more dumps, marked in the files).
+  Their R26 work: the Tamagotchi M!X (the colour core's M!X memory map, peripherals and native drawing:
+  `components/tama_core/tc_mix*.inc`, `tc_mix_raster.h`; `main/mix_pet.h`, `main/mix_tap.h`), Digimon Color and
+  Pendulum Color (`components/dmc`, `main/dmc_*.h`, `main/dmc_session.inc`, `main/colour_window.h`), and the ESP-NOW
+  links between two nests for the M!X, Meets/On and Digimon Color (`main/mix_now.c`, `main/mix_air.c`,
+  `main/t18_nest_link.c`, `main/wg_panel.c` and the Meets/On core's link and gift support).
 
 ## Fonts
 
