@@ -1,3 +1,34 @@
+# TamaNest 1.15.0
+
+## New
+
+- **SCREENSHOTS in the main menu:** your screenshots, grouped by game with a small picture. Open one to see it
+  large, then MORE > SEND TO PHONE: TamaNest joins your Wi-Fi and shows a QR code, and scanning it with a phone on the
+  same Wi-Fi opens the picture (as a PNG) ready to save or share. MORE > DELETE removes it.
+- **Screenshot button (LCD 2.16):** quick menu > SCREENSHOT puts a camera button on the screen; tap it to take a
+  screenshot, tap the X to close it. Games that use touch themselves, and the LCD 1.54, keep the 3-second countdown.
+- **CLASSIC DIGIMON:** the Digimon toys (V1-V4 with their English patches, D-Tector, D-Power) have their own menu;
+  CLASSIC TMGC keeps the Tamagotchis and the other classics.
+- **Pocket Pikachu (beta)** in CLASSIC TMGC: A, B and C are its A, B and START keys, and walking with the device
+  counts steps. Thanks to Rurounik for its core.
+- **ROM folders follow the main menu:** with ROM FOLDERS on AUTO, ROMs are sorted into `roms/COLOUR TMGC/<toy>/`,
+  `roms/CLASSIC TMGC/` and `roms/CLASSIC DIGIMON/`. ROMs already sorted into the old folders (`roms/PS/`,
+  `roms/CLASSIC/` ...) move by themselves, and the empty old folders are removed. Saves are not affected.
+- **Character names:** the game list shows the pet's character name for the English Meets, On and Some (when the pet
+  has no name of its own) and for the English 4U+, for example MAMETCHI.
+- **SAVE & POWER OFF** in the quick menu: saves the game and switches TamaNest off.
+- **Wi-Fi transfer:** drop whole folders onto the page, or use UPLOAD FOLDER; the folders are made on the SD card.
+- **Unknown files** in `roms/` say UNKNOWN FILE in the list; you can still start them with START ANYWAY.
+
+## Improvements
+
+- **Battery life in the menus:** the speaker kept the device awake while the menus were asleep. They now sleep
+  properly.
+- **Pet pictures keep their clothes** and accessories in the game list and on the loading screen.
+- **ROM files a little short of 8 MB** (some dumps miss the empty end) are recognised as the game they are.
+- **No restart after a Wi-Fi transfer** when memory was tight but still enough.
+- **Main menu:** SETTINGS, SCREENSHOTS and FILE TRANSFER now sit below the line, under the game lists.
+
 # TamaNest 1.14.1
 
 ## Fixes

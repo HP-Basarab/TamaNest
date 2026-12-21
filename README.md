@@ -37,7 +37,7 @@ Questions, help or ideas? Join the [TamaNest Discord](https://discord.gg/X9EURyr
 
 English and Japanese dumps both work. Special editions are recognised automatically when they are known.
 
-### Classic toys (CLASSIC TMGC)
+### Classic toys (CLASSIC TMGC and CLASSIC DIGIMON)
 
 | Toy | Notes |
 |---|---|
@@ -58,9 +58,11 @@ English and Japanese dumps both work. Special editions are recognised automatica
 | Tamagotchi Tama-Go | Figures: put your figure dumps in `dlc/TAMAGO/`, then quick menu > DLC |
 | Digimon D-Power (EU 1.01) (beta) | Walk with the device to count steps (motion sensor). Touch the top, bottom, left or right of the screen for its arrow buttons. When it asks for a card, swipe down from the top of the screen |
 | Pokémon Breeder mini (English) (beta) | Left key = A, middle key = B, right key = C; touch near an edge of the screen for the D-pad. Put the Pokémon mini BIOS (`.min`, 4 KB) in `roms/` too; without it PokeMini's free BIOS is used |
+| Pocket Pikachu (beta) | A, B and C are its A, B and START keys. Walk with the device to count steps (motion sensor) |
 
 Put the ROM files (12 KB to 1 MB `.bin`, `.min` for the Pokémon mini, `.tnx` for the Devilgotchi) in `roms/` like the others; TamaNest recognises
-these exact dumps and lists them under CLASSIC TMGC in the main menu. English patches of the classic Tamagotchis and
+these exact dumps and lists them in the main menu: the Digimon (V1-V4, D-Tector, D-Power) under CLASSIC DIGIMON, all
+the others under CLASSIC TMGC. English patches of the classic Tamagotchis and
 Digimon work too (beta): a file named like `TamagotchiP1_EN.bin` is listed with EN, other patched copies with MOD. Homebrew made for the P1 / P2 hardware (any other 12 KB `.bin`) is listed by its file name and runs like a P1 (its clock is its own). Their clock follows the device's clock: set it once on the toy's own clock
 screen and it jumps to the right time. Saves work as for the colour toys (no status bars or export; EZTOOLS for most of them, see below). Quick menu >
 PICTURE > PALETTE gives the LCD other colours (22 sets, or your own).
@@ -113,13 +115,14 @@ Everything works the same on both boards, with a few differences on the smaller 
 ## SD card
 
 ```
-roms/          your ROMs (.bin), loose or in folders (TamaNest can sort them into one folder per toy:
-               COLOR, ID, IDL, PS, 4U, 4UPLUS, ON, CLASSIC)
+roms/          your ROMs (.bin), loose or in folders (two levels). TamaNest can sort them like the main menu:
+               COLOUR TMGC/ (with one folder per toy: COLOR, ID, IDL, PS, 4U, 4UPLUS, ON),
+               CLASSIC TMGC/ and CLASSIC DIGIMON/
 saves/         TamaNest saves (one per game, plus safety copies;
                saves/backups/ keeps each game's save from the start of the last 7 days)
 dlc/           DLC files, one folder per game: ID, IDL, PS, 4U, 4UPLUS, ON (also locations), TAMAGO (figures)
 exports/       exported saves (quick menu > EXPORT SAVE)
-screenshots/   screenshots (quick menu > SCREENSHOT IN 3S)
+screenshots/   screenshots (quick menu > SCREENSHOT; see them in the main menu's SCREENSHOTS)
 skins/         your own pictures for a game's shell and classic screens (see Skins below);
                skins/TMGC COLOUR SHELLS/ holds shell pictures for any colour game (see Custom shells below)
 update/        put tamanest.bin here to update without a computer
@@ -195,12 +198,12 @@ top to bottom).
 | **Feels like the real toy** | Runs the toy's own firmware with its own sounds and evolutions; the date and time follow the device's clock; the pet sleeps and wakes like the toy. |
 | **Clock sync** | Quick menu > GAME > CLOCK SYNC, for each game: ON (the game's clock follows the device's clock) or OFF (the game keeps its own time, for example a time you set in the game). |
 | **Automatic saves** | When you leave a game and every 5 minutes (every hour while the game's screen is off), plus a daily backup of each game's save (last 7 days). The game's own saves (purchases, items) are kept. |
-| **ROM folders** | Put ROMs loose in `roms/` or in folders of your own (one level). TamaNest offers once to sort known ROMs into one folder per toy (SETTINGS > GAME LIST > ROM FOLDERS: AUTO / OFF). If a ROM file changes, TamaNest notices, reads it again and asks before loading a save made with the old file (SAVE CHECK). |
+| **ROM folders** | Put ROMs loose in `roms/` or in folders of your own (up to two levels). TamaNest offers once to sort known ROMs like the main menu: `roms/COLOUR TMGC/<toy>/`, `roms/CLASSIC TMGC/` and `roms/CLASSIC DIGIMON/` (SETTINGS > GAME LIST > ROM FOLDERS: AUTO / OFF). ROMs sorted by TamaNest 1.14 or older (`roms/PS/`, `roms/CLASSIC/` ...) move to the new folders by themselves. If a ROM file changes, TamaNest notices, reads it again and asks before loading a save made with the old file (SAVE CHECK). |
 | **Game list** | Each colour game shows its current pet (taken from the screen when the game saves) with its age and generation, for the Meets/On also its name, for example POMPOTCHI - AGE 1 - GEN 2. For the English P's also its name, for example PETITHANATCHI - AGE 0 - GEN 1 (long lines slide sideways on the highlighted game). Games without a pet yet show an egg and when they were last played. CLASSIC TMGC shows each classic's pet and, for most Tamagotchis and the Digimon, its age; editions of the same toy (for example P1, P1 JAPAN and P1 EN) are grouped into one row. The loading screen shows the pet too, or (SETTINGS > SCREEN > LOADING > PET) the pet walks along the loading bar. |
 | **Shell colours** | Quick menu > SHELL > SHELL COLOURS, for each game: AUTO (the toy's own colour), OFF, 19 built-in colours or your own (see below). At the normal size the colour changes live around the game. |
 | **Custom shells** | Quick menu > SHELL > CUSTOM SHELLS: shell pictures from `skins/TMGC COLOUR SHELLS/` for any colour game, chosen live (see below). |
 | **Friends link** | Tamagotchi Friends: EXCHANGE, BFF, VISIT and SPECIAL without a second toy. In the game's connection menu TamaNest lists a new friend to meet, or friends you have met before with their friendship level. |
-| **Classic toys** | The original Tamagotchi (P1, P2, Angel, Morino, Umino, Genjintchi, Mothra, Tamaotch, Yasashii, Santaclautchi, Devilgotchi), Tamagotchi Mini (2017), Connection V3, Uratama, Friends and Tama-Go, Digimon V1-V4, the D-Tector (beta) and the D-Power (beta), and the Pokémon Breeder mini (beta) in their own CLASSIC TMGC menu, with the LCD drawn dot by dot. |
+| **Classic toys** | The original Tamagotchi (P1, P2, Angel, Morino, Umino, Genjintchi, Mothra, Tamaotch, Yasashii, Santaclautchi, Devilgotchi), Tamagotchi Mini (2017), Connection V3, Uratama, Friends and Tama-Go, the Pokémon Breeder mini (beta) and Pocket Pikachu (beta) in CLASSIC TMGC; Digimon V1-V4, the D-Tector (beta) and the D-Power (beta) in CLASSIC DIGIMON, with the LCD drawn dot by dot. |
 | **Skins** | Your own pictures for a game's shell, and for the classic toys the screen behind the LCD and the icons (see Skins below). |
 | **LCD effect** | SETTINGS > PICTURE, or quick menu > PICTURE: LCD COLOURS ON/OFF (softer colours like a real LCD; on by default on the 2.16, off on the 1.54) and LCD EFFECT, the pattern: OFF, GRID (a fine pixel grid), MATRIX (the 2.16's default: dark gaps between the pixels, like the real screens) or STRIPE (a red and a blue edge on each pixel), each explained on screen. INTENSITY (B steps 1X, 2X, 3X) sets how strong the pattern is. ON THE SHELL (off by default) puts the pattern on the shell, status bars, battery and clock too, at the normal size. Classic toys draw their own LCD dots, so it does not apply to them. |
 | **Menu colour** | SETTINGS > MENUS > THEME: TamaNest's menus in green, mint, sea glass, blue, lavender, pastel pink, pink, berry, amber or grey. DARK MODE gives any of them dark menus. |
@@ -212,7 +215,7 @@ top to bottom).
 | **MyMeets (Meets/On/Some)** | Connect the MyMeets app (or MixingMeets) over Bluetooth, like the real toy: Gotchi Points, items and more. Bluetooth is only on while the game is in its app mode. |
 | **Connect two TamaNests** | Plus Color, Hexagontchi, iD, iD Lovely Melody, iD L and P's: the game's own connection menu works between two TamaNests over the air, like pointing two toys at each other (play, visits, presents). Start it on both, as on the real toys. Both need TamaNest 1.13.0 or newer. |
 | **FAST MENUS (Meets/On/Some)** | Quick menu > GAME: the On's menus open and scroll faster than on the real toy, and closing a menu with C goes straight back to the room. Only menus: walks, outings, games and animations keep their own speed. |
-| **Screenshots** | Quick menu > SCREENSHOT IN 3S: a 3-second countdown, then the game screen is saved to `screenshots/`. |
+| **Screenshots** | Quick menu > SCREENSHOT: on the LCD 2.16 a camera button appears on the screen (tap it; the X closes it), otherwise a 3-second countdown; the game screen is saved to `screenshots/`. The main menu's SCREENSHOTS lists them by game with a small picture: open one large, then MORE > SEND TO PHONE shows a QR code that opens the picture (as a PNG) on a phone on the same Wi-Fi, or DELETE. |
 | **DLC** | Put download files (items, food, games, destinations - also community patches, which arrive as destinations; locations for Meets/On/Some, two at a time) in the game's folder in `dlc/` (subfolders are fine), then quick menu > DLC > ADD FROM SD, which shows a picture of each item (B opens a page with a big picture). Works for iD, iD L, P's, 4U, 4U+ and Meets/On/Some. Files whose check number does not match (often fan-made) show a **!** and can be added anyway. |
 | **Tone** | Quick menu > GAME > TONE, for each game: ENHANCED (brighter, the default), FILTERED (softer), ORIGINAL (a plain buzzer tone; on Meets/On a match for the real toy's buzzer) or, for colour games, PIEZO (the Meets/On buzzer sound). |
 | **Date and time** | Set it by hand, or once from the internet with your time zone. It is never changed automatically. 12 or 24 hour clock (SETTINGS > DATE/TIME > CLOCK). |

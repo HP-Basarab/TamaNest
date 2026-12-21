@@ -73,6 +73,9 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
 - **Uratama core** (`main/classic/ura/`: `vintage_uracpu.c`, `uracpu.h`, `uralcd.inc`, `v3ops.inc`) by **Rurounik**
   (from their R19 work, GNU GPL version 3), used unchanged: a version of mameise's Connection V3 core (Paramix
   Studio, GNU GPL version 3 or later, after BrickEmuPy's SPLB32 by azya52, CC0) for Ura Jinsei Enjoi! Tamagotchi Plus.
+- **Pocket Pikachu core** (`main/classic/pikachu_m37520.h`) by **Rurounik** (from their R45 work, GNU GPL version 3),
+  used unchanged: an M37520 interpreter after BrickEmuPy's M37520 model by azya52 (CC0). Its glue in
+  `classic_game.c` (picture, steps, saves) is TamaNest's.
 - **Devilgotchi runtime** (`main/classic/devil/`) by **Rurounik** (from their R19 work, GNU GPL version 3): runs their
   TNX file of the Devilgotchi; used unchanged except three small additions at the end of `devil_bridge.cpp` / `.h`
   (marked: the save checkpoint in memory and the game's RAM for its clock).

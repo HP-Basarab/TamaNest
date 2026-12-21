@@ -78,3 +78,7 @@ uint32_t t18g_flash_blocks(void);         /* 64 KB blocks the game has written s
 void t18g_ble_connect(int on);                          /* a phone connected / gone */
 int t18g_ble_from_phone(const uint8_t *d, int n);       /* 1 taken, 0 no room yet (try again later) */
 int t18g_ble_discoverable(void);                        /* the game wants to be found (its app mode) */
+
+/* the pet's character name from the ROM's own table (English On / English-patched Meets; false otherwise) */
+bool t18g_char_name(char *out, int n);
+void t18g_char_name_reset(void);

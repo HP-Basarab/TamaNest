@@ -17,6 +17,7 @@ static void ez_forget(void);
 #include "classic/t7/tn_t7_port.h"
 #include "classic/friends_link.h"   /* (Friends: the local link, after Rurounik's Friends V8) */
 #include "classic/dpower/dpower_port.h"   /* (D-Power: Rurounik's core, C++) */
+#include "classic/pikachu_m37520.h"       /* (Pocket Pikachu: Rurounik's M37520 core) */
 #include "classic/dpower/dpower_input.h"
 #include "classic/pokemini/pmmini_core.h"   /* (Pokemon mini: PokeMini by JustBurn through Rurounik's wrapper) */
 /* (from classic/t7/t7.h; not included whole: its FLAG_* names would clash) */
@@ -87,6 +88,8 @@ static const ClsInfo KNOWN[] = {
     { "D-POWER",        "2002", 0x44ac8f7cu, 98304,  2200000, CLS_DPOW,     false, 236, 170, 120, CLS_CLK_NONE, CLS_ICO_TAMA, CLS_MOT_DPOW, 0 },
     /* (2026-12-13) Pokemon Breeder mini (2001), the English translation Rurounik's port was made for: PokeMini */
     { "POKEMON BREEDER", "2001", 0xc0460385u, 524288, 4000000, CLS_PMINI,   false, 150, 190, 230, CLS_CLK_NONE, CLS_ICO_TAMA, 0, 0 },
+    /* (2026-12-22) Pocket Pikachu (1998, beta): Rurounik's M37520 core; a pedometer (steps from the motion sensor) */
+    { "POCKET PIKACHU", "1998", PP_ROM_CRC, PP_ROM_SIZE, PP_HZ, CLS_PIKA, false, 246, 214, 96, CLS_CLK_NONE, CLS_ICO_TAMA, CLS_MOT_STEP, 0 },
 };
 #define NKNOWN ((int)(sizeof KNOWN / sizeof KNOWN[0]))
 int cls_known_count(void) { return NKNOWN; }
@@ -232,6 +235,11 @@ static const uint8_t DEVIL_SHA[32] = DEVIL_SHA_INIT;   /* (the file was matched 
 /* D-Power (CLS_DPOW): the core keeps its state itself (dpower_port.cpp); s_dp = open, s_dsnap = its save copy */
 static bool s_dp;
 static uint8_t *s_dsnap;
+/* Pocket Pikachu (CLS_PIKA): s_pk = the core (state inside), s_pksnap = its save copy */
+static pp_core *s_pk;
+static pp_state *s_pksnap;
+static uint8_t s_pkpix[36 * 30], s_pkdig[8], s_pk_keys;
+static uint64_t s_pk_step_end, s_pk_step_next;    /* (master cycles x 512, like the core's clock) */
 static uint8_t s_dpix[512];
 static void dp_reset_inputs(void);
 /* Pokemon mini (CLS_PMINI): PokeMini keeps its state itself; s_pm = open, s_pm_bad = it stopped (bad timing / opcode),
@@ -390,6 +398,14 @@ bool cls_open(const ClsInfo *ci, const uint8_t *rom)
         cls_rebase();
         return true;
     }
+    if (ci->kind == CLS_PIKA) {
+        s_pk = CLS_ALLOC_FAST(sizeof *s_pk);
+        s_pksnap = CLS_ALLOC_BIG(sizeof *s_pksnap);
+        if (!s_pk || !s_pksnap) { cls_close(); return false; }
+        s_ci = ci; s_rom = rom;
+        cls_reset();
+        return true;
+    }
     if (ci->kind == CLS_DPOW) {
         s_dsnap = CLS_ALLOC_BIG(dp_state_size());
         if (!s_dsnap) return false;
@@ -426,6 +442,7 @@ void cls_close(void)
     CLS_FREE(s_gsnap); s_gsnap = NULL; s_g = false;
     if (s_dp) dp_release();
     CLS_FREE(s_dsnap); s_dsnap = NULL; s_dp = false;
+    CLS_FREE(s_pk); s_pk = NULL; CLS_FREE(s_pksnap); s_pksnap = NULL;
     if (s_dv) devil_close(s_dv);
     s_dv = NULL; CLS_FREE(s_dvsnap); s_dvsnap = NULL;
     if (s_pm) pmm_core_stop();
@@ -536,8 +553,9 @@ static void cls_rebase(void)
     if (s_dv) s_dvbase = devil_cycles(s_dv);
     if (s_dm && s_dm->active) cl_dm_end(s_dm, s_c, false);
     s_dm_req = 0;
-    s_base = s_g || s_v3 || s_t7 || s_dp || s_pm || s_dv ? 0 : s_c->s.ticks; s_us = 0; s_tcyc = 0;
-    s_hz = s_dv ? dv_hz(devil_pitch(s_dv)) : s_pm ? 0 : s_t7 ? t7_snd_tone_hz(NULL) : s_v3 ? s_vc->tone_hz() : s_g ? mini_tone() : s_dp ? dp_tone() : ep_hz(s_c);
+    s_base = s_g || s_v3 || s_t7 || s_dp || s_pm || s_dv || s_pk ? 0 : s_c->s.ticks; s_us = 0; s_tcyc = 0;
+    s_pk_step_end = s_pk_step_next = 0; s_pk_keys = 0xFF;
+    s_hz = s_pk ? pp_tone(s_pk) : s_dv ? dv_hz(devil_pitch(s_dv)) : s_pm ? 0 : s_t7 ? t7_snd_tone_hz(NULL) : s_v3 ? s_vc->tone_hz() : s_g ? mini_tone() : s_dp ? dp_tone() : ep_hz(s_c);
     s_pm_frames = 0; s_pm_keys = 0xff;
     dp_reset_inputs();
     s_force = true; s_sh_left = 0; s_keys_prev = 0; s_ct_req = 0; s_ct_until = 0; s_gkeys = 0; cls_clock_follow_reset(); dt_reset_inputs();
@@ -549,6 +567,7 @@ static void hb_lcd_on(void) { if (s_c && cls_is_homebrew(s_ci)) s_c->s.io[0x71] 
 void cls_reset(void)
 {
     ez_forget();
+    if (s_pk) { pp_init(s_pk, s_rom); pp_input(s_pk, 0, false); cls_rebase(); return; }
     if (s_v3) { s_vc->reset(); cls_rebase(); return; }   /* (its EEPROM stays, like the real toy's) */
     if (s_t7) {                                       /* restart with the EEPROM kept, like the real toy's */
         static uint8_t ee[TN_T7_EE_BYTES];
@@ -877,8 +896,27 @@ static void pm_run_us(uint32_t us, uint8_t keys)
         if (memcmp(s_pmwk, s_pmfr, PMM_PIXELS)) { memcpy(s_pmfr, s_pmwk, PMM_PIXELS); s_pm_new = true; }
     }
 }
+/* Pocket Pikachu: our A = its A, B = B, C = its START. A step (cls_dt_step) holds the pedometer switch ("reflect")
+ * for 20 ms of game time, at most one every 60 ms (Rurounik's timing). Run in 500 us pieces for the buzzer. */
+#define PK_PIECE_US 500
+static void pk_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz))
+{
+    while (us && s_pk) {
+        const uint64_t clk = s_pk->s.clock;
+        if (s_dt_pend && clk >= s_pk_step_next) { s_dt_pend--; s_pk_step_end = clk + 80000ull * 512; s_pk_step_next = clk + 240000ull * 512; }
+        const uint8_t k = (uint8_t)((keys & 3) | (keys & 4 ? 4 : 0)), step = clk < s_pk_step_end;
+        if ((uint8_t)(k | step << 7) != s_pk_keys) { s_pk_keys = (uint8_t)(k | step << 7); pp_input(s_pk, k, step); }
+        const uint32_t n = us > PK_PIECE_US ? PK_PIECE_US : us;
+        s_us += n; us -= n;
+        if (!pp_run(s_pk, n * (PP_HZ / 1000000u))) return;   /* (an opcode the core does not know: it stops) */
+        const unsigned hz = pp_tone(s_pk);   /* (measured from the buzzer pin's edges: wobbles by a few % - only real changes) */
+        const unsigned dlt = hz > s_hz ? hz - s_hz : s_hz - hz;
+        if (!hz != !s_hz || dlt * 100u > s_hz * 4u) { s_hz = hz; if (tone) tone(s_us * 1000u, hz); }
+    }
+}
 void cls_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz))
 {
+    if (s_pk) { if (!s_pk->s.illegal) pk_run_us(us, keys, tone); return; }
     if (s_pm) { pm_run_us(us, keys); return; }
     if (s_dp) { dp_run_us_keys(us, keys, tone); return; }
     if (s_dv) { if (!devil_fault(s_dv)) dv_run_us(us, keys, tone); return; }
@@ -943,7 +981,7 @@ void cls_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz
         if (s_c->s.illegal) break;
     }
 }
-uint64_t cls_time_ns(void) { return s_g || s_v3 || s_t7 || s_dp || s_pm || s_dv ? s_us * 1000u : s_c ? ep_profile_ns(s_c->s.ticks - s_base, s_ci->osc3) : 0; }
+uint64_t cls_time_ns(void) { return s_g || s_v3 || s_t7 || s_dp || s_pm || s_dv || s_pk ? s_us * 1000u : s_c ? ep_profile_ns(s_c->s.ticks - s_base, s_ci->osc3) : 0; }
 unsigned cls_tone_hz(void) { return s_hz; }
 
 /* ---- The game's own clock (see CLS_CLK_* in classic_game.h) ---- */
@@ -1135,7 +1173,7 @@ bool cls_clock_follow(int board, int *was)
     return true;
 }
 static bool v3_screen_on(void) { int m; s_vc->vram(&m); return m != 0; }
-bool cls_screen_on(void) { return s_dv ? true : s_pm ? true : s_dp ? dp_lcd_on() : s_t7 ? true : s_v3 ? v3_screen_on() : s_g ? dt_lcd_on() : s_c && !(s_c->s.io[0x71] & 8); }
+bool cls_screen_on(void) { return s_pk ? (s_pk->s.io[0x39] & 8) != 0 : s_dv ? true : s_pm ? true : s_dp ? dp_lcd_on() : s_t7 ? true : s_v3 ? v3_screen_on() : s_g ? dt_lcd_on() : s_c && !(s_c->s.io[0x71] & 8); }
 
 /* ---- The picture: the toy's LCD drawn on the 128x128 game screen. 32x16 dots at a 4 px pitch (3x3 dot,
  * 1 px gap) in the middle (y 32..95), four icons above and four below (16x16, our own art). Dots and icons
@@ -1465,9 +1503,21 @@ static bool pm_picture(uint16_t *pic)
     }
     return true;
 }
+bool cls_has_pet(void)                                /* the menus show a pet picture for this toy */
+{
+    /* Pokemon mini: a picture; D-Power, Yasashii: no walking pet; Pocket Pikachu (2026-12-22, owner): its speech
+     * letters ("PIKA") were taken for the pet - off for now */
+    return s_ci && !s_pm && !s_dp && !s_pk && s_ci->kind != CLS_YAS;
+}
 int cls_dots(uint8_t *out, int max, int *w, int *h)
 {
-    if (s_pm || s_dp || !s_ci || s_ci->kind == CLS_YAS) return 0;   /* (Pokemon mini: a picture; D-Power, Yasashii: no walking pet) */
+    if (!cls_has_pet()) return 0;
+    if (s_pk) {                                       /* Pocket Pikachu: its 36x30 dots */
+        if (max < 36 * 30) return 0;
+        *w = 36; *h = 30;
+        for (int i = 0; i < 36 * 30; i++) out[i] = s_pkpix[i] ? 3 : 0;
+        return 1;
+    }
     if (s_t7) {
         if (max < 48 * 31) return 0;
         *w = 48; *h = 31; memcpy(out, s_tpix, 48 * 31); return 1;
@@ -1513,8 +1563,33 @@ bool cls_icon_px(int k, int x, int y)
     if (k < 0 || k >= 8 || x < 0 || x >= 16 || y < 0 || y >= 16) return false;
     return (cls_icon_art()[k][y] & (0x8000 >> x)) != 0;
 }
+/* Pocket Pikachu's picture: the 36x30 dots at a 3-pixel pitch (2x2 dots) under a header with its five digits (step
+ * counter / clock) and three indicators, drawn as plain seven-segment digits and simple marks (our own drawing) */
+static void pk_digit(uint16_t *pic, int x0, int y0, uint8_t d)
+{
+    static const int8_t SEG[7][4] = { { 2, 0, 6, 2 }, { 8, 2, 2, 7 }, { 8, 11, 2, 7 }, { 2, 18, 6, 2 }, { 0, 11, 2, 7 }, { 0, 2, 2, 7 }, { 2, 9, 6, 2 } };
+    for (int k = 0; k < 7; k++) fill(pic, x0 + SEG[k][0], y0 + SEG[k][1], SEG[k][2], SEG[k][3], (d >> k) & 1 ? INK : (s_keyed ? CLS_KEY_GH : GHOST));
+}
+static bool pk_picture(uint16_t *pic)
+{
+    uint8_t px[36 * 30], dg[8];
+    pp_frame(s_pk, px, dg);
+    if (!s_force && !memcmp(px, s_pkpix, sizeof px) && !memcmp(dg, s_pkdig, sizeof dg)) return false;
+    s_force = false; memcpy(s_pkpix, px, sizeof px); memcpy(s_pkdig, dg, sizeof dg);
+    const uint16_t off = s_keyed ? CLS_KEY_GH : GHOST;
+    for (int i = 0; i < 128 * 128; i++) pic[i] = s_keyed ? CLS_KEY_BG : s_sk_bg ? s_sk_bg[i] : PAPER;
+    for (int y = 0; y < 30; y++)
+        for (int x = 0; x < 36; x++)
+            fill(pic, 10 + x * 3, 34 + y * 3, 2, 2, px[y * 36 + x] ? INK : off);
+    for (int i = 0; i < 5; i++) pk_digit(pic, 60 + i * 13, 8, dg[i]);
+    fill(pic, 12, 14, 8, 8, dg[6] ? INK : off);        /* (three indicators: plain marks) */
+    fill(pic, 26, 14, 8, 8, dg[7] ? INK : off);
+    fill(pic, 40, 14, 8, 8, dg[5] ? INK : off);
+    return true;
+}
 bool cls_picture(uint16_t *pic)
 {
+    if (s_pk) return pk_picture(pic);
     if (s_pm) return pm_picture(pic);
     if (s_t7) return t7_picture(pic);
     if (s_v3) return v3_picture(pic);
@@ -1575,6 +1650,7 @@ typedef struct { uint32_t magic, version, rom_crc, size; } ClsHdr;
 #define CLS_MAGIC 0x31434E54u   /* "TNC1" */
 bool cls_snapshot(void)
 {
+    if (s_pk) { if (!s_pksnap || s_pk->s.illegal) return false; *s_pksnap = s_pk->s; return true; }
     if (s_g) { if (!s_gsnap) return false; mini_save(s_gsnap); return true; }
     if (s_dp) { if (!s_dsnap) return false; dp_save(s_dsnap); return true; }
     if (s_dv) return s_dvsnap && devil_snapshot(s_dv, s_dvsnap);
@@ -1604,8 +1680,8 @@ bool cls_write_snapshot(const char *path)
     if (!s_ci) return false;
     const bool g = gpl(s_ci), v = v3kind(s_ci), t = s_ci->kind == CLS_T7, d = s_ci->kind == CLS_DPOW, m = s_ci->kind == CLS_PMINI,
                dv = s_ci->kind == CLS_DEVIL;
-    const void *data = dv ? (const void *)s_dvsnap : m ? (const void *)s_pmsnap : d ? (const void *)s_dsnap : t ? (const void *)s_tsnap : v ? (const void *)s_vsnap : g ? (const void *)s_gsnap : (const void *)s_snap;
-    const uint32_t size = dv ? DEVIL_SAVE_BYTES : m ? PMM_STATE_SIZE : d ? dp_state_size() : t ? T7_SAVE_SIZE : v ? s_vc->state_size() : g ? mini_state_size() : (uint32_t)sizeof(ep_state);
+    const void *data = s_pk ? (const void *)s_pksnap : dv ? (const void *)s_dvsnap : m ? (const void *)s_pmsnap : d ? (const void *)s_dsnap : t ? (const void *)s_tsnap : v ? (const void *)s_vsnap : g ? (const void *)s_gsnap : (const void *)s_snap;
+    const uint32_t size = s_pk ? (uint32_t)sizeof(pp_state) : dv ? DEVIL_SAVE_BYTES : m ? PMM_STATE_SIZE : d ? dp_state_size() : t ? T7_SAVE_SIZE : v ? s_vc->state_size() : g ? mini_state_size() : (uint32_t)sizeof(ep_state);
     if (!data) return false;
     char tmp[200];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
@@ -1618,6 +1694,22 @@ bool cls_write_snapshot(const char *path)
     if (!ok) { remove(tmp); return false; }
     remove(path);
     return rename(tmp, path) == 0;
+}
+static bool pk_load_file(const char *path)
+{
+    if (!s_pk || !s_pksnap) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    ClsHdr h; uint32_t crc = 0;
+    bool ok = fread(&h, sizeof h, 1, f) == 1 && h.magic == CLS_MAGIC && h.version == 1 && h.rom_crc == s_ci->crc
+              && h.size == sizeof(pp_state) && fread(s_pksnap, sizeof *s_pksnap, 1, f) == 1 && fread(&crc, 4, 1, f) == 1
+              && crc == cls_crc32(s_pksnap, sizeof *s_pksnap);
+    fclose(f);
+    if (!ok || !pp_state_valid(s_pksnap)) return false;
+    s_pk->s = *s_pksnap;
+    pp_input(s_pk, 0, false);
+    cls_rebase();
+    return true;
 }
 static bool dv_load_file(const char *path)
 {
@@ -1728,6 +1820,7 @@ bool cls_load(const char *path)
     if (s_v3) return v3_load(path);
     if (s_g) return gpl_load(path);
     if (s_dp) return dp_load_file(path);
+    if (s_pk) return pk_load_file(path);
     if (s_dv) return dv_load_file(path);
     if (s_pm) return pm_load_file(path);
     if (!s_c || !s_snap) return false;

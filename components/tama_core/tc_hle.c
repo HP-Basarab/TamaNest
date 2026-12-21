@@ -1404,15 +1404,38 @@ int tc_hle_pet(Emu *e, uint8_t *mask, int *box, int *total)
     memset(mask, 0, 128 * 128);
     int vis = 0, x0 = 128, y0 = 128, x1 = -1, y1 = -1;
     static uint8_t up[64];                                     /* (2026-12-15) only the layers above that overlap this one */
+    /* (2026-12-22, owner: P's / iD L pets in clothes came out with holes) the pet's own layers, then its PARTS: a layer that
+     * is no bigger than the pet's box and at least half inside it (outfit, hat, accessory) belongs to the pet, as for
+     * Meets/On (t18hle pet_part); only other layers count as covering it */
+    static uint8_t role[64];                                   /* 0 other, 1 pet, 2 part of the pet */
+    int px0 = 128, py0 = 128, px1 = -1, py1 = -1, pg = -1;
     for (int k = 0; k < m; k++) {
         const PetLy *l = &ly[k];
+        role[k] = 0;
         if (!pet_slot(kind, l->pal) || (v1 && (l->f & 0x40))) continue;
         if (l->w < 30 || l->h < 30) continue;                  /* pets come in 30x36 / 32x32 / 40x32 cells; an iD L paint palette
                                                                    used slot 96 while the pet painted (2026-12-14) */
+        role[k] = 1;
+        px0 = l->x < px0 ? l->x : px0; py0 = l->y < py0 ? l->y : py0;
+        px1 = l->x + l->w > px1 ? l->x + l->w : px1; py1 = l->y + l->h > py1 ? l->y + l->h : py1;
+        if (v && pg < 0) pg = (int)(l->f & 0x4000);
+    }
+    for (int k = 0; px1 >= 0 && k < m; k++) {
+        const PetLy *o = &ly[k];
+        if (role[k] || pet_slot(kind, o->pal) || (v1 && (o->f & 0x40))) continue;
+        if (v && (int)(o->f & 0x4000) != pg) continue;
+        if (o->w > px1 - px0 || o->h > py1 - py0) continue;
+        const int ix = (o->x + o->w < px1 ? o->x + o->w : px1) - (o->x > px0 ? o->x : px0);
+        const int iy = (o->y + o->h < py1 ? o->y + o->h : py1) - (o->y > py0 ? o->y : py0);
+        if (ix > 0 && iy > 0 && 2 * ix * iy >= o->w * o->h) role[k] = 2;
+    }
+    for (int k = 0; k < m; k++) {
+        const PetLy *l = &ly[k];
+        if (!role[k]) continue;
         int nu = 0;
         for (int j = k + 1; j < m; j++) {
             const PetLy *o = &ly[j];
-            if (pet_slot(kind, o->pal)) continue;
+            if (role[j] || pet_slot(kind, o->pal)) continue;
             if (v && ((o->f ^ l->f) & 0x4000)) continue;
             if (v1 && (o->f & 0x40)) continue;
             if (o->x >= l->x + l->w || o->x + o->w <= l->x || o->y >= l->y + l->h || o->y + o->h <= l->y) continue;
@@ -1430,10 +1453,10 @@ int tc_hle_pet(Emu *e, uint8_t *mask, int *box, int *total)
                 if (ox < 0 || oy < 0 || ox >= o->w || oy >= o->h) continue;
                 if (pet_px(e, kind, v, o, (uint32_t)ox, (uint32_t)oy)) cov = 1;
             }
-            if (!mask[Y * 128 + X]) (*total)++;
+            if (!mask[Y * 128 + X] && role[k] == 1) (*total)++;
             mask[Y * 128 + X] = cov ? 2 : 1;
             if (!cov) {
-                vis++;
+                if (role[k] == 1) vis++;                  /* (the visible share is of the pet itself; parts only widen the picture) */
                 if (X < x0) { x0 = X; } if (X > x1) { x1 = X; } if (Y < y0) { y0 = Y; } if (Y > y1) { y1 = Y; }
             }
         }

@@ -27,6 +27,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "font_p2_woff2.h"
+#include "png_out.h"
 
 static const char *TAG = "TamaNest-files";
 #define ROOT "/sdcard"
@@ -196,8 +197,9 @@ static const char PAGE_APP[] =
     "<div class=band id=path></div><div class=box id=box>"
     "<p class=hint id=hint></p>"
     "<div class=tools><label class=btn>UPLOAD FILES<input type=file id=up multiple hidden></label>"
+    "<label class=btn>UPLOAD FOLDER<input type=file id=upd webkitdirectory multiple hidden></label>"
     "<button id=nf>NEW FOLDER</button></div><div id=prog></div><ul id=list></ul></div>"
-    "<p class=note>You can also drop files on this page to upload them into the open folder. "
+    "<p class=note>You can also drop files or whole folders on this page to upload them into the open folder. "
     "Keep TamaNest on its WI-FI TRANSFER screen while you work.</p>"
     "<p class=note>Chrome may call a download insecure. That is because this page uses http: devices on a home "
     "network cannot get the certificate https needs. The file comes straight from your TamaNest, so choose Keep.</p>"
@@ -231,20 +233,40 @@ static const char PAGE_APP[] =
     "fetch('/api/del?f='+encodeURIComponent(f),{method:'POST'}).then(function(r){return r.json()}).then(function(j){if(j.error)alert(j.error);load(D)})});"
     "$('nf').onclick=function(){var n=prompt('Name of the new folder:');if(!n)return;"
     "fetch('/api/mkdir?d='+encodeURIComponent(J(D,n.trim())),{method:'POST'}).then(function(r){return r.json()}).then(function(j){if(j.error)alert(j.error);load(D)})};"
-    "function up(files){files=Array.prototype.slice.call(files);var i=0,P=$('prog');"
-    "function next(){if(i>=files.length){setTimeout(function(){P.innerHTML=''},4000);return load(D)}var f=files[i++];"
-    "if(L.some(function(x){return!x.d&&x.n.toLowerCase()==f.name.toLowerCase()})&&!confirm(f.name+' is already there. Replace it?'))return next();"
-    "P.innerHTML='<p>Uploading '+E(f.name)+' ('+i+' of '+files.length+')</p><div class=bar><div id=b></div></div><p id=pt></p>';"
-    "var x=new XMLHttpRequest();x.open('POST','/api/put?f='+encodeURIComponent(J(D,f.name)));"
+    /* (2026-12-22, player: dropping a folder failed) items = [{f: File, p: path below the open folder}]; the folders
+     * they need (and empty dropped folders, dirs) are made first - one that is already there is fine */
+    "function up(items,dirs){var i=0,P=$('prog'),need={};(dirs||[]).forEach(function(d){need[d]=1});"
+    "items.forEach(function(x){var k=x.p.split('/');for(var n=1;n<k.length;n++)need[k.slice(0,n).join('/')]=1});"
+    "var mk=Object.keys(need).sort(function(a,b){return a.split('/').length-b.split('/').length||a.localeCompare(b)});"
+    "function mkd(){if(!mk.length)return next();var d=mk.shift();P.innerHTML='<p>Making folder '+E(d)+'</p>';"
+    "fetch('/api/mkdir?d='+encodeURIComponent(J(D,d)),{method:'POST'}).then(function(r){return r.json().then(function(j){"
+    "if(j.error&&r.status!=409){alert('Could not make the folder '+d+': '+j.error);return load(D)}mkd()})})"
+    ".catch(function(){alert('TamaNest did not answer. Is its WI-FI TRANSFER screen still open?');load(D)})}"
+    "function next(){if(i>=items.length){setTimeout(function(){P.innerHTML=''},4000);return load(D)}var it=items[i++],f=it.f;"
+    "if(it.p.indexOf('/')<0&&L.some(function(x){return!x.d&&x.n.toLowerCase()==f.name.toLowerCase()})&&!confirm(f.name+' is already there. Replace it?'))return next();"
+    "P.innerHTML='<p>Uploading '+E(it.p)+' ('+i+' of '+items.length+')</p><div class=bar><div id=b></div></div><p id=pt></p>';"
+    "var x=new XMLHttpRequest();x.open('POST','/api/put?f='+encodeURIComponent(J(D,it.p)));"
     "x.upload.onprogress=function(e){if(e.lengthComputable){$('b').style.width=(100*e.loaded/e.total)+'%';$('pt').textContent=F(e.loaded)+' of '+F(e.total)}};"
     "x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}"
-    "if(x.status!=200){alert('Could not upload '+f.name+': '+(j.error||x.status));return load(D)}next()};"
-    "x.onerror=function(){alert('Upload of '+f.name+' was cut off. Is TamaNest still on its WI-FI TRANSFER screen?');load(D)};"
-    "x.send(f)}next()}"
-    "$('up').onchange=function(){up(this.files);this.value=''};"
+    "if(x.status!=200){alert('Could not upload '+it.p+': '+(j.error||x.status));return load(D)}next()};"
+    "x.onerror=function(){alert('Upload of '+it.p+' was cut off. Is TamaNest still on its WI-FI TRANSFER screen?');load(D)};"
+    "x.send(f)}mkd()}"
+    "function ok(n){return n.charAt(0)!='.'}"   /* (macOS ._ files and .DS_Store stay behind) */
+    "$('up').onchange=function(){up(Array.prototype.map.call(this.files,function(f){return{f:f,p:f.name}}).filter(function(x){return ok(x.f.name)}));this.value=''};"
+    "$('upd').onchange=function(){up(Array.prototype.map.call(this.files,function(f){return{f:f,p:f.webkitRelativePath||f.name}})"
+    ".filter(function(x){return x.p.split('/').every(ok)}));this.value=''};"
+    "function walk(en,base,items,dirs){return new Promise(function(res){"
+    "if(!ok(en.name))return res();"
+    "if(en.isFile)return en.file(function(f){items.push({f:f,p:base+en.name});res()},function(){res()});"
+    "var p=base+en.name;dirs.push(p);var rd=en.createReader(),all=[];"
+    "(function more(){rd.readEntries(function(es){if(!es.length)return Promise.all(all.map(function(c){return walk(c,p+'/',items,dirs)})).then(res);"
+    "all=all.concat(Array.prototype.slice.call(es));more()},function(){res()})})()})}"
     "var B=document.body;B.addEventListener('dragover',function(e){e.preventDefault();B.classList.add('drop')});"
     "B.addEventListener('dragleave',function(){B.classList.remove('drop')});"
-    "B.addEventListener('drop',function(e){e.preventDefault();B.classList.remove('drop');if(e.dataTransfer.files.length)up(e.dataTransfer.files)});"
+    "B.addEventListener('drop',function(e){e.preventDefault();B.classList.remove('drop');var dt=e.dataTransfer,ens=[];"
+    "if(dt.items)for(var k=0;k<dt.items.length;k++){var g=dt.items[k].webkitGetAsEntry&&dt.items[k].webkitGetAsEntry();if(g)ens.push(g)}"
+    "if(!ens.length){if(dt.files.length)up(Array.prototype.map.call(dt.files,function(f){return{f:f,p:f.name}}));return}"
+    "var items=[],dirs=[];Promise.all(ens.map(function(en){return walk(en,'',items,dirs)})).then(function(){if(items.length||dirs.length)up(items,dirs)})});"
     "load('/')</script></body></html>";
 
 static esp_err_t h_root(httpd_req_t *r)
@@ -466,11 +488,100 @@ static esp_err_t h_mkdir(httpd_req_t *r)
     char d[256], full[300];
     if (!qarg(r, "d", d, sizeof d) || !path_ok(d) || !strcmp(d, "/")) return send_json_err(r, "400 Bad Request", "Not a valid folder name.");
     full_path(full, sizeof full, d);
-    if (mkdir(full, 0777) != 0)
-        return send_json_err(r, "409 Conflict", errno == EEXIST ? "That name is already used." : "Could not make the folder.");
+    if (mkdir(full, 0777) != 0)                     /* (409 only for "already there": folder uploads treat it as fine) */
+        return errno == EEXIST ? send_json_err(r, "409 Conflict", "That name is already used.")
+                               : send_json_err(r, "500 Internal Server Error", "Could not make the folder.");
     st_set("NEW FOLDER", d, 0, 0, 0);
     httpd_resp_set_type(r, "application/json");
     return httpd_resp_sendstr(r, "{\"ok\":1}");
+}
+
+/* SCREENSHOTS (owner 2026-12-22): one screenshot for a phone. Only http://<address>/<token>.png answers (a new
+ * random token each time, in the QR code); nothing else on the card can be reached. The BMP is sent as a PNG,
+ * made row by row while it is sent (png_out.c). */
+static char s_sh_path[160], s_sh_uri[24], s_sh_name[72];
+typedef struct { httpd_req_t *r; FILE *f; uint8_t *bgr; int w, h, stride; long off; bool up; long sent; } ShareCtx;
+static bool sh_row(void *c, int y, uint8_t *rgb)
+{
+    ShareCtx *x = c;
+    const int fy = x->up ? x->h - 1 - y : y;          /* BMP rows usually go bottom-up */
+    if (fseek(x->f, x->off + (long)fy * x->stride, SEEK_SET) != 0 || fread(x->bgr, 1, (size_t)x->w * 3, x->f) != (size_t)x->w * 3) return false;
+    for (int i = 0; i < x->w; i++) { rgb[3 * i] = x->bgr[3 * i + 2]; rgb[3 * i + 1] = x->bgr[3 * i + 1]; rgb[3 * i + 2] = x->bgr[3 * i]; }
+    return !s_stopping;
+}
+static bool sh_write(void *c, const uint8_t *d, uint32_t n)
+{
+    ShareCtx *x = c;
+    if (httpd_resp_send_chunk(x->r, (const char *)d, (ssize_t)n) != ESP_OK) return false;
+    x->sent += (long)n;
+    return true;
+}
+static esp_err_t h_share(httpd_req_t *r)
+{
+    char u[sizeof s_sh_uri + 8];
+    snprintf(u, sizeof u, "%s", r->uri);
+    char *q = strchr(u, '?'); if (q) *q = 0;
+    if (!s_sh_uri[0] || strcmp(u, s_sh_uri)) {
+        httpd_resp_set_status(r, "404 Not Found");
+        return httpd_resp_sendstr(r, "Not here. Scan the QR code on TamaNest again.");
+    }
+    ShareCtx x = { .r = r };
+    uint8_t hd[54];
+    x.f = fopen(s_sh_path, "rb");
+    bool ok = x.f && fread(hd, 1, 54, x.f) == 54 && hd[0] == 'B' && hd[1] == 'M';
+    if (ok) {
+        #define LE32(o) ((uint32_t)hd[o] | (uint32_t)hd[o + 1] << 8 | (uint32_t)hd[o + 2] << 16 | (uint32_t)hd[o + 3] << 24)
+        const int32_t hh = (int32_t)LE32(22);
+        x.off = (long)LE32(10); x.w = (int)LE32(18); x.up = hh > 0; x.h = hh > 0 ? hh : -hh;
+        ok = hd[28] == 24 && LE32(30) == 0 && x.w > 0 && x.w <= 2048 && x.h > 0 && x.h <= 2048;
+        #undef LE32
+        x.stride = (x.w * 3 + 3) & ~3;
+    }
+    if (ok) ok = (x.bgr = malloc((size_t)x.w * 3)) != NULL;
+    if (!ok) {
+        if (x.f) fclose(x.f);
+        st_set("FAILED", s_sh_name, 0, 0, 0);
+        httpd_resp_set_status(r, "500 Internal Server Error");
+        return httpd_resp_sendstr(r, "TamaNest could not read this screenshot.");
+    }
+    char cd[120];
+    snprintf(cd, sizeof cd, "inline; filename=\"%s\"", s_sh_name);
+    httpd_resp_set_type(r, "image/png");
+    httpd_resp_set_hdr(r, "Content-Disposition", cd);
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    st_set("SENDING", s_sh_name, 0, 0, 1);
+    const int64_t t0 = esp_timer_get_time();
+    ok = png_out(x.w, x.h, sh_row, sh_write, &x);
+    if (ok) httpd_resp_send_chunk(r, NULL, 0);
+    fclose(x.f); free(x.bgr);
+    st_set(ok ? "SENT" : "FAILED", s_sh_name, x.sent, x.sent, 0);
+    ESP_LOGI(TAG, "Screenshot sent as a PNG: %s (%ld bytes, %lld ms)", ok ? "ok" : "FAILED", x.sent,
+             (long long)((esp_timer_get_time() - t0) / 1000));
+    return ok ? ESP_OK : ESP_FAIL;
+}
+esp_err_t file_server_share_start(const char *path, const char *token, const char *name)
+{
+    if (s_srv) return ESP_ERR_INVALID_STATE;
+    memset(&s_st, 0, sizeof s_st);
+    snprintf(s_sh_path, sizeof s_sh_path, "%s", path);
+    snprintf(s_sh_uri, sizeof s_sh_uri, "/%.12s.png", token);
+    snprintf(s_sh_name, sizeof s_sh_name, "%s", name);
+    s_stopping = false;
+    httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
+    hc.max_open_sockets = 4;
+    hc.lru_purge_enable = true;
+    hc.stack_size = 8192;                            /* internal: it calls the SD card driver */
+    hc.max_uri_handlers = 2;
+    hc.recv_wait_timeout = 15;
+    hc.send_wait_timeout = 15;
+    hc.uri_match_fn = httpd_uri_match_wildcard;
+    esp_err_t e = httpd_start(&s_srv, &hc);
+    if (e != ESP_OK) { s_srv = NULL; return e; }
+    static const httpd_uri_t U = { .uri = "/*", .method = HTTP_GET, .handler = h_share };
+    httpd_register_uri_handler(s_srv, &U);
+    ESP_LOGI(TAG, "Screenshot sharing on (internal RAM free %u, largest %u)", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    return ESP_OK;
 }
 
 esp_err_t file_server_start(const char *code)
@@ -526,5 +637,6 @@ void file_server_stop(void)
     if (s_jobs) { vQueueDelete(s_jobs); s_jobs = NULL; }
     if (s_buf) { heap_caps_free(s_buf); s_buf = NULL; }
     memset(s_code, 0, sizeof s_code);
+    s_sh_uri[0] = 0;
     ESP_LOGI(TAG, "File server off");
 }

@@ -790,3 +790,71 @@ bool t18g_load(const char *path)
     s_pic_new = false;
     return ok;
 }
+
+/* CHARACTER NAMES (2026-12-22): every Meets/On/Some ROM holds a table of (character number u32, pointer to its name u32),
+ * numbers rising from 0 (babies), adults from 16 (MAMETCHI), ended by 0xFFFF; the names are 16-bit big-endian letters.
+ * On English: A = 0x08E0, space 0x086C; the fan English patch of the Meets: A = 0x0401, space 0x0440, ' 0x042F,
+ * - 0x0425. Japanese (kana) and Korean (hangul) names are not letters: no names there. The pet's number is Param +0x00
+ * (checked against Paramix Studio's adult numbers: 16 Mametchi .. 35 Pompomtchi). Nothing is copied: the names are read
+ * from the player's own ROM. */
+static uint32_t frd32(uint32_t a) { return (uint32_t)t18_flash_rd(a) | (uint32_t)t18_flash_rd(a + 1) << 8 | (uint32_t)t18_flash_rd(a + 2) << 16 | (uint32_t)t18_flash_rd(a + 3) << 24; }
+static int32_t s_ntab = -1;                           /* file offset of the table, 0 = none, -1 = not looked yet */
+static uint16_t s_nlo;                                /* the letter A: 0x08E0 or 0x0401 */
+static int name_at(uint32_t ptr, uint16_t lo, char *out, int n)   /* letters written, 0 = not a letter name */
+{
+    if (ptr < 0x20000000u || ptr >= 0x20800000u) return 0;
+    uint32_t a = ptr - 0x20000000u;
+    const uint16_t sp = lo == 0x08E0 ? 0x086C : 0x0440;
+    int k = 0;
+    for (; k < n - 1; k++, a += 2) {
+        const uint16_t w = (uint16_t)(t18_flash_rd(a) << 8 | t18_flash_rd(a + 1));
+        if (!w) break;
+        if (w >= lo && w < lo + 26) out[k] = (char)('A' + (w - lo));
+        else if (w == sp) out[k] = ' ';
+        else if (lo == 0x0401 && w == 0x0425) out[k] = '-';
+        else if (lo == 0x0401 && w == 0x042F) out[k] = '\'';
+        else return 0;
+    }
+    out[k] = 0;
+    return k > 0 && k < n - 1 ? k : 0;
+}
+static void ntab_find(void)
+{
+    s_ntab = 0;
+    char nm[24];
+    for (uint32_t off = 0x100000; off + 8 * 12 < 0x800000; off += 4) {   /* (the tables sit at ~0x1b0000..0x1d0000) */
+        if (frd32(off) != 0) continue;
+        uint32_t prev = 0; bool ok = true;
+        for (int k = 0; k < 12 && ok; k++) {
+            const uint32_t id = frd32(off + 8u * k), p = frd32(off + 8u * k + 4);
+            if ((k && id <= prev) || id > 64 || p < 0x20000000u || p >= 0x20800000u) ok = false;
+            prev = id;
+        }
+        if (!ok) continue;
+        static const uint16_t LO[2] = { 0x08E0, 0x0401 };
+        for (int e = 0; e < 2; e++) {
+            int tchi = 0;
+            for (int k = 0; k < 12; k++) {
+                const int l = name_at(frd32(off + 8u * k + 4), LO[e], nm, sizeof nm);
+                if (l >= 4 && !strcmp(nm + l - 4, "TCHI")) tchi++;
+            }
+            if (tchi >= 6) { s_ntab = (int32_t)off; s_nlo = LO[e]; return; }
+        }
+        return;                                       /* the table is there, but its names are not letters (JP / KO) */
+    }
+}
+bool t18g_char_name(char *out, int n)
+{
+    if (!T) return false;
+    if (s_ntab < 0) ntab_find();
+    if (!s_ntab) return false;
+    const int id = t18g_param_rd(0x00, 2);
+    if (id < 0) return false;
+    for (uint32_t a = (uint32_t)s_ntab; a < (uint32_t)s_ntab + 8u * 400; a += 8) {
+        const uint32_t i = frd32(a);
+        if (i == 0xFFFFu || i == 0xFFFFFFFFu) return false;
+        if (i == (uint32_t)id) return name_at(frd32(a + 4), s_nlo, out, n) > 0;
+    }
+    return false;
+}
+void t18g_char_name_reset(void) { s_ntab = -1; }

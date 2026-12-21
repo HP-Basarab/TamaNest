@@ -29,7 +29,10 @@ enum { CLS_TAMA = 0, CLS_TAMA_ALT = 1, CLS_DIGI = 2,   /* LCD wiring: icon segme
        CLS_URA = 10,
        /* (2026-12-15) Devilgotchi R55: Rurounik's TNX runtime (classic/devil, C++) for his "TNX9" program image
         * (Devilgotchi.tnx, 1 MB); 32x16 dots and eight icons like the P1; 1048576 cycles a second */
-       CLS_DEVIL = 11 };
+       CLS_DEVIL = 11,
+       /* (2026-12-22) Pocket Pikachu (1998): Rurounik's M37520 core (classic/pikachu_m37520.h, after BrickEmuPy's
+        * M37520 model, CC0); 36x30 dots, five digits and three indicators; 4 MHz; steps from the motion sensor */
+       CLS_PIKA = 12 };
 /* where the game keeps its clock in RAM (nibbles; found on the Mac 2026-12-07, scratchpad clk/):
  * CLK_24 at 0x010: sec ones, tens, min ones, tens, hour 0..23 as low nibble + high bit (P1, P1J, P2, Angel, Morino)
  * CLK_12 at 0x01a: sec ones, tens, min ones, tens, hour 1..12, PM flag (Genjintchi, Mothra, Digimon V1-V4)
@@ -48,7 +51,8 @@ enum { CLS_CLK_NONE = 0, CLS_CLK_24, CLS_CLK_12, CLS_CLK_UMI, CLS_CLK_OTCH, CLS_
        CLS_CLK_DEVIL };   /* Devilgotchi: nibbles 0x080/0x081 hour tens/ones (24 h), 0x039/0x037 min, 0x038/0x035 sec */
 /* a motion input: CLS_MOT_OTCH = Tamaotch's shake switch on K03, read by a sampling loop that wants short pulses
  * (see cls_shake) */
-enum { CLS_MOT_NONE = 0, CLS_MOT_OTCH, CLS_MOT_DTECT, CLS_MOT_CASE, CLS_MOT_DPOW };   /* CLS_MOT_DTECT: D-Tector's step counter, light sensor and
+enum { CLS_MOT_NONE = 0, CLS_MOT_OTCH, CLS_MOT_DTECT, CLS_MOT_CASE, CLS_MOT_DPOW,
+       CLS_MOT_STEP };   /* CLS_MOT_STEP: steps only (pedometer, cls_dt_step), no touch */   /* CLS_MOT_DTECT: D-Tector's step counter, light sensor and
                                                          * trigger (cls_extra) */
 
 typedef struct {
@@ -88,6 +92,7 @@ void cls_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz
 uint64_t cls_time_ns(void);
 unsigned cls_tone_hz(void);
 bool cls_screen_on(void);
+bool cls_has_pet(void);                                 /* the menus show a pet picture for this toy */
 /* motion (CLS_MOT_*): the game is in its shake activity (keep the sensor running) / listening for a shake now.
  * cls_shake (emulator task, between cls_run_us calls) sends one shake: a short burst of switch pulses. */
 /* Yasashii's six lamp buttons (top: food, smile, heart; bottom: duck, bulb, scale), drawn by main.c in the shell
