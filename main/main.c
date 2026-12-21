@@ -291,7 +291,7 @@ static void pad_border_draw(void);
 static int s_loader = 1;                           /* loading animation: 0 ROLL (end over end), 1 SPIN (default, owner 2026-11-23), 2 PET (the game's pet walks, 2026-12-14); NVS settings/loader */
 static int s_menu_bar = 2;                         /* launcher top bar: 0 plain, 1 light band, 2 dark band (default), 3 light band + line,
                                                     * 4 mid band with light text, 5 a line only */
-static int s_rom_order;                            /* ROM list: 0 oldest first (default), 1 newest first, 2 A-Z */
+static int s_rom_order;                            /* ROM list: 0 oldest first (default), 1 newest first, 2 A-Z, 3 most played */
 static int s_rom_sort;                             /* ROM FOLDERS: 0 not asked yet, 1 AUTO (sort loose ROMs into folders), 2 OFF */
 static const bool s_heart_out = false;             /* status bars: heart inside the 4-bowl height (IN, owner's pick 2026-11-22) */
 static bool s_bars_on = true;                     /* STATUS BARS: hunger bowls left, happiness gauge right (Plus Color) */
@@ -4218,6 +4218,25 @@ static void rs_count_play(uint32_t id)
     }
     if (s_rs_plays[k].n < 60000) s_rs_plays[k].n++;
     rs_pp_save();
+}
+/* MOST PLAYED (2026-12-22, owner): how many times each game was started, colour and classic (NVS "playtime", key
+ * "p" + FNV of the file name). Counted from 1.16 on; the game lists can be ordered by it (MENUS > SORT). */
+static uint32_t play_secs(const char *file)
+{
+    char k[12]; snprintf(k, sizeof k, "p%08lx", (unsigned long)rs_fnv((const uint8_t *)file, strlen(file)));
+    nvs_handle_t nvs; uint32_t v = 0;
+    if (nvs_open("playtime", NVS_READONLY, &nvs) == ESP_OK) { nvs_get_u32(nvs, k, &v); nvs_close(nvs); }
+    return v;
+}
+static void play_add(const char *file, uint32_t secs)
+{
+    if (!file[0] || !secs) return;
+    char k[12]; snprintf(k, sizeof k, "p%08lx", (unsigned long)rs_fnv((const uint8_t *)file, strlen(file)));
+    nvs_handle_t nvs; uint32_t v = 0;
+    if (nvs_open("playtime", NVS_READWRITE, &nvs) != ESP_OK) return;
+    nvs_get_u32(nvs, k, &v);
+    v = v + secs < v ? UINT32_MAX : v + secs;
+    nvs_set_u32(nvs, k, v); nvs_commit(nvs); nvs_close(nvs);
 }
 static bool rs_is_stored(uint32_t id) { if (!rs_open()) return false; for (int k = 0; k < RS_MAX_ROMS; k++) if (s_rs_roms[k].id == id) return true; return false; }
 static uint32_t s_rs_need;                        /* (2026-12-18) Meets/On: PSRAM the game needs next to its ROM (flash blocks it
@@ -8181,7 +8200,7 @@ static void game_broken_screen(void)               /* after a game that crashed:
     vlcd_clear(0);
     vlcd_title(IC_ABOUT " NOT SAVED");
     static const char *const L[] = { "THE GAME STOPPED WORKING", "PROPERLY, SO THIS SESSION", "WAS NOT SAVED.", "", "YOUR LAST SAVE IS KEPT." };
-    static const char *const R[] = { "THE GAME RAN OUT OF ROOM", "FOR ITS SAVED DATA. ONLY", "THE LAST FEW MINUTES", "WERE NOT SAVED.", "", "TIP: PIN IT IN SETTINGS >", "GAME LIST > FAST LOAD." };
+    static const char *const R[] = { "THE GAME RAN OUT OF ROOM", "FOR ITS SAVED DATA. ONLY", "THE LAST FEW MINUTES", "WERE NOT SAVED.", "", "TIP: PIN IT IN SETTINGS >", "ROMS > FAST LOAD." };
     static const char *const F[] = { "THE FRIENDS LINK COULD NOT", "FINISH, SO THIS SESSION", "WAS NOT SAVED.", "", "YOUR LAST SAVE IS KEPT." };
     const char *const *T = s_broken_link ? F : s_broken_room ? R : L;
     const int n = T == R ? 7 : 5;
@@ -8195,6 +8214,7 @@ static void game_broken_screen(void)               /* after a game that crashed:
 
 static void game_loop(void)                       /* menus run at full speed; in a game only what is busy */
 {
+    play_add(s_game_file, 1);                      /* (MOST PLAYED: one more start) */
     pm_hold(s_pm_ui, false);
     game_loop_run();
     pm_hold(s_pm_ui, true);
@@ -8832,13 +8852,17 @@ static void scan_roms(void)
     }
     /* Order (2026-11-21): by release year, oldest first, then by name; unknown years last. Alternatives the
      * owner may choose later: newest first, by popularity (a fixed ranking), alphabetical. */
+    static EXT_RAM_BSS_ATTR uint32_t pt[MAX_ROMS];
+    if (s_rom_order == 3) for (int i = 0; i < s_rom_count; i++) pt[i] = play_secs(s_rom_file[i]);
     for (int i = 1; i < s_rom_count; i++)
         for (int j = i; j > 0; j--) {
             const char *ya = rom_year(s_rom_file[j - 1]), *yb = rom_year(s_rom_file[j]);
             int ka = ya[0] ? atoi(ya) : 9999, kb = yb[0] ? atoi(yb) : 9999;
             if (s_rom_order == 1) { ka = ya[0] ? -ka : 1; kb = yb[0] ? -kb : 1; }   /* newest first, unknown last */
             if (s_rom_order == 2) ka = kb = 0;                                      /* A-Z: by name only */
+            if (s_rom_order == 3) { ka = -(int)pt[j - 1]; kb = -(int)pt[j]; }   /* most played (starts), then A-Z */
             if (ka < kb || (ka == kb && strcmp(s_rom_name[j - 1], s_rom_name[j]) <= 0)) break;
+            if (s_rom_order == 3) { uint32_t t = pt[j]; pt[j] = pt[j - 1]; pt[j - 1] = t; }
             char tf[sizeof s_rom_file[0]], tn[sizeof s_rom_name[0]];
             memcpy(tf, s_rom_file[j], sizeof tf); memcpy(s_rom_file[j], s_rom_file[j - 1], sizeof tf); memcpy(s_rom_file[j - 1], tf, sizeof tf);
             memcpy(tn, s_rom_name[j], sizeof tn); memcpy(s_rom_name[j], s_rom_name[j - 1], sizeof tn); memcpy(s_rom_name[j - 1], tn, sizeof tn);
@@ -9357,7 +9381,7 @@ static void brightness_load_apply(void)
         if (nvs_get_i32(nvs, "gclock_sk", &v) == ESP_OK) s_gclock_sk = v != 0;
         if (nvs_get_i32(nvs, "bat_sk", &v) == ESP_OK) s_bat_sk = v != 0;
         if (nvs_get_i32(nvs, "bars", &v) == ESP_OK) s_bars_on = v != 0;
-        if (nvs_get_i32(nvs, "romorder", &v) == ESP_OK && v >= 0 && v <= 2) s_rom_order = (int)v;
+        if (nvs_get_i32(nvs, "romorder", &v) == ESP_OK && v >= 0 && v <= 3) s_rom_order = (int)v;
         if (nvs_get_i32(nvs, "romsort", &v) == ESP_OK && v >= 0 && v <= 2) s_rom_sort = (int)v;
         if (nvs_get_i32(nvs, "menubar", &v) == ESP_OK && v >= 0 && v <= 5) s_menu_bar = (int)v;
         if (nvs_get_i32(nvs, "loader", &v) == ESP_OK && v >= 0 && v <= 2) s_loader = (int)v;
@@ -10056,7 +10080,7 @@ static void custom_shell_pick(void)
                 vlcd_text_small_center(67, webp ? "NOT A PNG. SAVE IT AGAIN" : mem ? "THIS PICTURE WITH THIS" : "THIS PICTURE. USE A 480X480", 2);
                 vlcd_text_small_center(76, webp ? "AS PNG ON A COMPUTER." : mem ? "GAME. SEE THE TIP BELOW." : "PNG OR BMP FILE.", 2);
                 if (mem) {
-                    vlcd_text_small_center(100, "TIP: SETTINGS > GAME LIST", 2);
+                    vlcd_text_small_center(100, "TIP: SETTINGS > ROMS", 2);
                     vlcd_text_small_center(109, "> FAST LOAD, PIN THIS GAME.", 2);
                 }
                 vlcd_text_center(134, "C:BACK", 1);
@@ -10381,7 +10405,7 @@ static bool rom_sort_ask(int n)
     vlcd_title(IC_FOLDER " ROM FOLDERS");
     char l0[32]; snprintf(l0, sizeof l0, "SORT %d ROM%s INTO", n, n == 1 ? "" : "S");
     const char *const L[] = { l0, "ONE FOLDER PER TOY?", "(ROMS/COLOUR TMGC/PS ...)", "",
-                              "NEW ROMS WILL BE SORTED", "TOO. SAVES ARE NOT", "AFFECTED. CHANGE IT IN", "SETTINGS > GAME LIST." };
+                              "NEW ROMS WILL BE SORTED", "TOO. SAVES ARE NOT", "AFFECTED. CHANGE IT IN", "SETTINGS > ROMS." };
     const int nl = sizeof L / sizeof L[0];
     vlcd_rect(6, 42, VL - 12, 8 + nl * 9, 1);
     for (int i = 0; i < nl; i++) vlcd_text_small_center(46 + i * 9, L[i], 2);
@@ -10407,11 +10431,11 @@ static void rom_sort_toggle(void)                  /* SETTINGS > ROM FOLDERS: AU
     save_flag("romsort", s_rom_sort);
     if (s_rom_sort == 1 && s_sd_ok) { scan_roms(); rom_sort_loose(); }
 }
-static void rom_order_step(void) { s_rom_order = (s_rom_order + 1) % 3; save_flag("romorder", s_rom_order); }
+static void rom_order_step(void) { s_rom_order = (s_rom_order + 1) % 4; save_flag("romorder", s_rom_order); }
 
 /* CLASSIC TMGC list (2026-12-06): every exact classic dump anywhere in roms/ (roms/ and its folders), found by
  * size and CRC-32. With ROM FOLDERS on AUTO, loose ones are moved into roms/CLASSIC/. */
-typedef struct { char file[64], dir[48]; const ClsInfo *ci; int order; uint32_t fnv; } ClsRom;
+typedef struct { char file[64], dir[48]; const ClsInfo *ci; int order; uint32_t fnv, secs; } ClsRom;
 static bool cls_is_digimon(const ClsInfo *ci);
 /* (2026-12-15) the classics' checksums are remembered per file (path, size, date) in SD:/saves/classic_index.bin, so
  * opening the list reads only new or changed files - reading every ROM each time got slow with the 1 MB Devilgotchi */
@@ -10571,6 +10595,7 @@ static int cls_scan(ClsRom *out, int max)
         s_dm_crc[v] = c; s_dm_size[v] = out[i].ci->size;
     }
     /* SETTINGS > ROM ORDER, as in COLOUR TMGC: oldest first / newest first (same year: the table's order) / A-Z */
+    if (s_rom_order == 3) for (int i = 0; i < n; i++) out[i].secs = play_secs(out[i].file);
     for (int i = 1; i < n; i++)
         for (int j = i; j > 0; j--) {
             const ClsRom *a = &out[j - 1], *b = &out[j];
@@ -10578,6 +10603,7 @@ static int cls_scan(ClsRom *out, int max)
             if (s_rom_order == 1) { ka = -ka; kb = -kb; }
             if (!a->ci->year[0]) ka = 1 << 20;        /* homebrew (no year): last */
             if (!b->ci->year[0]) kb = 1 << 20;
+            if (s_rom_order == 3) { ka = -(int)a->secs; kb = -(int)b->secs; }   /* most played (starts), then the table's order */
             int c = s_rom_order == 2 ? strcmp(a->ci->name, b->ci->name) : ka != kb ? ka - kb : a->order - b->order;
             if (c <= 0) break;
             ClsRom t = out[j]; out[j] = out[j - 1]; out[j - 1] = t;
@@ -13159,22 +13185,25 @@ static void menus_menu(void)
 {
     int sel = 0;
     while (1) {
-        char mb[24], lo[24], th[24], dm[24];
+        char mb[24], lo[24], th[24], dm[24], ro[24];
         static const char *const MB[6] = { "PLAIN", "LIGHT", "DARK", "LINED", "MID", "LINE" };
         static const char *const LO[3] = { "ROLL", "SPIN", "PET" };
+        static const char *const RO[4] = { "OLDEST", "NEWEST", "A-Z", "MOST PLAYED" };
         list_item(th, sizeof th, IC_THEME " THEME", THEMES[s_theme].n);
         list_item(dm, sizeof dm, IC_MOON " DARK MODE", s_theme_dark ? "ON" : "OFF");
         list_item(mb, sizeof mb, IC_MENUBAR " MENU BAR", MB[s_menu_bar]);
         list_item(lo, sizeof lo, IC_LOADING " LOADING", LO[s_loader]);
-        const char *const items[4] = { th, dm, mb, lo };
-        int r = run_list(IC_MENUBAR " MENUS", items, 4, sel);
+        list_item(ro, sizeof ro, IC_ORDER " SORT", RO[s_rom_order]);   /* (2026-12-22, owner: was ROM ORDER in GAME LIST; "LIST ORDER" + "MOST PLAYED" is too wide) */
+        const char *const items[5] = { th, dm, mb, lo, ro };
+        int r = run_list(IC_MENUBAR " MENUS", items, 5, sel);
         if (r < 0) return;
         sel = r;
         if (r == 0) theme_pick();
         else if (r == 1) { s_theme_dark = !s_theme_dark; theme_apply(); save_flag("darkmode", s_theme_dark); }
         else if (r == 2) { static const int NEXT[6] = { 2, 3, 1, 4, 5, 0 };   /* DARK -> LIGHT -> LINED -> MID -> LINE -> PLAIN -> DARK */
                            s_menu_bar = NEXT[s_menu_bar]; save_flag("menubar", s_menu_bar); }
-        else loader_pick();
+        else if (r == 3) loader_pick();
+        else rom_order_step();
     }
 }
 
@@ -15127,22 +15156,19 @@ static void fast_load_menu(void)
 }
 
 /* SETTINGS: brightness, sound, SCREEN >, DATE/TIME >, ROM ORDER. A next, B change/open, C back. */
-/* SETTINGS > GAME LIST (2026-12-21): how the game lists are ordered and kept */
+/* SETTINGS > ROMS (2026-12-21 GAME LIST; 2026-12-22 renamed, ROM ORDER moved to MENUS as LIST ORDER): the ROM files */
 static void game_list_menu(void)
 {
     int sel = 0;
     while (1) {
-        static const char *const RO[3] = { "OLDEST", "NEWEST", "A-Z" };
-        char ro[24], fl[24], rf[24];
-        list_item(ro, sizeof ro, IC_ORDER " ROM ORDER", RO[s_rom_order]);
+        char fl[24], rf[24];
         list_item(rf, sizeof rf, IC_FOLDER " ROM FOLDERS", s_rom_sort == 1 ? "AUTO" : "OFF");
         list_item(fl, sizeof fl, IC_FAST " FAST LOAD", ">");
-        const char *const items[3] = { ro, rf, fl };
-        int r = run_list(IC_ORDER " GAME LIST", items, 3, sel);
+        const char *const items[2] = { rf, fl };
+        int r = run_list(IC_FOLDER " ROMS", items, 2, sel);
         if (r < 0) return;
         sel = r;
-        if (r == 0) rom_order_step();
-        else if (r == 1) rom_sort_toggle();
+        if (r == 0) rom_sort_toggle();
         else { if (!s_rom_count) scan_roms(); fast_load_menu(); }
     }
 }
@@ -15160,7 +15186,7 @@ static void settings_menu(void)
         char mn[24], bu[24], gl[24];
         list_item(mn, sizeof mn, IC_MENUBAR " MENUS", ">");
         list_item(bu, sizeof bu, IC_ORIENT " BUTTONS", ORIENT_NAME[s_flip]);
-        list_item(gl, sizeof gl, IC_ORDER " GAME LIST", ">");
+        list_item(gl, sizeof gl, IC_FOLDER " ROMS", ">");
         /* regrouped 2026-12-21 (owner): game picture, TamaNest's menus, buttons, time, the game lists, updates */
         const char *const items[] = { b, so, sc, mn, bu, dt, gl, IC_UPDATE " UPDATE" };
         int r = run_list("\x01 SETTINGS",items,sizeof items/sizeof items[0],sel);
