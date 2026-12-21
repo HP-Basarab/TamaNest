@@ -16,9 +16,9 @@ Questions, help or ideas? Join the [TamaNest Discord](https://discord.gg/X9EURyr
 
 | | | |
 |:-:|:-:|:-:|
-| <img src="docs/screenshots/menu-home.png" width="240" alt="TamaNest main menu"> | <img src="docs/screenshots/menu-roms.png" width="240" alt="Game list"> | <img src="docs/screenshots/loading.png" width="240" alt="Loading a game"> |
+| <img src="docs/screenshots/menu-home.png" width="240" alt="TamaNest main menu"> | <img src="docs/screenshots/game-list.png" width="240" alt="Game list"> | <img src="docs/screenshots/loading.png" width="240" alt="Loading a game"> |
 | Main menu | Game list (editions grouped by toy) | Loading a game |
-| <img src="docs/screenshots/quick-menu.png" width="240" alt="Quick menu"> | <img src="docs/screenshots/settings.png" width="240" alt="Settings"> | <img src="docs/screenshots/date-time.png" width="240" alt="Date and time"> |
+| <img src="docs/screenshots/quick-menu-2.png" width="240" alt="Quick menu"> | <img src="docs/screenshots/settings-2.png" width="240" alt="Settings"> | <img src="docs/screenshots/date-time.png" width="240" alt="Date and time"> |
 | Quick menu (while playing) | Settings | Date and time |
 
 ## Supported Firmwares
