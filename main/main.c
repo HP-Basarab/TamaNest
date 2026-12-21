@@ -722,7 +722,10 @@ static void rom_identify(const char *file, RomInfo *ri)
     /* (2026-12-21, owner's m!x test: it started, stopped at once and was not saved, after a 40 s copy into the ROM store that
      * pushed another game out) a file that is none of our families - no TG18 mark, no colour-game start address - is
      * not offered: the list says NOT SUPPORTED YET and choosing it shows why */
-    ri->unsupported = have && ri->family == 0;
+    /* (1.14.1, owner: OFF again - some players' working iD L English ROMs were flagged; to be looked at with their files)
+     * the family-0 files are only logged now and start by their file name as before 1.14.0 */
+    ri->unsupported = false;
+    if (have && ri->family == 0) ESP_LOGW(TAG, "ROM %s: no known start address (size %ld) - started by its file name as before", file, (long)st.st_size);
     if (!ri->known) {
         ri->m = model_from_name(file, ri->family);
         if (ri->family == 0) ri->family = (ri->m == M_PLUS || ri->m == M_HEXA) ? 1 : 2;   /* no file: as before */

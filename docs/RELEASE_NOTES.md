@@ -1,3 +1,10 @@
+# TamaNest 1.14.1
+
+## Fixes
+
+- **Games wrongly marked NOT SUPPORTED:** 1.14.0 marked some working ROMs, such as some English iD L files, as not
+  supported, so they would not start. That check is switched off again, and those games start as before.
+
 # TamaNest 1.14.0
 
 ## New
@@ -29,7 +36,7 @@
   NOT ENOUGH MEMORY with a tip instead of showing no files.
 - **Custom shells** load again in games with very big saves.
 - **Closing the quick menu** wakes the game if it switched its screen off while the menu was open.
-- **Loading screen pets** have steady sizes and a steady walking pace.
+- **Loading screen pets** have steady sizes and a steadier walking pace.
 - **Meets and On** are named correctly in the list whatever the ROM file is called.
 - **Classic SCREEN OFF** now waits 50 seconds by default, with more choices (30 seconds to 5 minutes).
 
