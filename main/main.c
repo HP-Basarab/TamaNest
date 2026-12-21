@@ -14472,6 +14472,9 @@ static void ui_task(void *arg)
     brightness_load_apply();
 #if TL_MENUSHOT
     s_brightness = 40; s_sound = 50;                 /* README screenshots: the same values as the older pictures */
+    /* (2026-12-22) and the default look, whatever this board has chosen: the renderer (tools/readme_shots/render.py)
+     * knows only the green palette - DARK MODE's egg and top bar use other colour numbers */
+    s_theme = 0; s_theme_dark = false; s_menu_bar = 2; theme_apply();
 #endif
     tz_load();
     startup_time_check();
