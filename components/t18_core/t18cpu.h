@@ -96,6 +96,7 @@ void arm7_reset(arm7_t *c, uint32_t pc);
 int64_t arm7_run(arm7_t *c, uint64_t target);
 int arm7_step(arm7_t *c);
 extern int t18_idle_on;
+void t18_idle_reset(void);
 void arm7_exception(arm7_t *c, uint32_t mode, uint32_t vec, uint32_t ret);
 uint32_t arm7_read32(arm7_t *c, uint32_t a);
 uint16_t arm7_read16(arm7_t *c, uint32_t a);
