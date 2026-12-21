@@ -151,8 +151,10 @@ static inline int nbt_f(int v, uint32_t h0) { tc_prof.nb_cyc += esp_cpu_get_cycl
             if ((_l == 0x5ecu || _l == 0x6ecu || _l == 0x686u || _l == 0x7bau) && (!tc_hle_spot_on || (++hle_draw_n & 15))) \
                 D2T(tc_hle_draw2(e, hle_ok, &pc, &sp, &fl, &left)); } } } while (0)
 #define HLE_RESUME(ran) do { if (mix_addr && tc_hle_mode == 1 && tc_hle_draw_on) { \
-        if (pc==0x9c8 || pc==0x950 || pc==0xb64) { \
-            int32_t _prev_left = left; HLE_DRAW(); ran = left != _prev_left; } \
+        if (pc==0x9c8 || pc==0x950 || pc==0xb64) {   /* (TamaNest: the two calls, not all of HLE_DRAW again - IRAM) */ \
+            int32_t _prev_left = left; \
+            if (pc==0xb64) mix_send(e,&pc,&fl,&left); else mix_fill(e,mix_addr,&pc,sp,&fl,&left); \
+            ran = left != _prev_left; } \
     } else if (tc_hle_mode == 1 && tc_hle_draw_on && hle_ok >= 6 && hle_ok != 7) { \
         if (hd2_resume(hle_ok, pc)) HRT(ran = tc_hle_draw2(e, hle_ok, &pc, &sp, &fl, &left)); } \
     else if (tc_hle_mode == 1 && tc_hle_draw_on && ((hle_ok >= 2 && hle_ok <= 4) || hle_ok == 7)) { \

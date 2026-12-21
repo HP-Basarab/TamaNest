@@ -2,7 +2,7 @@
  * the layer table and palette addresses. Validate on the first draw after
  * boot / restore. No executable code from a game is included here. */
 static uint32_t mix_direct_ret;
-static uint32_t mix_layout(Emu *e)
+static __attribute__((noinline)) uint32_t mix_layout(Emu *e)   /* (TamaNest: noinline - kept out of tc_turbo, which lives in IRAM) */
 {
     if (mix_owner == e && mix_layer_count && e->a0ram[0x710]==3 &&
         e->a0ram[0x716]==(mix_layer_count>>6) && e->a0ram[0x7ee]==0x40 &&
@@ -33,7 +33,7 @@ static inline unsigned mix16(const uint8_t *p) { return mix_u16(p); }
 
 /* Pixel lookup for the 16-bit composition buffer. Costs are guest instruction
  * words, including delay slots. Unsupported paths return to the interpreter. */
-static int mix_get(Emu *e, uint32_t count, int x, int y, uint32_t *out, uint32_t *cost)
+static __attribute__((noinline)) int mix_get(Emu *e, uint32_t count, int x, int y, uint32_t *out, uint32_t *cost)
 {
     int n=e->a0ram[count];
     if (n>48 || (unsigned)x>=128 || (unsigned)y>=128 || e->flash_busy || e->flash_autoselect) return 0;
@@ -112,7 +112,7 @@ done:
 
 /* The two callers fill the same buffer. Keep all loop variables live at
  * the branch boundary so a timer IRQ or unsupported pixel can resume here. */
-static void mix_fill(Emu *e, uint32_t count, uint32_t *pc, uint32_t sp, uint32_t *fl, int32_t *left)
+static __attribute__((noinline)) void mix_fill(Emu *e, uint32_t count, uint32_t *pc, uint32_t sp, uint32_t *fl, int32_t *left)
 {
     uint32_t *q=e->r;
     if (q[1]!=q[2] || sp>0x7ff8 || q[0]>127 || q[3]>127 || q[2]>=16384) return;
@@ -137,7 +137,7 @@ static void mix_fill(Emu *e, uint32_t count, uint32_t *pc, uint32_t sp, uint32_t
 
 /* Stream ordinary palette entries through the original LCD state machine.
  * Leave special effects (including the gradient range) to the CPU. */
-static void mix_send(Emu *e, uint32_t *pc, uint32_t *fl, int32_t *left)
+static __attribute__((noinline)) void mix_send(Emu *e, uint32_t *pc, uint32_t *fl, int32_t *left)
 {
     uint32_t *q=e->r;
     if (q[13]!=e->dev.lcd_data_addr || e->lcd.cmd!=0x2c || e->lcd.pix_n ||
@@ -167,7 +167,7 @@ static void mix_send(Emu *e, uint32_t *pc, uint32_t *fl, int32_t *left)
  * mix_fill or mix_send. Verify this caller separately from the pixel
  * routine. The three palette bases are part of the 54-byte fingerprint.
  * Only allow it during a native M!X communication session. */
-static bool mix_direct_call(Emu *e,unsigned count,uint32_t ret)
+static __attribute__((noinline)) bool mix_direct_call(Emu *e,unsigned count,uint32_t ret)
 {
     if (ret!=0xfaau && ret!=0xfa8u && ret!=0xd54u) return false;
     if (!tc_mix_ir_enabled(e)) return false;

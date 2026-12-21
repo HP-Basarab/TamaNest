@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "dmc.h"
-#include "our_classics/classic_audio.h"
+#include "classic/classic_audio.h"   /* (TamaNest: our copy of the same file) */
 
 /* Acoustic fits from the two reference recordings, not samples or songs.
  * Each row contains relative amplitudes at f, 2f ... 9f. Interpolate in
