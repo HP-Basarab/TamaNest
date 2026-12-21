@@ -1,3 +1,38 @@
+# TamaNest 1.14.0
+
+## New
+
+- **New game list:** every game shows its pet bigger, with three lines: the game's name, the pet's name (or when you
+  last played), and the pet's age and generation with the date you last played. The classic list has the same look.
+- **Food icons from your own game:** the status bars now show the food pictures and empty slots from the game you are
+  playing, read from your own ROM (all the colour Tamagotchis TamaNest plays). Quick menu > SHELL > FOOD ICONS
+  switches back to TamaNest's own drawings.
+- **Tidier menus:** the quick menu now has PICTURE (size, LCD colours and effect, saturation, palette), SHELL (shell
+  colours and pictures, text colour, status bars, clock, battery) and GAME (game speed, clock sync, tone, fast menus or
+  screen off), with actions such as EZTOOLS, DLC and screenshots below them. SETTINGS has PICTURE, MENUS (theme, dark
+  mode, menu bar, loading), BUTTONS, DATE/TIME and GAME LIST (ROM order, ROM folders, fast load). Settings that are
+  kept for each game separately say THIS GAME at the top. AUDIO is now called TONE, and the menus have new icons.
+- **LCD effect on the shell** is now a choice (PICTURE > ON THE SHELL), off by default: the pattern stays on the game
+  picture only.
+- **Long DLC names** slide sideways on the highlighted row and on the item page, so you can read all of them.
+- **Games TamaNest cannot play** (other Tamagotchi models, or a damaged file) now say so in the list instead of
+  failing to start.
+
+## Improvements
+
+- **English-patched Meets (Fantasy, Pastel, Sanrio, Sweets):** fixed the room turning green and the grey copies of a
+  pet's ears or face. This came from the English patch itself, and TamaNest now corrects it when the game starts; your
+  ROM file is not changed. If a save already shows a green room, change room once (for example go outside and back).
+- **EZGROW ages:** after EZGROW the pet's age in years is right straight away, instead of jumping the next day.
+- **Big patches and VDPs:** the P's with all the English patches, VDPs and lots of DLC no longer runs out of room for
+  its save data. Games that take patches keep extra memory free for them, and if memory does run short, DLC now says
+  NOT ENOUGH MEMORY with a tip instead of showing no files.
+- **Custom shells** load again in games with very big saves.
+- **Closing the quick menu** wakes the game if it switched its screen off while the menu was open.
+- **Loading screen pets** have steady sizes and a steady walking pace.
+- **Meets and On** are named correctly in the list whatever the ROM file is called.
+- **Classic SCREEN OFF** now waits 50 seconds by default, with more choices (30 seconds to 5 minutes).
+
 # TamaNest 1.13.0
 
 ## New

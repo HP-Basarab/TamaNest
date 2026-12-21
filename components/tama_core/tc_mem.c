@@ -1,6 +1,7 @@
 /* Memory map, based on tamaemu mem.c. ROM reads directly from the Paradise flash,
  * written sectors are kept as a copy in RAM. */
 #include "tc.h"
+#include "esp_attr.h"
 #define DEV const DeviceProfile *dev = &e->dev
 #define FLASH_BUSY_READS 3
 
@@ -16,9 +17,12 @@ static void sector_of(Emu *e, uint32_t off, uint32_t *base, uint32_t *size)
 /* Pointer to the current byte (overlay or original). Erased
  * blocks read 0xFF. */
 static const uint8_t rom_ff[4] = { 0xFF, 0xFF, 0xFF, 0xFF };
-/* Spare pages (2026-12-09): one 8 KB buffer per page number, given by the device as the game needs them
- * (was one 1 MB pool at e->pg_base: a P's English patch needs ~144 pages, the pool had 128). */
-uint8_t *tc_pg_page[256];
+/* Spare pages (2026-12-09): one 8 KB buffer per changed part, given by the device as the game needs them
+ * (was one 1 MB pool at e->pg_base: a P's English patch needs ~144 pages, the pool had 128).
+ * (2026-12-21) indexed by the part itself (8 KB part of the 8 MB flash, 0..1023), not by a page number in pg_map: one
+ * byte held at most 252 numbers, and a P's with the English patches plus VDPs needed more (owner's test: page store full
+ * with 2.3 MB of PSRAM free). pg_map now only says ROM (0xFE) / erased (0xFF) / own page (anything else). */
+EXT_RAM_BSS_ATTR uint8_t *tc_pg_page[1024];       /* (TamaNest: PSRAM, only read on the slow path / window set-up) */
 /* Start of the stored 8 KB part (0 = erased). */
 static inline const uint8_t *rom_chunk(Emu *e, uint32_t base)
 {
@@ -26,7 +30,7 @@ static inline const uint8_t *rom_chunk(Emu *e, uint32_t base)
     if ((e->pg_blk[b >> 5] >> (b & 31u)) & 1u) {
         uint8_t k = e->pg_map[(base >> 13) & 1023u];
         if (k == 0xFEu) { const uint8_t *p = e->rom_src[b]; return p ? p + (base & 0xE000u) : 0; }   /* unchanged part: the ROM (2026-11-23) */
-        return k == 0xFFu ? 0 : tc_pg_page[k];
+        return k == 0xFFu ? 0 : tc_pg_page[(base >> 13) & 1023u];
     }
     const uint8_t *p = e->rom_src[b];
     return p ? p + (base & 0xE000u) : 0;

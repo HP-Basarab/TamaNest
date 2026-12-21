@@ -256,8 +256,8 @@ int fl_ui_rows(char *title, size_t tn, char rows[][32], uint8_t *chars, int max,
     switch (s->state) {
     case FS_ROOT:
         if (fs_kiosk(s->op)) { snprintf(rows[n++], 32, "VIRTUAL KIOSK"); }
-        else { snprintf(rows[n++], 32, "SCAN NEW FRIEND"); snprintf(rows[n++], 32, "KNOWN FRIENDS"); }
-        snprintf(rows[n++], 32, "CANCEL");
+        else { snprintf(rows[n++], 32, "\x9f SCAN NEW FRIEND"); snprintf(rows[n++], 32, "\xa0 KNOWN FRIENDS"); }
+        snprintf(rows[n++], 32, "\xa1 CANCEL");
         if (info) snprintf(info, in, "%u OF 20", (unsigned)s->list.count);
         break;
     case FS_CANDIDATE: {
@@ -265,7 +265,7 @@ int fl_ui_rows(char *title, size_t tn, char rows[][32], uint8_t *chars, int max,
         snprintf(title, tn, "NEW FRIEND");
         chars[n] = s->candidate.character;
         snprintf(rows[n++], 32, "MEET %s\n%s %s", nm, stage_name(s->candidate.character), s->candidate.gender ? "GIRL" : "BOY");
-        snprintf(rows[n++], 32, "SCAN AGAIN"); snprintf(rows[n++], 32, "CANCEL");
+        snprintf(rows[n++], 32, "\x9f SCAN AGAIN"); snprintf(rows[n++], 32, "\xa1 CANCEL");
         break; }
     case FS_KNOWN:
         snprintf(title, tn, "KNOWN FRIENDS");
@@ -275,10 +275,10 @@ int fl_ui_rows(char *title, size_t tn, char rows[][32], uint8_t *chars, int max,
             chars[n] = r->character;
             snprintf(rows[n++], 32, "%s\nFRIENDS %u/20", nm, (unsigned)r->interaction);
         }
-        snprintf(rows[n++], 32, "BACK");
+        snprintf(rows[n++], 32, "\xa2 BACK");
         break;
-    case FS_FULL: snprintf(title, tn, "LIST FULL"); snprintf(rows[n++], 32, "BACK"); if (info) snprintf(info, in, "20 OF 20"); break;
-    case FS_EMPTY: snprintf(title, tn, "NO FRIENDS"); snprintf(rows[n++], 32, "BACK"); break;
+    case FS_FULL: snprintf(title, tn, "LIST FULL"); snprintf(rows[n++], 32, "\xa2 BACK"); if (info) snprintf(info, in, "20 OF 20"); break;
+    case FS_EMPTY: snprintf(title, tn, "NO FRIENDS"); snprintf(rows[n++], 32, "\xa2 BACK"); break;
     default: break;
     }
     return n;

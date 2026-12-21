@@ -225,7 +225,7 @@ extern int (*tc_big_erase)(Emu *e, uint32_t base);
 /* (TamaNest 2026-12-19) A writable spare page for the 8 KB part at base of a 64 KB sector (made from the part's
  * current contents on first use; the block becomes "paged"). NULL = none: the write uses an overlay slot as before. */
 extern uint8_t *(*tc_pg_wptr)(Emu *e, uint32_t base);
-extern uint8_t *tc_pg_page[256];   /* spare pages by number (pg_map); filled by the device */
+extern uint8_t *tc_pg_page[1024];  /* (2026-12-21) the changed 8 KB parts' own pages, by part; filled by the device */
 #ifdef TC_LZ
 extern const uint8_t *tc_lz_tab;   /* 1.7.3 GUEST_LZ: table of the packed cold blocks (0 = none) */
 extern uint32_t tc_lz_gone[4];

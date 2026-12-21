@@ -24,6 +24,8 @@ static tg18_t *T;
 static bool s_state_own;              /* T was allocated here (not the caller's memory) */
 static const uint8_t *s_orig[128];    /* the ROM's blocks as given (NULL = erased) */
 static uint8_t *s_cow[128];           /* written blocks (PSRAM copies) */
+EXT_RAM_BSS_ATTR static const uint8_t *s_base[128];    /* (2026-12-21) the ROM store's blocks, before the English-patch fix below */
+EXT_RAM_BSS_ATTR static uint8_t *s_fix[128];           /* (2026-12-21) PSRAM copies of blocks with the animation fix (they become s_orig) */
 static uint16_t *s_pic;               /* last finished picture */
 static volatile bool s_pic_new;
 static volatile bool s_clock_set;
@@ -462,12 +464,55 @@ void t18g_param_wr(uint32_t off, uint32_t v, int n)
         t18rec_ble(3, d, 4 + (n < 4 ? n : 4)); }
 }
 
+/* (2026-12-21) English-patched Meets ROMs (the fan "English patcher": Fantasy, Pastel, Sanrio, Sweets): the patch changes 20
+   pet animation entries from frames 0x0b, 0x02 (every official Meets/On/Some ROM) to 0x19, 0x12, 0x13. A Meets pet mixed from
+   two parents has no such frames: the game reads past the pet's pictures, its colour-swap loader writes beyond the palette
+   tables over the layer list, and the room turns green / glitches (players saw it after EZGROW made the pet an adult). The
+   real toy would do the same with this patch. Only when all 20 patched entries are found are the original bytes put back,
+   in PSRAM copies of the blocks; the copies count as the ROM (saves still store only the game's own flash changes). */
+static const uint8_t EN_ANIM[8] = { 0x01, 0x04, 0x19, 0x04, 0x12, 0x04, 0x13, 0x00 };
+static const uint8_t JP_ANIM[8] = { 0x01, 0x04, 0x0b, 0x04, 0x02, 0x00, 0x00, 0x00 };
+static void fix_en_anim(void)
+{
+    enum { B0 = 0x10, B1 = 0x30, NMAX = 32 };          /* the table sits at 0x1b8c00..0x1c3000 in all four patched ROMs */
+    uint32_t at[NMAX]; int n = 0;
+    for (int b = B0; b < B1 && n <= NMAX; b++) {
+        const uint8_t *p = s_orig[b], *q = s_orig[b + 1];
+        if (!p) continue;
+        for (uint32_t i = 0; i < 0x10000 && n <= NMAX; i++) {
+            if (p[i] != 0x01 || (i + 1 < 0x10000 ? p[i + 1] : q ? q[0] : 0xFF) != 0x04) continue;
+            int k = 2;
+            for (; k < 8; k++) { uint32_t j = i + k; uint8_t v = j < 0x10000 ? p[j] : q ? q[j - 0x10000] : 0xFF; if (v != EN_ANIM[k]) break; }
+            if (k == 8) { if (n < NMAX) at[n] = ((uint32_t)b << 16) | i; n++; }
+        }
+    }
+    if (n == 0) return;
+    if (n != 20) { ESP_LOGW(TAG, "Meets/On: %d English-patch animation entries (expected 20) - left as they are", n); return; }
+    for (int i = 0; i < n; i++)
+        for (int k = 2; k < 8; k++) {
+            uint32_t a = at[i] + k, b = a >> 16;
+            if (!s_fix[b]) {
+                s_fix[b] = heap_caps_malloc(0x10000, MALLOC_CAP_SPIRAM);
+                if (!s_fix[b]) {
+                    ESP_LOGW(TAG, "Meets/On: no PSRAM for the English-patch animation fix");
+                    for (int c = 0; c < 128; c++) if (s_fix[c]) { free(s_fix[c]); s_fix[c] = NULL; s_orig[c] = t18_fblk[c] = s_base[c]; }
+                    return;
+                }
+                memcpy(s_fix[b], s_orig[b], 0x10000);
+                s_orig[b] = s_fix[b]; t18_fblk[b] = s_fix[b];
+            }
+            s_fix[b][a & 0xFFFF] = JP_ANIM[k];
+        }
+    ESP_LOGI(TAG, "Meets/On: English patch - 20 pet animation entries put back to the original frames (first at %06lx)", (unsigned long)at[0]);
+}
+
 bool t18g_open(const uint8_t *const blk[128], void *state_mem)
 {
     { void t18_idle_reset(void), t18_memo_reset(void); t18_idle_reset(); t18_memo_reset(); }
     t18g_close();
-    for (int b = 0; b < 128; b++) { s_orig[b] = blk[b]; s_cow[b] = NULL; t18_fblk[b] = blk[b]; }
+    for (int b = 0; b < 128; b++) { s_base[b] = s_orig[b] = blk[b]; s_cow[b] = NULL; t18_fblk[b] = blk[b]; }
     s_cow_fail = 0;
+    fix_en_anim();
     s_rom_fp = blk[0] ? fnv(blk[0], 0x10000, 2166136261u) : 0;
     t18_sram = heap_caps_calloc(1, T18_SRAM_SIZE, MALLOC_CAP_SPIRAM);
     s_pic = heap_caps_calloc(T18G_W * T18G_H, 2, MALLOC_CAP_SPIRAM);
@@ -503,7 +548,7 @@ void t18g_close(void)
     { extern void (*t18_hle_done_fn)(void); t18_hle_done_fn = NULL; }
     if (T && s_state_own) free(T);
     T = NULL;
-    for (int b = 0; b < 128; b++) { free(s_cow[b]); s_cow[b] = NULL; s_orig[b] = NULL; t18_fblk[b] = NULL; }
+    for (int b = 0; b < 128; b++) { free(s_cow[b]); s_cow[b] = NULL; free(s_fix[b]); s_fix[b] = NULL; s_orig[b] = s_base[b] = NULL; t18_fblk[b] = NULL; }
     free(t18_sram); t18_sram = NULL;
     free(s_pic); s_pic = NULL;
     free(s_probe); s_probe = NULL; frame_probe_reset();
@@ -738,7 +783,7 @@ bool t18g_load(const char *path)
     } else ESP_LOGW(TAG, "T18: %s could not be read - fresh start", path);
     free(st); free(ram); free(secs);
     if (!ok) {                                         /* half applied: back to a clean power-on */
-        const uint8_t *blk[128]; for (int b = 0; b < 128; b++) blk[b] = s_orig[b];
+        const uint8_t *blk[128]; for (int b = 0; b < 128; b++) blk[b] = s_base[b];   /* (the fix copies are freed by the reopen) */
         void *mem = s_state_own ? NULL : T;
         if (!t18g_open(blk, mem)) ESP_LOGE(TAG, "[R02] T18 reopen after load failure failed");
     }
