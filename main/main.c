@@ -6370,7 +6370,10 @@ static void color_grow_step(void)
             /* (2026-12-21) the age in years = (minutes + 1439) / 1440, days alive rounded up. Every colour firmware works it
                out from the same minutes counter EZGROW moves, but only once a day (iD L / P's / 4U at midnight, Plus Color
                in the morning), so the pet showed its old age and then jumped. Same sum now. Years: a byte 0xA after the
-               minutes, 4U / 4U+ (no teen stage) a halfword 0x1A after (read from each firmware's own code). Never lowers. */
+               minutes, 4U / 4U+ (no teen stage) a halfword 0x1A after (read from each firmware's own code). Never lowers.
+               (2026-12-22) Checked in every ROM EZGROW knows: all have the same "minutes + 0x59F, / 0x5A0" code storing
+               there - Plus Color, Hexagontchi, iD, iD Lovely Melody, iD L EN / JP / v050 / 15th / Spacy, P's EN / JP,
+               4U, 4U+ EN / JP; Plus Color on the Mac too (morning update: 3000 minutes + a night -> 3 years). */
             const R18GrowProfile *p=cg_tx.p; const bool u4=p->adult_stage==3;
             const uint32_t ya=p->age+(u4?0x1Au:0xAu), mins=mem_read32(s_emu,p->age), yrs=(mins+1439u)/1440u;
             const uint32_t now_y=u4?mem_read16(s_emu,ya):mem_read8(s_emu,ya);
@@ -7120,9 +7123,11 @@ static void ezgrow_end(bool ok, const char *reason)
     if (!ok) ezgrow_undo();
     else {   /* (2026-12-21) the age in years (Param +0x36, u16) = days alive rounded up: the game itself works it out only at
                 midnight, "(minutes + 1439) / 1440" (same code in all Meets/On/Some ROMs and the English patches). Done now, so
-                the pet does not show "1 year old adult" until midnight and then jump. Never lowers it. */
-        const uint32_t mins = (uint32_t)t18g_param_rd(0x1C, 4), yrs = (mins + 1439u) / 1440u, now_y = (uint32_t)t18g_param_rd(0x36, 2);
-        if (yrs > now_y && yrs < 100u) { t18g_param_wr(0x36, yrs, 2); ESP_LOGI(TAG, "EZGROW: age %lu -> %lu (as the game counts it at midnight)", (unsigned long)now_y, (unsigned long)yrs); }
+                the pet does not show "1 year old adult" until midnight and then jump. Never lowers it. (2026-12-22) The M!X
+                works it out the same way at midnight (checked on the Mac, 20th Anniversary: 3000 minutes -> 3 years), so
+                eg_read/eg_write: before this the M!X's years were read from the Meets/On memory and never raised. */
+        const uint32_t mins = (uint32_t)eg_read(0x1C, 4), yrs = (mins + 1439u) / 1440u, now_y = (uint32_t)eg_read(0x36, 2);
+        if (yrs > now_y && yrs < 100u) { eg_write(0x36, yrs, 2); ESP_LOGI(TAG, "EZGROW: age %lu -> %lu (as the game counts it at midnight)", (unsigned long)now_y, (unsigned long)yrs); }
     }
     eg_pending = false; eg_ticked_at = 0;
     ESP_LOGI(TAG, "EZGROW: %s (%d -> %d, current %d)", reason, eg_from, eg_target, eg_read(0x52, 1));

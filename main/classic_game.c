@@ -276,6 +276,7 @@ static uint8_t *s_pmsnap, *s_pmfr, *s_pmwk;
 static const uint8_t *s_pm_bios;
 static uint64_t s_pm_frames;
 static uint8_t s_pm_touch, s_pm_keys;
+static uint8_t s_pk_user, s_pk_lat; static uint32_t s_pk_lat_r[8];   /* (Pocket Pikachu: presses held until read) */
 static int s_pm_n = 96;
 /* GPL191X toys (CLS_MINI, CLS_DTECT): the core keeps its state itself (mini191x.c, ~1 KB); s_g = one is open */
 static bool s_g;
@@ -581,7 +582,7 @@ static void cls_rebase(void)
     if (s_dm && s_dm->active) cl_dm_end(s_dm, s_c, false);
     s_dm_req = 0;
     s_base = s_g || s_v3 || s_t7 || s_dp || s_pm || s_dv || s_pk ? 0 : s_c->s.ticks; s_us = 0; s_tcyc = 0;
-    s_pk_step_end = s_pk_step_next = 0; s_pk_keys = 0xFFFF; s_pm_touch = 0;
+    s_pk_step_end = s_pk_step_next = 0; s_pk_keys = 0xFFFF; s_pm_touch = 0; s_pk_user = s_pk_lat = 0;
     s_hz = s_pk ? pp_tone(s_pk) : s_dv ? dv_hz(devil_pitch(s_dv)) : s_pm ? 0 : s_t7 ? t7_snd_tone_hz(NULL) : s_v3 ? s_vc->tone_hz() : s_g ? mini_tone() : s_dp ? dp_tone() : ep_hz(s_c);
     s_pm_frames = 0; s_pm_keys = 0xff;
     dp_reset_inputs();
@@ -934,9 +935,22 @@ static void pk_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsig
         const uint64_t clk = s_pk->s.clock;
         if (s_dt_pend && clk >= s_pk_step_next) { s_dt_pend--; s_pk_step_end = clk + 80000ull * 512; s_pk_step_next = clk + 240000ull * 512; }
         const uint8_t t = s_pm_touch;
-        const uint8_t k = (uint8_t)((keys & 7) | (t & CLS_PM_SELECT ? 8 : 0) | (t & CLS_PM_DOWN ? 16 : 0) | (t & CLS_PM_RIGHT ? 32 : 0)
+        const uint8_t u = (uint8_t)((keys & 7) | (t & CLS_PM_SELECT ? 8 : 0) | (t & CLS_PM_DOWN ? 16 : 0) | (t & CLS_PM_RIGHT ? 32 : 0)
                                     | (t & CLS_PM_UP ? 64 : 0) | (t & CLS_PM_LEFT ? 128 : 0)), step = clk < s_pk_step_end;
-        if ((uint16_t)(k | step << 8) != s_pk_keys) { s_pk_keys = (uint16_t)(k | step << 8); pp_input(s_pk, k, step); }
+        /* (2026-12-22, owner: taps on the D-pad often did nothing) the toy reads its buttons only about twice a second
+         * (found on the Mac), so a quick tap between two reads never reached it. Each press now stays down for the
+         * game until it has read the buttons once while it was down; after that the key follows the player's finger.
+         * (On the Mac 20 ms of release between two such presses was enough for the game to count both.) */
+        const uint8_t nw = u & ~s_pk_user; s_pk_user = u;
+        for (int b = 0; b < 8; b++) {
+            const uint8_t m = (uint8_t)(1u << b);
+            if (nw & m) { s_pk_lat |= m; s_pk_lat_r[b] = s_pk->key_reads; }
+            else if ((s_pk_lat & m) && !(u & m) && s_pk->key_reads != s_pk_lat_r[b]) s_pk_lat &= (uint8_t)~m;
+        }
+        const uint8_t k = u | s_pk_lat;
+        if ((uint16_t)(k | step << 8) != s_pk_keys) {
+            s_pk_keys = (uint16_t)(k | step << 8); pp_input(s_pk, k, step);
+        }
         const uint32_t n = us > PK_PIECE_US ? PK_PIECE_US : us;
         s_us += n; us -= n;
         if (!pp_run(s_pk, n * (PP_HZ / 1000000u))) return;   /* (an opcode the core does not know: it stops) */
