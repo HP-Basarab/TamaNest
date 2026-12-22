@@ -10547,7 +10547,7 @@ static void audio_key(char *k, size_t n, const char *filename)
 static void clock_sync_load(const char *filename)
 {
     char k[16]; snprintf(k, sizeof k, "ck%08lx", (unsigned long)rs_fnv((const uint8_t *)filename, strlen(filename)));
-    nvs_handle_t nvs; int32_t v = s_dmc_active ? 0 : 1; /* Digimon keep their own time until opted in. */
+    nvs_handle_t nvs; int32_t v = 1;   /* (owner 2026-12-22: ON for every game, Digimon Color too - Rurounik's R26 had it off for Digimon) */
     if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) { nvs_get_i32(nvs, k, &v); nvs_close(nvs); }
     s_clock_sync = v != 0; s_clk_resync = false;
     if (!s_clock_sync) ESP_LOGI(TAG, "CLOCK SYNC is OFF for %s: the game keeps its own clock", filename);
@@ -11112,9 +11112,9 @@ static void rf_tidy_old(void)                      /* the standard folders befor
 }
 static bool rf_old_toy_dir(const char *d)          /* roms/PS etc. (the standard folders before 2026-12-22) */
 {
-    for (size_t i = 0; i < sizeof RF_TOYS / sizeof RF_TOYS[0]; i++) if (!strcmp(d, RF_TOYS[i])) return true;
+    for (size_t i = 0; i < sizeof RF_TOYS / sizeof RF_TOYS[0]; i++) if (!strcasecmp(d, RF_TOYS[i])) return true;
     /* (Rurounik's R26 test builds kept Digimon Color in roms/COLOUR TMGC/DMC, PENC) */
-    return !strcmp(d, RF_COLOUR "/DMC") || !strcmp(d, RF_COLOUR "/PENC");
+    return !strcasecmp(d, RF_COLOUR "/DMC") || !strcasecmp(d, RF_COLOUR "/PENC");
 }
 static int rom_loose_count(void)
 {
@@ -11263,7 +11263,7 @@ static int cls_scan(ClsRom *out, int max)
                 if (bf) fclose(bf);
                 if (bok && !s_pm_bios_path[0]) {
                     snprintf(s_pm_bios_path, sizeof s_pm_bios_path, "%s", p);
-                    if (s_rom_sort == 1 && (!subs[d][0] || !strcmp(subs[d], "CLASSIC") || !strcmp(subs[d], RF_CLASSIC))) {   /* (2026-12-22) with Pokemon Breeder */
+                    if (s_rom_sort == 1 && (!subs[d][0] || !strcasecmp(subs[d], "CLASSIC") || !strcasecmp(subs[d], RF_CLASSIC))) {   /* (2026-12-22) with Pokemon Breeder */
                         char to[180]; struct stat ts;
                         mkdir("/sdcard/roms/" RF_OTHER, 0777);
                         snprintf(to, sizeof to, "/sdcard/roms/" RF_OTHER "/%s", ent->d_name);
@@ -11313,8 +11313,8 @@ static int cls_scan(ClsRom *out, int max)
             const char *fd = RF_CLS_DIR[cls_group(out[i].ci)];
             /* loose ones, roms/CLASSIC/, or a standard classic folder of another group (2026-12-22: Pokemon games
              * left CLASSIC TMGC for CLASSIC OTHER); the player's own folders are never touched */
-            const bool std = !strcmp(out[i].dir, RF_CLASSIC) || !strcmp(out[i].dir, RF_DIGI) || !strcmp(out[i].dir, RF_OTHER);
-            if (out[i].dir[0] && strcmp(out[i].dir, "CLASSIC") && !(std && strcmp(out[i].dir, fd))) continue;
+            const bool std = !strcasecmp(out[i].dir, RF_CLASSIC) || !strcasecmp(out[i].dir, RF_DIGI) || !strcasecmp(out[i].dir, RF_OTHER);   /* (folder names: any case, as FAT) */
+            if (out[i].dir[0] && strcasecmp(out[i].dir, "CLASSIC") && !(std && strcasecmp(out[i].dir, fd))) continue;
             char from[180], to[180], dir[48];
             snprintf(from, sizeof from, "/sdcard/roms/%s%s%s", out[i].dir, out[i].dir[0] ? "/" : "", out[i].file);
             snprintf(dir, sizeof dir, "/sdcard/roms/%s", fd);

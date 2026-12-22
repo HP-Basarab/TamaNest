@@ -26,6 +26,8 @@ typedef struct { bool valid; uint8_t food, strength; } DmcMeters;
 DmcMeters dmc_meters(const Dmc *d);
 /* Read only the pet layer. 48x48 storage, packed to w*h on success. */
 bool dmc_pet(Dmc *d, uint16_t *pixels, uint16_t key, uint8_t *w, uint8_t *h);
+/* TamaNest 2026-12-22: whether the last dmc_pet picture was drawn mirrored (the game flips the sprite to turn it). */
+bool dmc_pet_flipped(const Dmc *d);
 bool dmc_motion_listening(const Dmc *d);
 enum { DMC_SHAKE=8 }; // bit 3 drives the separate PenC pendulum contact
 enum { DMC_SETTINGS=16 }; // one-shot request for the cartridge's own C menu

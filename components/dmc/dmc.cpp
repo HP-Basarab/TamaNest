@@ -426,6 +426,7 @@ bool dmc_pet(Dmc *d,uint16_t *pixels,uint16_t key,uint8_t *w,uint8_t *h) {
     for(int y=t;y<b;y++)std::memmove(pixels+(y-t)*(*w),pixels+48*y+l,(*w)*2);
     return true;
 }
+bool dmc_pet_flipped(const Dmc *d) { return d->pet_flip; }   // TamaNest 2026-12-22
 DmcMeters dmc_meters(const Dmc *d){
     const auto m=layout(*d->ed);
     auto r=d->g.ram;
