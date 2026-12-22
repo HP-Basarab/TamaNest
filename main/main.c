@@ -7127,7 +7127,12 @@ static void ezgrow_end(bool ok, const char *reason)
                 works it out the same way at midnight (checked on the Mac, 20th Anniversary: 3000 minutes -> 3 years), so
                 eg_read/eg_write: before this the M!X's years were read from the Meets/On memory and never raised. */
         const uint32_t mins = (uint32_t)eg_read(0x1C, 4), yrs = (mins + 1439u) / 1440u, now_y = (uint32_t)eg_read(0x36, 2);
-        if (yrs > now_y && yrs < 100u) { eg_write(0x36, yrs, 2); ESP_LOGI(TAG, "EZGROW: age %lu -> %lu (as the game counts it at midnight)", (unsigned long)now_y, (unsigned long)yrs); }
+        if (yrs > now_y && yrs < 100u) {
+            eg_write(0x36, yrs, 2);
+            const uint32_t got = (uint32_t)eg_read(0x36, 2);   /* (logged as read back: the M!X helper refused it once, silently) */
+            ESP_LOGI(TAG, "EZGROW: age %lu -> %lu (as the game counts it at midnight)%s", (unsigned long)now_y, (unsigned long)got,
+                     got == yrs ? "" : " - NOT WRITTEN");
+        }
     }
     eg_pending = false; eg_ticked_at = 0;
     ESP_LOGI(TAG, "EZGROW: %s (%d -> %d, current %d)", reason, eg_from, eg_target, eg_read(0x52, 1));

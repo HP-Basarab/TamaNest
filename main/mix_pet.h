@@ -38,6 +38,7 @@ static void mix_write_param(Emu *e,const MixPet *m,unsigned off,uint32_t v,unsig
 {
     if (!e || !m || !tc_is_mix(e)) return;
     if (!((off==0x1c && n==4) || (off==0x20 && n==2) ||
+          (off==0x36 && n==2 && v<100) ||   /* (TamaNest 2026-12-22: EZGROW's age in years, as the game sums it at midnight) */
           (off==(unsigned)(m->seconds-m->param) && n==1 && v<60))) return;
     for (unsigned i=0;i<n;i++) e->a0ram[m->param+off+i]=(uint8_t)(v>>(8*i));
 }
