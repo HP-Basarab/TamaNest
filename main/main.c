@@ -9479,6 +9479,7 @@ static int s_rom_count;
 #define RF_COLOUR "COLOUR TMGC"
 #define RF_CLASSIC "CLASSIC TMGC"
 #define RF_DIGI "CLASSIC DIGIMON"
+#define RF_OTHER "CLASSIC OTHER"                 /* (owner 2026-12-22) Pokemon mini games, Pocket Pikachu */
 #define RF_CDIGI "COLOUR DIGIMON"                /* (owner 2026-12-22) Digimon Color / Pendulum Color: roms/COLOUR DIGIMON/DMC, PENC */
 static const char *const RF_TOYS[] = { "COLOR", "ID", "IDL", "PS", "4U", "4UPLUS", "MIX", "ON", "DMC", "PENC" };   /* (the DLC folders' names; MIX, DMC, PENC: Rurounik R26) */
 /* ROM FOLDERS (2026-12-06, owner): roms/ may hold folders (two levels since 2026-12-22), named as the player likes. Everything that
@@ -11168,7 +11169,8 @@ static void rom_order_step(void) { s_rom_order = (s_rom_order + 1) % 4; save_fla
 /* CLASSIC TMGC list (2026-12-06): every exact classic dump anywhere in roms/ (roms/ and its folders), found by
  * size and CRC-32. With ROM FOLDERS on AUTO, loose ones are moved into roms/CLASSIC/. */
 typedef struct { char file[64], dir[48]; const ClsInfo *ci; int order; uint32_t fnv, secs; } ClsRom;
-static bool cls_is_digimon(const ClsInfo *ci);
+static int cls_group(const ClsInfo *ci);
+static const char *const RF_CLS_DIR[3] = { RF_CLASSIC, RF_DIGI, RF_OTHER };
 /* (2026-12-15) the classics' checksums are remembered per file (path, size, date) in SD:/saves/classic_index.bin, so
  * opening the list reads only new or changed files - reading every ROM each time got slow with the 1 MB Devilgotchi */
 #define CLS_IDX_PATH "/sdcard/saves/classic_index.bin"
@@ -11251,13 +11253,13 @@ static int cls_scan(ClsRom *out, int max)
                 if (bf) fclose(bf);
                 if (bok && !s_pm_bios_path[0]) {
                     snprintf(s_pm_bios_path, sizeof s_pm_bios_path, "%s", p);
-                    if (s_rom_sort == 1 && (!subs[d][0] || !strcmp(subs[d], "CLASSIC"))) {   /* (2026-12-22) with Pokemon Breeder */
+                    if (s_rom_sort == 1 && (!subs[d][0] || !strcmp(subs[d], "CLASSIC") || !strcmp(subs[d], RF_CLASSIC))) {   /* (2026-12-22) with Pokemon Breeder */
                         char to[180]; struct stat ts;
-                        mkdir("/sdcard/roms/" RF_CLASSIC, 0777);
-                        snprintf(to, sizeof to, "/sdcard/roms/" RF_CLASSIC "/%s", ent->d_name);
+                        mkdir("/sdcard/roms/" RF_OTHER, 0777);
+                        snprintf(to, sizeof to, "/sdcard/roms/" RF_OTHER "/%s", ent->d_name);
                         if (stat(to, &ts) != 0 && rename(p, to) == 0) {
                             snprintf(s_pm_bios_path, sizeof s_pm_bios_path, "%s", to);
-                            ESP_LOGI(TAG, "ROM folders: %s -> roms/" RF_CLASSIC "/", ent->d_name);
+                            ESP_LOGI(TAG, "ROM folders: %s -> roms/" RF_OTHER "/", ent->d_name);
                             if (subs[d][0]) bios_old = true;   /* (roms/CLASSIC/ is removed after the scan, if empty) */
                         }
                     }
@@ -11298,8 +11300,11 @@ static int cls_scan(ClsRom *out, int max)
                                                      * 2026-12-22) into roms/CLASSIC TMGC/ or roms/CLASSIC DIGIMON/ */
         bool from_old = bios_old;
         for (int i = 0; i < n; i++) {
-            if (out[i].dir[0] && strcmp(out[i].dir, "CLASSIC")) continue;
-            const char *fd = cls_is_digimon(out[i].ci) ? RF_DIGI : RF_CLASSIC;
+            const char *fd = RF_CLS_DIR[cls_group(out[i].ci)];
+            /* loose ones, roms/CLASSIC/, or a standard classic folder of another group (2026-12-22: Pokemon games
+             * left CLASSIC TMGC for CLASSIC OTHER); the player's own folders are never touched */
+            const bool std = !strcmp(out[i].dir, RF_CLASSIC) || !strcmp(out[i].dir, RF_DIGI) || !strcmp(out[i].dir, RF_OTHER);
+            if (out[i].dir[0] && strcmp(out[i].dir, "CLASSIC") && !(std && strcmp(out[i].dir, fd))) continue;
             char from[180], to[180], dir[48];
             snprintf(from, sizeof from, "/sdcard/roms/%s%s%s", out[i].dir, out[i].dir[0] ? "/" : "", out[i].file);
             snprintf(dir, sizeof dir, "/sdcard/roms/%s", fd);
@@ -11347,24 +11352,34 @@ static int cls_scan(ClsRom *out, int max)
 /* (2026-12-22, owner) CLASSIC DIGIMON: the Digimon toys (virtual pets V1-V4 and their patches, D-Tector, D-Power) have
  * their own home menu item; CLASSIC TMGC keeps everything else. */
 static bool cls_is_digimon(const ClsInfo *ci) { return ci->kind == CLS_DIGI || ci->kind == CLS_DTECT || ci->kind == CLS_DPOW; }
-static void classic_menu(bool digi)
+/* (owner 2026-12-22) CLASSIC OTHER: the toys that are neither Tamagotchi nor Digimon (Pokemon mini games, Pocket Pikachu).
+ * A plain name: the owner did not want a Pokemon-branded category. 0 CLASSIC TMGC, 1 CLASSIC DIGIMON, 2 CLASSIC OTHER */
+static int cls_group(const ClsInfo *ci)
 {
+    if (cls_is_digimon(ci)) return 1;
+    if (ci->kind == CLS_PMINI || ci->kind == CLS_PIKA) return 2;
+    return 0;
+}
+static void classic_menu(int grp)
+{
+    const bool digi = grp == 1;
     static EXT_RAM_BSS_ATTR ClsRom roms[64];   /* (was 24: the 25th classic was left out, 2026-12-13) */
     int n = cls_scan(roms, 64);
     {   int k = 0;                                 /* only this menu's games */
-        for (int i = 0; i < n; i++) if (cls_is_digimon(roms[i].ci) == digi) { if (k != i) roms[k] = roms[i]; k++; }
+        for (int i = 0; i < n; i++) if (cls_group(roms[i].ci) == grp) { if (k != i) roms[k] = roms[i]; k++; }
         n = k;
     }
-    const char *const TITLE = digi ? IC_DIGI " CLASSIC DIGIMON" : IC_CLASSIC " CLASSIC TMGC";
-    ESP_LOGI(TAG, "Found %d classic %s ROM(s)", n, digi ? "Digimon" : "Tamagotchi");
+    const char *const TITLE = digi ? IC_DIGI " CLASSIC DIGIMON" : grp == 2 ? IC_CLASSIC " CLASSIC OTHER" : IC_CLASSIC " CLASSIC TMGC";
+    ESP_LOGI(TAG, "Found %d classic %s ROM(s)", n, digi ? "Digimon" : grp == 2 ? "other" : "Tamagotchi");
     if (!n) {
         static const char *const L[] = { "NO CLASSIC ROMS FOUND.", "", "PUT THEM IN THE SD CARD'S", "ROMS FOLDER (OR", "ROMS/CLASSIC)." };
         static const char *const LD[] = { "NO DIGIMON ROMS FOUND.", "", "PUT THEM IN THE SD CARD'S", "ROMS FOLDER (OR", "ROMS/CLASSIC)." };
+        static const char *const LO[] = { "NO OTHER CLASSIC ROMS", "FOUND.", "PUT THEM IN THE SD CARD'S", "ROMS FOLDER (OR", "ROMS/CLASSIC)." };
         const int nl = sizeof L / sizeof L[0];
         vlcd_clear(0);
         vlcd_title(TITLE);
         vlcd_rect(6, 44, VL - 12, 10 + nl * 11, 1);
-        for (int i = 0; i < nl; i++) vlcd_text_small_center(50 + i * 11, (digi ? LD : L)[i], 2);
+        for (int i = 0; i < nl; i++) vlcd_text_small_center(50 + i * 11, (digi ? LD : grp == 2 ? LO : L)[i], 2);
         vlcd_text_center(134, "C:BACK", 1);
         vlcd_clock(); vlcd_battery(); vlcd_present();
         while (keys_poll()) vTaskDelay(pdMS_TO_TICKS(10));
@@ -11374,8 +11389,8 @@ static void classic_menu(bool digi)
     static EXT_RAM_BSS_ATTR const char *items[64], *years[64];
     static EXT_RAM_BSS_ATTR ListPic cpic[64]; static EXT_RAM_BSS_ATTR time_t ctm[64];
     static EXT_RAM_BSS_ATTR char csub[64][64], ctwo[64][96], cbase[64][24], cfam[64][24];
-    static int sel_[2];
-    int *const selp = &sel_[digi]; int sel = *selp;
+    static int sel_[3];
+    int *const selp = &sel_[grp]; int sel = *selp;
     /* (2026-12-16, owner: "group our classic games same as the colours, P1s all together") a family = the same
      * name without its language: P1, P1 JAPAN, P1 EN and P1 JAPAN EN are P1; DIGIMON V1, V1 JP and V1 EN are DIGIMON V1 */
     for (int i = 0; i < n; i++) {
@@ -16083,26 +16098,27 @@ static void ui_task(void *arg)
          * launcher's VINTAGE TMGC, DIGIMON...) can be added here later. */
         static bool off_armed;
         /* system actions under a line (owner 2026-11-22): USB DRIVE (moved from SETTINGS) and POWER OFF */
-        static char sub[7][24];                        /* items that open a list: ">" at the right edge */
+        static char sub[8][24];                        /* items that open a list: ">" at the right edge */
         list_item(sub[0], sizeof sub[0], "\x02 COLOUR TMGC", ">");
         list_item(sub[1], sizeof sub[1], IC_CLASSIC " CLASSIC TMGC", ">");   /* (2026-12-06) */
         list_item(sub[2], sizeof sub[2], IC_DIGI " COLOUR DIGIMON", ">");    /* (owner 2026-12-22: Digimon Color, Pendulum Color) */
         list_item(sub[3], sizeof sub[3], IC_DIGI " CLASSIC DIGIMON", ">");   /* (owner 2026-12-22) */
-        list_item(sub[4], sizeof sub[4], "\x01 SETTINGS", ">");
-        list_item(sub[5], sizeof sub[5], IC_CAMERA " SCREENSHOTS", ">");   /* (owner 2026-12-22) */
-        list_item(sub[6], sizeof sub[6], IC_XFER " FILE TRANSFER", ">");
-        const char *const cats[] = { sub[0], sub[1], sub[2], sub[3], sub[4], sub[5], sub[6],
+        list_item(sub[4], sizeof sub[4], IC_CLASSIC " CLASSIC OTHER", ">");  /* (owner 2026-12-22: the Pokemon games) */
+        list_item(sub[5], sizeof sub[5], "\x01 SETTINGS", ">");
+        list_item(sub[6], sizeof sub[6], IC_CAMERA " SCREENSHOTS", ">");   /* (owner 2026-12-22) */
+        list_item(sub[7], sizeof sub[7], IC_XFER " FILE TRANSFER", ">");
+        const char *const cats[] = { sub[0], sub[1], sub[2], sub[3], sub[4], sub[5], sub[6], sub[7],
                                      off_armed ? IC_POWER " OFF: B AGAIN" : IC_POWER " POWER OFF", IC_ABOUT " ABOUT & CREDITS" };
-        s_list_sep = 4;                                /* (owner 2026-12-22: SETTINGS and SCREENSHOTS under the line too) */
-        int r = run_list_refresh(IC_HOME " TAMANEST", cats, 9, &cat_sel, 1000);
+        s_list_sep = 5;                                /* (owner 2026-12-22: SETTINGS and SCREENSHOTS under the line too) */
+        int r = run_list_refresh(IC_HOME " TAMANEST", cats, 10, &cat_sel, 1000);
         s_list_sep = -1;
-        if (r == -2) { if (cat_sel != 7) off_armed = false; continue; }
+        if (r == -2) { if (cat_sel != 8) off_armed = false; continue; }
         if (r < 0) { cat_sel = 0; off_armed = false; continue; }
         cat_sel = r;
-        if (r == 5) { off_armed = false; screenshots_menu(); continue; }
-        if (r == 6) { off_armed = false; file_transfer_menu(); continue; }   /* USB DRIVE + WI-FI TRANSFER (owner 2026-11-24) */
-        if (r == 8) { off_armed = false; about_screen(); continue; }   /* ABOUT: home menu, last (owner 2026-11-23) */
-        if (r == 7) {                                  /* POWER OFF (owner 2026-11-22): like holding the PWR key */
+        if (r == 6) { off_armed = false; screenshots_menu(); continue; }
+        if (r == 7) { off_armed = false; file_transfer_menu(); continue; }   /* USB DRIVE + WI-FI TRANSFER (owner 2026-11-24) */
+        if (r == 9) { off_armed = false; about_screen(); continue; }   /* ABOUT: home menu, last (owner 2026-11-23) */
+        if (r == 8) {                                  /* POWER OFF (owner 2026-11-22): like holding the PWR key */
             if (!off_armed) { off_armed = true; continue; }
             ESP_LOGI(TAG, "Power off from the menu");
             bsp_display_brightness_set(0);
@@ -16114,7 +16130,7 @@ static void ui_task(void *arg)
             continue;
         }
         off_armed = false;
-        if (cat_sel == 4) { settings_menu(); continue; }
+        if (cat_sel == 5) { settings_menu(); continue; }
 
         if (!s_sd_ok && !bsp_sdcard) {                /* a card put in while TamaNest runs: try again (2026-11-23) */
             s_sd_err = bsp_sdcard_mount();
@@ -16133,8 +16149,8 @@ static void ui_task(void *arg)
             while (!(keys_poll() & 4)) vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-        if (cat_sel == 1 || cat_sel == 3) {
-            classic_menu(cat_sel == 3); continue;
+        if (cat_sel == 1 || cat_sel == 3 || cat_sel == 4) {
+            classic_menu(cat_sel == 1 ? 0 : cat_sel == 3 ? 1 : 2); continue;
         }
         /* COLOUR TMGC (0) or COLOUR DIGIMON (2): the same list, each with its own games (owner 2026-12-22) */
         const bool cdigi = cat_sel == 2;
