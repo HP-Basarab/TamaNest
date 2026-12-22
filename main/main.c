@@ -9834,17 +9834,53 @@ static void pet_list_entry(const char *file, uint16_t *thumb, ListPic *lp, time_
         }
     }
 }
-static uint16_t *list_thumbs(void)                 /* 64 games' thumbnails (one list is shown at a time) */
+/* (2026-12-22, owner: game lists slow to open with many ROMs - ~35 ms of SD card reads per game, 2 s for 57) each game's
+ * list entry is kept in memory and read again only when it may have changed: the game just played (pet_cache_forget),
+ * after FILE TRANSFER / a card put in, a new day (PLAYED TODAY) or a menu look change (pet_cache_clear). Pictures are
+ * kept at their own size (~2 KB a pet) instead of a fixed 512 KB buffer. */
+typedef struct { uint32_t key; time_t t; ListPic lp; char sub[64]; } PetEnt;
+#define PET_CACHE 160
+static EXT_RAM_BSS_ATTR PetEnt s_pe[PET_CACHE];
+static int s_pe_n, s_pe_day = -1;
+static void pet_cache_clear(void)
 {
-    static uint16_t *thumbs;
-    if (!thumbs) thumbs = heap_caps_malloc((size_t)MAX_ROMS * 64 * 64 * 2, MALLOC_CAP_SPIRAM);
-    return thumbs;
+    for (int i = 0; i < s_pe_n; i++) heap_caps_free((void *)s_pe[i].lp.px);
+    s_pe_n = 0;
 }
-static void rom_pets_load(ListPic *rpic, time_t *rtime)   /* each ROM's pet picture and when its game was last played */
+static void pet_cache_forget(const char *file)
 {
-    uint16_t *thumbs = list_thumbs();
+    const uint32_t k = rs_fnv((const uint8_t *)file, strlen(file));
+    for (int i = 0; i < s_pe_n; i++) if (s_pe[i].key == k || s_pe[i].key == (k ^ 0x5a5a5a5au)) {   /* (colour or classic) */
+        heap_caps_free((void *)s_pe[i].lp.px);
+        s_pe[i--] = s_pe[--s_pe_n];
+    }
+}
+static void pet_cached_entry(const char *file, ListPic *lp, time_t *t, char *sub, size_t subn)
+{
+    {   time_t now = time(NULL); struct tm tm; localtime_r(&now, &tm);
+        if (tm.tm_yday != s_pe_day) { pet_cache_clear(); s_pe_day = tm.tm_yday; }   }   /* (TODAY / YESTERDAY move on) */
+    const uint32_t k = rs_fnv((const uint8_t *)file, strlen(file)) ^ (s_pet_classic ? 0x5a5a5a5au : 0);
+    for (int i = 0; i < s_pe_n; i++) if (s_pe[i].key == k) {
+        *lp = s_pe[i].lp; *t = s_pe[i].t; snprintf(sub, subn, "%s", s_pe[i].sub); return;
+    }
+    static uint16_t *tmp;                          /* one 64x64 picture while reading */
+    if (!tmp) tmp = heap_caps_malloc(64 * 64 * 2, MALLOC_CAP_SPIRAM);
+    pet_list_entry(file, tmp, lp, t, sub, subn);
+    if (lp->px) {                                  /* keep the pet's own pixels at their size */
+        const size_t bytes = (size_t)lp->w * lp->h * 2;
+        uint16_t *own = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+        if (own) { memcpy(own, lp->px, bytes); lp->px = own; } else lp->px = NULL;
+    }
+    if (s_pe_n < PET_CACHE) { PetEnt *e = &s_pe[s_pe_n++]; e->key = k; e->t = *t; e->lp = *lp; snprintf(e->sub, sizeof e->sub, "%s", sub); }
+    else heap_caps_free((void *)lp->px), lp->px = NULL;   /* (cache full: not kept - shown as the egg) */
+}
+static void rom_pets_load(ListPic *rpic, time_t *rtime, int cdigi)   /* each ROM's pet picture and when its game was last played
+                                                                      * (cdigi: only this list's games; -1 all) */
+{
     for (int i = 0; i < s_rom_count; i++) {
-        pet_list_entry(s_rom_file[i], thumbs ? thumbs + (size_t)i * 64 * 64 : NULL, &rpic[i], &rtime[i], s_rom_sub[i], sizeof s_rom_sub[i]);
+        const RomModel b = rom_base(s_rom_file[i]);
+        if (cdigi >= 0 && (b == M_DMC || b == M_PENC) != (cdigi != 0)) { rpic[i].px = NULL; rtime[i] = 0; s_rom_sub[i][0] = 0; continue; }
+        pet_cached_entry(s_rom_file[i], &rpic[i], &rtime[i], s_rom_sub[i], sizeof s_rom_sub[i]);
         if (rom_info(s_rom_file[i])->unsupported) snprintf(s_rom_sub[i], sizeof s_rom_sub[i], "UNKNOWN FILE\n");
     }
 }
@@ -11262,7 +11298,7 @@ static const char *const RF_CLS_DIR[3] = { RF_CLASSIC, RF_DIGI, RF_OTHER };
  * opening the list reads only new or changed files - reading every ROM each time got slow with the 1 MB Devilgotchi */
 #define CLS_IDX_PATH "/sdcard/saves/classic_index.bin"
 #define CLS_IDX_MAX 128
-typedef struct { uint32_t key, size, mtime, crc, fnv; } ClsIdx;
+typedef struct { uint32_t key, size, mtime, crc, fnv; int32_t like; } ClsIdx;   /* (like: cls_like_known, -1 none) */
 static EXT_RAM_BSS_ATTR ClsIdx s_cidx[CLS_IDX_MAX];
 static int s_cidx_n = -1; static bool s_cidx_dirty;
 static void cls_idx_load(void)
@@ -11272,25 +11308,25 @@ static void cls_idx_load(void)
     FILE *f = fopen(CLS_IDX_PATH, "rb");
     if (!f) return;
     uint32_t hd[2];
-    if (fread(hd, 4, 2, f) == 2 && hd[0] == 0x31584943u && hd[1] <= CLS_IDX_MAX && fread(s_cidx, sizeof s_cidx[0], hd[1], f) == hd[1])
+    if (fread(hd, 4, 2, f) == 2 && hd[0] == 0x32584943u && hd[1] <= CLS_IDX_MAX && fread(s_cidx, sizeof s_cidx[0], hd[1], f) == hd[1])
         s_cidx_n = (int)hd[1];
     fclose(f);
 }
-static bool cls_idx_get(uint32_t key, const struct stat *st, uint32_t *crc, uint32_t *fnv)
+static bool cls_idx_get(uint32_t key, const struct stat *st, uint32_t *crc, uint32_t *fnv, int *like)
 {
     for (int i = 0; i < s_cidx_n; i++)
         if (s_cidx[i].key == key) {
             if (s_cidx[i].size != (uint32_t)st->st_size || s_cidx[i].mtime != (uint32_t)st->st_mtime) return false;
-            *crc = s_cidx[i].crc; *fnv = s_cidx[i].fnv; return true;
+            *crc = s_cidx[i].crc; *fnv = s_cidx[i].fnv; *like = s_cidx[i].like; return true;
         }
     return false;
 }
-static void cls_idx_put(uint32_t key, const struct stat *st, uint32_t crc, uint32_t fnv)
+static void cls_idx_put(uint32_t key, const struct stat *st, uint32_t crc, uint32_t fnv, int like)
 {
     int i = 0;
     while (i < s_cidx_n && s_cidx[i].key != key) i++;
     if (i == s_cidx_n) { if (s_cidx_n == CLS_IDX_MAX) { memmove(s_cidx, s_cidx + 1, sizeof s_cidx[0] * (CLS_IDX_MAX - 1)); i = CLS_IDX_MAX - 1; } else s_cidx_n++; }
-    s_cidx[i] = (ClsIdx){ key, (uint32_t)st->st_size, (uint32_t)st->st_mtime, crc, fnv };
+    s_cidx[i] = (ClsIdx){ key, (uint32_t)st->st_size, (uint32_t)st->st_mtime, crc, fnv, like };
     s_cidx_dirty = true;
 }
 static void cls_idx_save(void)
@@ -11299,7 +11335,7 @@ static void cls_idx_save(void)
     s_cidx_dirty = false;
     FILE *f = fopen(CLS_IDX_PATH ".tmp", "wb");
     if (!f) return;
-    const uint32_t hd[2] = { 0x31584943u, (uint32_t)s_cidx_n };   /* "CIX1" */
+    const uint32_t hd[2] = { 0x32584943u, (uint32_t)s_cidx_n };   /* "CIX2" (2026-12-22: + like) */
     bool ok = fwrite(hd, 4, 2, f) == 2 && fwrite(s_cidx, sizeof s_cidx[0], (size_t)s_cidx_n, f) == (size_t)s_cidx_n;
     if (fclose(f) != 0) ok = false;
     if (ok) { remove(CLS_IDX_PATH); rename(CLS_IDX_PATH ".tmp", CLS_IDX_PATH); } else remove(CLS_IDX_PATH ".tmp");
@@ -11355,8 +11391,8 @@ static int cls_scan(ClsRom *out, int max)
             }
             if (stat(p, &st) != 0 || !cls_known_size((uint32_t)st.st_size)) continue;
             const uint32_t key = cls_fnv_add(0x811c9dc5u, p, (uint32_t)strlen(p));
-            size_t got = 0; uint32_t crc = 0, fnv = 0x811c9dc5u;
-            if (cls_idx_get(key, &st, &crc, &fnv)) got = (size_t)st.st_size;
+            size_t got = 0; uint32_t crc = 0, fnv = 0x811c9dc5u; int like = -1;
+            if (cls_idx_get(key, &st, &crc, &fnv, &like)) got = (size_t)st.st_size;
             else {
                 FILE *f = fopen(p, "rb");
                 if (!f) continue;
@@ -11364,10 +11400,12 @@ static int cls_scan(ClsRom *out, int max)
                 while ((k = fread(buf, 1, sizeof buf, f)) > 0) { crc = cls_crc32_add(crc, buf, (uint32_t)k); fnv = cls_fnv_add(fnv, buf, (uint32_t)k); got += k; }
                 fclose(f);
                 scan_read++;
-                if (got == (size_t)st.st_size) cls_idx_put(key, &st, crc, fnv);
+                /* (a 12/16 KB file is still whole in buf: which original a patched copy is, by content) */
+                if (got == (size_t)st.st_size && got <= sizeof buf && !cls_identify(crc, (uint32_t)got)) like = cls_like_known(buf, (uint32_t)got);
+                if (got == (size_t)st.st_size) cls_idx_put(key, &st, crc, fnv, like);
             }
             /* (2026-12-13: also patched copies - English patches, Digimon MODs - listed as "... MOD") */
-            const ClsInfo *ci = got == (size_t)st.st_size ? cls_identify_file(ent->d_name, crc, fnv, (uint32_t)got) : NULL;
+            const ClsInfo *ci = got == (size_t)st.st_size ? cls_identify_file(ent->d_name, crc, fnv, (uint32_t)got, like) : NULL;
             if (!ci) { ESP_LOGI(TAG, "Classic: %s is not a known dump - skipped", p); continue; }
             bool dup = false;
             for (int i = 0; i < n; i++) if ((out[i].ci->crc == crc && out[i].fnv == fnv) || !strcasecmp(out[i].file, ent->d_name)) dup = true;
@@ -11376,6 +11414,7 @@ static int cls_scan(ClsRom *out, int max)
             snprintf(out[n].dir, sizeof out[n].dir, "%s", subs[d]);
             out[n].ci = ci; out[n].fnv = fnv;
             out[n].order = 0;                         /* (a MOD sorts next to its original) */
+            if (like >= 0) out[n].order = like;
             for (int k = cls_known_count() - 1; k >= 0; k--)
                 if (cls_known(k)->crc == ci->crc || (cls_is_mod(ci) && cls_dm_version(ci) >= 0 && cls_dm_version(cls_known(k)) == cls_dm_version(ci))) out[n].order = k;
             if (cls_is_mod(ci)) ESP_LOGI(TAG, "Classic: %s is %s %s", p, ci->year[0] ? "a patched" : "homebrew, listed as", ci->name);
@@ -11447,6 +11486,15 @@ static int cls_group(const ClsInfo *ci)
     if (ci->kind == CLS_PMINI || ci->kind == CLS_PIKA) return 2;
     return 0;
 }
+/* (2026-12-22, owner: classic lists slow to open) the classic ROM scan is kept until files may have changed (the home
+ * menu's count reads it again after FILE TRANSFER or a card put in) */
+static EXT_RAM_BSS_ATTR ClsRom s_cls_cache[64];
+static int s_cls_cache_n = -1;
+static int cls_scan_cached(bool fresh)
+{
+    if (fresh || s_cls_cache_n < 0) s_cls_cache_n = cls_scan(s_cls_cache, 64);
+    return s_cls_cache_n;
+}
 /* (owner 2026-12-22) how many games each home menu item has: COLOUR TMGC, CLASSIC TMGC, COLOUR DIGIMON, CLASSIC DIGIMON,
  * CLASSIC OTHER. Uses the same scans as the lists (both read their SD indexes, so this is quick). */
 static void home_counts(int n[5])
@@ -11459,8 +11507,8 @@ static void home_counts(int n[5])
         const RomModel b = rom_base(s_rom_file[i]);
         n[(b == M_DMC || b == M_PENC) ? 2 : 0]++;
     }
-    static EXT_RAM_BSS_ATTR ClsRom roms[64];
-    const int c = cls_scan(roms, 64);
+    const int c = cls_scan_cached(true);
+    const ClsRom *roms = s_cls_cache;
     for (int i = 0; i < c; i++) { const int g = cls_group(roms[i].ci); n[g == 0 ? 1 : g == 1 ? 3 : 4]++; }
     ESP_LOGI(TAG, "Home menu: games per item %d %d %d %d %d (%lld ms)", n[0], n[1], n[2], n[3], n[4],
              (long long)((esp_timer_get_time() - t0) / 1000));
@@ -11469,7 +11517,8 @@ static void classic_menu(int grp)
 {
     const bool digi = grp == 1;
     static EXT_RAM_BSS_ATTR ClsRom roms[64];   /* (was 24: the 25th classic was left out, 2026-12-13) */
-    int n = cls_scan(roms, 64);
+    int n = cls_scan_cached(false);
+    memcpy(roms, s_cls_cache, (size_t)n * sizeof roms[0]);
     {   int k = 0;                                 /* only this menu's games */
         for (int i = 0; i < n; i++) if (cls_group(roms[i].ci) == grp) { if (k != i) roms[k] = roms[i]; k++; }
         n = k;
@@ -11511,10 +11560,8 @@ static void classic_menu(int grp)
     }
     while (1) {
         /* (2026-12-15) as COLOUR TMGC: the pet's picture, its name, and when it was last played (again after every game) */
-        uint16_t *th = list_thumbs();
         s_pet_classic = true;
-        for (int i = 0; i < n; i++)
-            pet_list_entry(roms[i].file, th ? th + (size_t)i * 64 * 64 : NULL, &cpic[i], &ctm[i], csub[i], sizeof csub[i]);
+        for (int i = 0; i < n; i++) pet_cached_entry(roms[i].file, &cpic[i], &ctm[i], csub[i], sizeof csub[i]);
         s_pet_classic = false;
         /* top list: a game, or a family row "P1  4 >" where its first member would be (picture and line of the
          * member played last), as COLOUR TMGC */
@@ -11573,6 +11620,7 @@ static void classic_menu(int grp)
         if (roms[g].dir[0]) snprintf(path, sizeof path, "/sdcard/roms/%s/%s", roms[g].dir, roms[g].file);
         else snprintf(path, sizeof path, "/sdcard/roms/%s", roms[g].file);
         if (cls_start(path, roms[g].file, roms[g].ci)) { game_loop(); if (s_low_exit) low_battery_screen(); game_broken_screen(); }
+        pet_cache_forget(roms[g].file);           /* (its picture and age may have changed) */
     }
 }
 
@@ -16200,7 +16248,7 @@ static void ui_task(void *arg)
          * again after FILE TRANSFER or a card put in. No games at all: COLOUR TMGC stays (it says where they go). */
         static bool home_dirty = true;
         static int home_n[5];
-        if (home_dirty) { home_dirty = false; home_counts(home_n); }
+        if (home_dirty) { home_dirty = false; home_counts(home_n); pet_cache_clear(); }
         /* Top level: categories. Only colour Tamagotchis for now; more (like the tamagotchi.vn
          * launcher's VINTAGE TMGC, DIGIMON...) can be added here later. */
         static bool off_armed;
@@ -16246,7 +16294,7 @@ static void ui_task(void *arg)
             continue;
         }
         off_armed = false;
-        if (r == 5) { settings_menu(); continue; }
+        if (r == 5) { settings_menu(); pet_cache_clear(); continue; }   /* (THEME / DARK MODE recolour the pets) */
 
         if (!s_sd_ok && !bsp_sdcard) {                /* a card put in while TamaNest runs: try again (2026-11-23) */
             s_sd_err = bsp_sdcard_mount();
@@ -16277,7 +16325,7 @@ static void ui_task(void *arg)
         static EXT_RAM_BSS_ATTR ListPic rpic[MAX_ROMS]; static EXT_RAM_BSS_ATTR time_t rtime[MAX_ROMS];
         while (1) {
             {   const int64_t pt0 = esp_timer_get_time();
-                rom_pets_load(rpic, rtime);          /* (again after every game: it may have saved a new picture) */
+                rom_pets_load(rpic, rtime, cdigi);   /* (from memory; the game just played is read again) */
                 ESP_LOGI(TAG, "Game list pets read in %lld ms", (esp_timer_get_time() - pt0) / 1000); }
             static EXT_RAM_BSS_ATTR ListPic lpic[MAX_ROMS];
             static EXT_RAM_BSS_ATTR char two[MAX_ROMS][96];   /* "NAME\nLINE 2\nLINE 3\tRIGHT" */
@@ -16320,6 +16368,7 @@ static void ui_task(void *arg)
                 if (rom_unsupported_msg(s_rom_file[kind[r]])) continue;
                 rom_speed_notice(s_rom_file[kind[r]]);
                 if (game_start(s_rom_file[kind[r]])) { game_loop(); if (s_low_exit) low_battery_screen(); game_broken_screen(); }
+                pet_cache_forget(s_rom_file[kind[r]]);
                 continue;
             }
             RomModel b = (RomModel)(-kind[r] - 1);   /* family sub-list: its ROMs in the same order */
@@ -16342,7 +16391,8 @@ static void ui_task(void *arg)
                 if (rom_unsupported_msg(s_rom_file[sk[q]])) continue;
                 rom_speed_notice(s_rom_file[sk[q]]);
                 if (game_start(s_rom_file[sk[q]])) { game_loop(); if (s_low_exit) low_battery_screen(); game_broken_screen(); }
-                rom_pets_load(rpic, rtime);
+                pet_cache_forget(s_rom_file[sk[q]]);
+                rom_pets_load(rpic, rtime, cdigi);
             }
         }
     }

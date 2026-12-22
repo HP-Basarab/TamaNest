@@ -155,7 +155,29 @@ static const char *mod_tag(const char *file)   /* "EN" for an English patch name
         return "EN";
     return "MOD";
 }
-const ClsInfo *cls_identify_file(const char *file, uint32_t crc, uint32_t fnv, uint32_t size)
+#include "classic/cls_blocks.h"
+/* (2026-12-22) Which original a patched 12/16 KB copy comes from, by content: translations made for TamaNest earlier kept
+ * the original's CRC-32, newer ones do not. A copy keeps 67-95% of the original's 256-byte blocks, another toy shares
+ * at most ~3% (P1 / P1 Japan ~66%: same hardware). Needs 25% and a clear lead over the next best. */
+int cls_like_known(const uint8_t *rom, uint32_t size)
+{
+    if (size != 12288 && size != 16384) return -1;
+    const unsigned n = size / 256;
+    uint32_t h[64];
+    for (unsigned i = 0; i < n; i++) h[i] = cls_fnv_add(0x811c9dc5u, rom + i * 256, 256);
+    int best = -1, bs = 0, next = 0;
+    for (size_t k = 0; k < sizeof CLS_BLOCKS / sizeof CLS_BLOCKS[0]; k++) {
+        if (CLS_BLOCKS[k].n != n) continue;
+        int m = 0;
+        for (unsigned i = 0; i < n; i++) m += CLS_BLOCKS[k].h[i] == h[i];
+        m = m * 100 / (int)n;
+        if (m > bs) { next = bs; bs = m; best = (int)k; } else if (m > next) next = m;
+    }
+    if (best < 0 || bs < 25 || bs - next < 15) return -1;
+    for (int i = 0; i < NKNOWN; i++) if (KNOWN[i].crc == CLS_BLOCKS[best].crc && KNOWN[i].size == size) return i;
+    return -1;
+}
+const ClsInfo *cls_identify_file(const char *file, uint32_t crc, uint32_t fnv, uint32_t size, int like)
 {
     const ClsInfo *ci = cls_identify(crc, size);
     if (ci) {
@@ -165,6 +187,10 @@ const ClsInfo *cls_identify_file(const char *file, uint32_t crc, uint32_t fnv, u
                 return mod_copy(ci, crc, size, nm);
             }
         return ci;
+    }
+    if (like >= 0 && like < NKNOWN && KNOWN[like].size == size) {   /* a patched copy with its own CRC */
+        char nm[24]; snprintf(nm, sizeof nm, "%s %s", KNOWN[like].name, mod_tag(file));
+        return mod_copy(&KNOWN[like], crc, size, nm);
     }
     /* Homebrew (2026-12-13, a player's request): any other 12 KB file = an E0C6S46 program for the P1 / P2 hardware
      * (Santaclautchi etc.). It runs with the P1's settings; its name comes from the file name. No clock following

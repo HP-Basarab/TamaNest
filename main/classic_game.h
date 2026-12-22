@@ -77,7 +77,8 @@ bool cls_known_size(uint32_t size);                                 /* some know
 const ClsInfo *cls_identify(uint32_t crc, uint32_t size);
 void cls_mod_reset(void);                                            /* (before a new scan) */
 uint32_t cls_fnv_add(uint32_t h, const void *p, uint32_t n);                     /* FNV-1a (start 0x811c9dc5) */
-const ClsInfo *cls_identify_file(const char *file, uint32_t crc, uint32_t fnv, uint32_t size);   /* incl. MODs */
+const ClsInfo *cls_identify_file(const char *file, uint32_t crc, uint32_t fnv, uint32_t size, int like);   /* incl. MODs; like = cls_like_known() or -1 */
+int cls_like_known(const uint8_t *rom, uint32_t size);   /* a patched copy of which KNOWN entry (by content), or -1 */
 bool cls_is_mod(const ClsInfo *ci);
 int cls_dm_version(const ClsInfo *ci);                               /* Digimon V1..V4 -> 0..3, else -1 */
 int cls_known_count(void);
