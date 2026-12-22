@@ -54,7 +54,9 @@ bool tn_friends_local_roster(fv8_list *list,fv8_id *profile){
     if(persist_exists(101)&&persist_read_data(101,ee,256)!=256)return false;
     if(persist_exists(102)&&persist_read_data(102,ee+256,256)!=256)return false;
     fv8_id local={{g_wram[0x300]&63,g_wram[0x301]&63},{0}};
-    memcpy(local.name,g_wram+0x309,8);
+    /* Both native handshakes (bank 0, $904A/$90FA) copy $0308..$030F.
+     * $0310 is the evolving character, never part of the player's name. */
+    memcpy(local.name,g_wram+0x308,sizeof local.name);
     if(!fv8_identity_valid(&local)||!fv8_snapshot_records(list,ee,sizeof ee,g_wram,0x600))return false;
     *profile=local;return true;
 }
@@ -85,7 +87,17 @@ bool tn_friends_local_select(unsigned mode,const uint8_t id[2],const uint8_t nam
     if(tn_fv8_op()==0x30){tn_fb.id0=1;tn_fb.id1=2;memset(tn_fb.name,0,8);tn_fb.character=0;tn_fb.flags=0;tn_fb.available=0;}
     else{
         if(!id||!name||id[0]>63||id[1]>63||!(id[0]|id[1])||(id[0]==1&&id[1]==2)||
-            ((g_wram[0x300]&63)==id[0]&&(g_wram[0x301]&63)==id[1])||!character||character>36)return false;
+            ((g_wram[0x300]&63)==id[0]&&(g_wram[0x301]&63)==id[1])||
+            !fv8_stored_character(character))return false;
+        if(character>36){
+            /* Only a letter to/from an existing native friend. */
+            if(tn_fv8_op()!=0x10&&tn_fv8_op()!=0x11)return false;
+            fv8_list list;fv8_id profile,contact={{id[0],id[1]},{0}};
+            memcpy(contact.name,name,sizeof contact.name);
+            if(!tn_friends_local_roster(&list,&profile))return false;
+            int i=fv8_find(&list,&contact);
+            if(i<0||list.row[i].character!=character)return false;
+        }
         bool nonblank=false;for(unsigned i=0;i<8;i++){if(name[i]>26)return false;if(name[i]<26)nonblank=true;}
         if(!nonblank)return false;
         tn_fb.id0=id[0];tn_fb.id1=id[1];memcpy(tn_fb.name,name,8);tn_fb.character=character;tn_fb.flags=flags&0x80;tn_fb.available=flags&0x10;
