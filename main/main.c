@@ -1893,6 +1893,22 @@ static bool mix_away(Emu *e, const MixPet *m)
         { 0x0211d2d8, 0x0212ea9c },   /* Sanrio */
         { 0x02112d78, 0x02124372 },   /* Spacy */
     };
+#if TL_DEVLOG
+    bool known = false;
+    for (size_t i = 0; i < sizeof MENU / sizeof MENU[0]; i++) known |= MENU[i].reset == m->reset;
+    if (!known) {   /* (2026-12-22) Gift: its menu code sits elsewhere - log the stack slots on every change, to find its outings */
+        static uint32_t last_slot; static int last_room = -1;
+        uint32_t w[8];
+        for (int i = 0; i < 8; i++) w[i] = mem_read32(e, 0x4ed0 + 4 * i);
+        const int room = mix_room(e, m);
+        if (w[3] != last_slot || room != last_room) {   /* (0x4edc = the other editions' slot) */
+            last_slot = w[3]; last_room = room;
+            ESP_LOGI(TAG, "M!X Gift away probe: 4ed0.. %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx | room %d",
+                     (unsigned long)w[0], (unsigned long)w[1], (unsigned long)w[2], (unsigned long)w[3], (unsigned long)w[4],
+                     (unsigned long)w[5], (unsigned long)w[6], (unsigned long)w[7], room);
+        }
+    }
+#endif
     if (mix_room(e, m)) return false;
     for (size_t i = 0; i < sizeof MENU / sizeof MENU[0]; i++) if (MENU[i].reset == m->reset) {
         const uint32_t w = mem_read32(e, 0x4edc), b = MENU[i].menu;
