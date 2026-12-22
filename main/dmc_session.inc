@@ -579,10 +579,12 @@ static void dc_sat_preview(int k,int n,int value)
     dc_preview_frame();
     sat_slider_draw(k,n,value);
 }
+static int64_t dc_wake_until;          /* (owner 2026-12-22) the quick menu closed on a dark toy: a short A wakes it */
 static void dc_present(bool *force)
 {
     xSemaphoreTake(s_ready_mtx,portMAX_DELAY);
     if(!dc_picture){xSemaphoreGive(s_ready_mtx);return;}
+    if(!dc_light && esp_timer_get_time()<dc_wake_until+400000){xSemaphoreGive(s_ready_mtx);return;}   /* (waking: no dark flash) */
     dc_picture=false;
     const unsigned rows = *force || !dc_rows || s_lcd_off_shown ? 0xffu : dc_rows;   /* (waking: everything) */
     dc_rows=0;
@@ -875,7 +877,7 @@ static void dmc_session(const char *filename)
         int64_t now = esp_timer_get_time();
         {   /* (2026-12-22, owner: waking took up to three presses) a napping worker could miss a short press
              * completely: tell it at once */
-            const uint8_t m = dc_game_keys(&host,s_keys&7,now);
+            const uint8_t m = dc_game_keys(&host,s_keys&7,now) | (now < dc_wake_until ? 1 : 0);
             if (m != s_btn_mask && s_emu_task_h) { s_btn_mask = m; xTaskNotifyGive(s_emu_task_h); }
             else s_btn_mask = m;
         }
@@ -917,8 +919,12 @@ static void dmc_session(const char *filename)
             force = true; host = (DcHostKeys){0};
             if (quit) { if (dc_state() != DC_FAULT) dc_set(DC_END); break; }
             xSemaphoreTake(s_ready_mtx, portMAX_DELAY);
+            const bool dark = !dc_light;
             if (dc_has_frame) { dc_picture = true; dc_rows = 0xffu; }
             xSemaphoreGive(s_ready_mtx);
+            /* (owner 2026-12-22) the toy switched its screen off while the menu was open: wake it, as the other games
+             * (a press on a dark Digimon Color only lights it) */
+            if (dark) { dc_wake_until = esp_timer_get_time() + 150000; ESP_LOGI(TAG, "[DMC] quick menu closed on a dark screen: waking the toy"); }
             continue;
         }
         if (s_low_exit || quit_hold || (now - last_save >= (s_pet_asleep && s_time_warp == 1 ? SAVE_ASLEEP_S * 1000000LL : 60000000LL) && !dc_radio_busy())) {

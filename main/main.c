@@ -10383,9 +10383,9 @@ static void skin_shell_prepare(const char *filename, int mode)
     s_shell_nomem = false;
     if (!img || !a || !img_load(fn, SCR_W, SCR_H, img, a, &sw, &sh, err, sizeof err)) {
         s_shell_nomem = !img || !a || strstr(err, "memory");
+        heap_caps_free(img); heap_caps_free(a);    /* (first: the log shows what is really free) */
         ESP_LOGW(TAG, "Skin: %s not used (%s; PSRAM free %u KB, largest block %u KB)", fn + 8, img && a ? err : "not enough memory",
                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
-        heap_caps_free(img); heap_caps_free(a);
         s_prep_custom = false;
         return;
     }

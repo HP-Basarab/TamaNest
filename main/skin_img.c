@@ -198,6 +198,128 @@ static void scale_out(const Pic *p, int w, int h, uint16_t *rgb, uint8_t *alpha)
     }
 }
 
+/* (2026-12-22, owner: custom shells said NOT ENOUGH MEMORY in Digimon Color) a PNG is unpacked ROW BY ROW and scaled
+ * as the rows arrive: a 32 KB window and two rows instead of the whole unpacked picture (0.9 MB for a 480x480 PNG
+ * with transparency). The result is the same as scale_out's, pixel for pixel (checked on the Mac). */
+typedef struct {
+    Pic *p; int w, h; uint16_t *rgb; uint8_t *alpha;
+    uint32_t *acc;                    /* per output column: r, g, b, a sums and the count (box average) */
+    int ty, y;                        /* the next output row; the source row being added */
+    uint8_t *cur, *prev; size_t k; int bpp;
+    bool bad;
+} Rows;
+static void rows_add(Rows *R)         /* source row R->y (unfiltered, in R->cur) into the output */
+{
+    Pic *p = R->p; const int w = R->w, h = R->h;
+    p->raw = R->cur;                  /* (pic_px reads row 0) */
+    if (p->w == w && p->h == h) {
+        for (int x = 0; x < w; x++) {
+            int r, g, b, a;
+            pic_px(p, x, 0, &r, &g, &b, &a);
+            if (!a) r = g = b = 0;
+            R->rgb[R->y * w + x] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+            if (R->alpha) R->alpha[R->y * w + x] = (uint8_t)a;
+        }
+        return;
+    }
+    while (R->ty < h) {
+        int y0 = (int)((int64_t)R->ty * p->h / h), y1 = (int)((int64_t)(R->ty + 1) * p->h / h);
+        if (y1 <= y0) y1 = y0 + 1;
+        if (R->y < y0) return;
+        for (int tx = 0; tx < w; tx++) {
+            int x0 = (int)((int64_t)tx * p->w / w), x1 = (int)((int64_t)(tx + 1) * p->w / w);
+            if (x1 <= x0) x1 = x0 + 1;
+            uint32_t *q = R->acc + tx * 5;
+            for (int x = x0; x < x1; x++) {
+                int r, g, b, a;
+                pic_px(p, x, 0, &r, &g, &b, &a);
+                q[0] += (uint32_t)(r * a); q[1] += (uint32_t)(g * a); q[2] += (uint32_t)(b * a); q[3] += (uint32_t)a; q[4]++;
+            }
+        }
+        if (R->y != y1 - 1) return;   /* more source rows for this output row */
+        for (int tx = 0; tx < w; tx++) {
+            uint32_t *q = R->acc + tx * 5;
+            int r = q[3] ? (int)(q[0] / q[3]) : 0, g = q[3] ? (int)(q[1] / q[3]) : 0, b = q[3] ? (int)(q[2] / q[3]) : 0;
+            R->rgb[R->ty * w + tx] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+            if (R->alpha) R->alpha[R->ty * w + tx] = (uint8_t)(q[3] / q[4]);
+            q[0] = q[1] = q[2] = q[3] = q[4] = 0;
+        }
+        R->ty++;                      /* (an upscaled row may feed the next output row too) */
+    }
+}
+static void rows_feed(Rows *R, const uint8_t *b, size_t n)   /* unpacked bytes, in order */
+{
+    const size_t stride = R->p->stride, rb = stride - 1;
+    while (n && !R->bad && R->y < R->p->h) {
+        size_t t = stride - R->k; if (t > n) t = n;
+        memcpy(R->cur + R->k, b, t); R->k += t; b += t; n -= t;
+        if (R->k < stride) return;
+        uint8_t *c = R->cur + 1; const uint8_t *u = R->y ? R->prev + 1 : NULL; const size_t bp = (size_t)R->bpp;
+        switch (R->cur[0]) {          /* undo the row filter */
+        case 0: break;
+        case 1: for (size_t i = bp; i < rb; i++) c[i] = (uint8_t)(c[i] + c[i - bp]); break;
+        case 2: if (u) for (size_t i = 0; i < rb; i++) c[i] = (uint8_t)(c[i] + u[i]); break;
+        case 3: for (size_t i = 0; i < rb; i++) c[i] = (uint8_t)(c[i] + (((i >= bp ? c[i - bp] : 0) + (u ? u[i] : 0)) >> 1)); break;
+        case 4: for (size_t i = 0; i < rb; i++) c[i] = (uint8_t)(c[i] + paeth(i >= bp ? c[i - bp] : 0, u ? u[i] : 0, (u && i >= bp) ? u[i - bp] : 0)); break;
+        default: R->bad = true; return;
+        }
+        rows_add(R);
+        uint8_t *t2 = R->prev; R->prev = R->cur; R->cur = t2; R->k = 0; R->y++;
+    }
+}
+static bool png_rows(const Chunks *c, Rows *R)
+{
+    size_t pos = 8; uint32_t len = 0;
+    const uint8_t *in = next_idat(c, &pos, &len);
+    if (!in) return false;
+#ifdef IMG_HOST
+    z_stream z; memset(&z, 0, sizeof z);
+    if (inflateInit(&z) != Z_OK) return false;
+    static uint8_t buf[4096];
+    int r = Z_OK;
+    while (in && r == Z_OK && !R->bad) {
+        z.next_in = (Bytef *)in; z.avail_in = len;
+        do {
+            z.next_out = buf; z.avail_out = sizeof buf;
+            r = inflate(&z, Z_NO_FLUSH);
+            rows_feed(R, buf, sizeof buf - z.avail_out);
+        } while (r == Z_OK && z.avail_out == 0 && !R->bad);
+        if (r == Z_BUF_ERROR) r = Z_OK;
+        if (r == Z_OK && !z.avail_in) in = next_idat(c, &pos, &len);
+    }
+    inflateEnd(&z);
+    return !R->bad && R->y == R->p->h;
+#else
+    tinfl_decompressor *d = IMG_ALLOC(sizeof *d);   /* ~11 KB: not on a task stack */
+    uint8_t *dict = IMG_ALLOC(TINFL_LZ_DICT_SIZE);  /* the 32 KB window the unpacking wraps round */
+    bool ok = false;
+    if (d && dict) {
+        tinfl_init(d);
+        size_t ofs = 0;
+        for (;;) {
+            size_t p2 = pos; uint32_t l2 = 0;
+            const bool more = next_idat(c, &p2, &l2) != NULL;
+            size_t ni = len, no = TINFL_LZ_DICT_SIZE - ofs;
+            const tinfl_status st = tinfl_decompress(d, in, &ni, dict, dict + ofs, &no,
+                                    TINFL_FLAG_PARSE_ZLIB_HEADER | (more ? TINFL_FLAG_HAS_MORE_INPUT : 0));
+            rows_feed(R, dict + ofs, no);
+            ofs = (ofs + no) & (TINFL_LZ_DICT_SIZE - 1);
+            in += ni; len -= (uint32_t)ni;
+            if (R->bad || st < 0) break;
+            if (st == TINFL_STATUS_DONE) { ok = true; break; }
+            if (st == TINFL_STATUS_NEEDS_MORE_INPUT) {
+                if (len) continue;
+                if (!(in = next_idat(c, &pos, &len))) break;
+                continue;
+            }
+            if (R->y >= R->p->h) { ok = true; break; }   /* (HAS_MORE_OUTPUT past the picture: not needed) */
+        }
+    }
+    IMG_FREE(d); IMG_FREE(dict);
+    return ok && !R->bad && R->y == R->p->h;
+#endif
+}
+
 static bool png_head(const uint8_t *f, size_t n, int *w, int *h)
 {
     static const uint8_t SIG[8] = { 0x89, 'P', 'N', 'G', 13, 10, 26, 10 };
@@ -276,6 +398,24 @@ bool img_load(const char *path, int w, int h, uint16_t *rgb, uint8_t *alpha, int
         }
         if (!idat_n) FAIL("PNG without picture data");
         if (p.ctype == 3 && !p.npal) FAIL("PNG palette missing");
+        {   /* (2026-12-22) row by row: two rows, a 32 KB window and one row of sums instead of the whole picture */
+            Rows R; memset(&R, 0, sizeof R);
+            R.p = &p; R.w = w; R.h = h; R.rgb = rgb; R.alpha = alpha; R.bpp = (ch * p.depth + 7) / 8;
+            R.cur = IMG_ALLOC(p.stride); R.prev = IMG_ALLOC(p.stride);
+            R.acc = (p.w == w && p.h == h) ? NULL : IMG_ALLOC((size_t)w * 5 * sizeof(uint32_t));
+            if (R.acc) memset(R.acc, 0, (size_t)w * 5 * sizeof(uint32_t));
+            bool fine = R.cur && R.prev && (R.acc || (p.w == w && p.h == h));
+            const Chunks ck = { f, n };
+            const bool done = fine && png_rows(&ck, &R);
+            IMG_FREE(R.cur); IMG_FREE(R.prev); IMG_FREE(R.acc);
+            if (!fine) FAIL("not enough memory");
+            if (!done) FAIL(R.bad ? "PNG data damaged (row filter)" : "PNG data damaged");
+            if (src_w) *src_w = p.w;
+            if (src_h) *src_h = p.h;
+            ok = true;
+            goto out;
+        }
+        /* (the whole-picture way, kept for reference: no longer used) */
         if (!(raw = IMG_ALLOC(raw_n))) FAIL("not enough memory");
         { const Chunks ck = { f, n }; if (!inflate_chunks(&ck, raw, raw_n)) FAIL("PNG data damaged"); }
         IMG_FREE(idat); idat = NULL;
