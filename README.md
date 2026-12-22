@@ -33,11 +33,24 @@ Questions, help or ideas? Join the [TamaNest Discord](https://discord.gg/X9EURyr
 | Tamagotchi P's | Full speed, custom status bars, EZTOOLS, connects to a second TamaNest |
 | Tamagotchi 4U | Playable, but needs further optimisation before it is perfect; custom status bars, EZTOOLS, BUMP, Touch Spot cards and app link |
 | Tamagotchi 4U+ | Playable, but needs further optimisation before it is perfect; custom status bars, EZTOOLS, BUMP, Touch Spot cards and app link |
-| Tamagotchi Meets/On/Some | Full speed, MyMeets over Bluetooth, FAST MENUS, custom status bars, EZTOOLS, DLC. Tested: On Magic, Fairy and Wondergarden, Meets Magic (can slow down a little in busy scenes), Some Fairy, and Meets Sanrio (with the English patch) |
+| Tamagotchi Meets/On/Some | Full speed, MyMeets over Bluetooth, FAST MENUS, custom status bars, EZTOOLS, DLC, connects to a second TamaNest. Tested: On Magic, Fairy and Wondergarden, Meets Magic (can slow down a little in busy scenes), Some Fairy, and Meets Sanrio (with the English patch) |
+| Tamagotchi M!X (20th Anniversary, Dream, Gift, Melody, Sanrio, Spacy ver.) | Full speed, custom status bars, EZTOOLS, connects to a second TamaNest (M!X with M!X) |
 
 English and Japanese dumps both work. Special editions are recognised automatically when they are known.
+"Connects to a second TamaNest" means the game's own connection menu works between two devices running TamaNest, over
+their radios (no Wi-Fi network needed).
 
-### Classic toys (CLASSIC TMGC and CLASSIC DIGIMON)
+### Digimon Color and Pendulum Color (COLOUR DIGIMON)
+
+| Toy | Notes |
+|---|---|
+| Digimon Color (Digital Monster Color), Pendulum Color | Status bars with the hearts from your own ROM, the shell, LCD effects and screenshots like the other games. Pendulum Color: shake the device for the pendulum (motion sensor). The connection to a second TamaNest is still untested |
+
+Each game ROM is a `.bin` in `roms/` like the other games. The toy's own internal ROM (BIOS) is needed too, in a `bios/`
+folder on the card: `bios/internal_rom_221017A.bin` for the Digimon Color and `bios/internal_rom_231024A.bin` for the
+Pendulum Color (TamaNest says CHECK BIOS FOLDER if it is missing).
+
+### Classic toys (CLASSIC TMGC, CLASSIC DIGIMON and CLASSIC OTHER)
 
 | Toy | Notes |
 |---|---|
@@ -58,11 +71,11 @@ English and Japanese dumps both work. Special editions are recognised automatica
 | Tamagotchi Tama-Go | Figures: put your figure dumps in `dlc/TAMAGO/`, then quick menu > DLC |
 | Digimon D-Power (EU 1.01) (beta) | Walk with the device to count steps (motion sensor). Touch the top, bottom, left or right of the screen for its arrow buttons. When it asks for a card, swipe down from the top of the screen |
 | Pokémon Breeder mini (English) (beta) | Left key = A, middle key = B, right key = C; touch near an edge of the screen for the D-pad. Put the Pokémon mini BIOS (`.min`, 4 KB) in `roms/` too; without it PokeMini's free BIOS is used |
-| Pocket Pikachu (beta) | A, B and C are its A, B and START keys. Walk with the device to count steps (motion sensor) |
+| Pocket Pikachu (beta) | A, B and C are its A, B and START keys; touch near an edge of the screen for its D-pad, the middle for SELECT. Walk with the device to count steps (motion sensor). The toy itself reads its buttons only about twice a second, so its reactions are slow; TamaNest holds a quick tap until the toy has read it |
 
 Put the ROM files (12 KB to 1 MB `.bin`, `.min` for the Pokémon mini, `.tnx` for the Devilgotchi) in `roms/` like the others; TamaNest recognises
-these exact dumps and lists them in the main menu: the Digimon (V1-V4, D-Tector, D-Power) under CLASSIC DIGIMON, all
-the others under CLASSIC TMGC. English patches of the classic Tamagotchis and
+these exact dumps and lists them in the main menu: the Digimon (V1-V4, D-Tector, D-Power) under CLASSIC DIGIMON, the
+Pokémon mini games and Pocket Pikachu under CLASSIC OTHER, all the others under CLASSIC TMGC. English patches of the classic Tamagotchis and
 Digimon work too (beta): a file named like `TamagotchiP1_EN.bin` is listed with EN, other patched copies with MOD. Homebrew made for the P1 / P2 hardware (any other 12 KB `.bin`) is listed by its file name and runs like a P1 (its clock is its own). Their clock follows the device's clock: set it once on the toy's own clock
 screen and it jumps to the right time. Saves work as for the colour toys (no status bars or export; EZTOOLS for most of them, see below). Quick menu >
 PICTURE > PALETTE gives the LCD other colours (22 sets, or your own).
@@ -116,8 +129,9 @@ Everything works the same on both boards, with a few differences on the smaller 
 
 ```
 roms/          your ROMs (.bin), loose or in folders (two levels). TamaNest can sort them like the main menu:
-               COLOUR TMGC/ (with one folder per toy: COLOR, ID, IDL, PS, 4U, 4UPLUS, ON),
-               CLASSIC TMGC/ and CLASSIC DIGIMON/
+               COLOUR TMGC/ (with one folder per toy: COLOR, ID, IDL, PS, 4U, 4UPLUS, MIX, ON),
+               COLOUR DIGIMON/ (DMC, PENC), CLASSIC TMGC/, CLASSIC DIGIMON/ and CLASSIC OTHER/
+bios/          the Digimon Color / Pendulum Color internal ROMs (see above)
 saves/         TamaNest saves (one per game, plus safety copies;
                saves/backups/ keeps each game's save from the start of the last 7 days)
 dlc/           DLC files, one folder per game: ID, IDL, PS, 4U, 4UPLUS, ON (also locations), TAMAGO (figures)
@@ -198,8 +212,8 @@ top to bottom).
 | **Feels like the real toy** | Runs the toy's own firmware with its own sounds and evolutions; the date and time follow the device's clock; the pet sleeps and wakes like the toy. |
 | **Clock sync** | Quick menu > GAME > CLOCK SYNC, for each game: ON (the game's clock follows the device's clock) or OFF (the game keeps its own time, for example a time you set in the game). |
 | **Automatic saves** | When you leave a game and every 5 minutes (every hour while the game's screen is off), plus a daily backup of each game's save (last 7 days). The game's own saves (purchases, items) are kept. |
-| **ROM folders** | Put ROMs loose in `roms/` or in folders of your own (up to two levels). TamaNest offers once to sort known ROMs like the main menu: `roms/COLOUR TMGC/<toy>/`, `roms/CLASSIC TMGC/` and `roms/CLASSIC DIGIMON/` (SETTINGS > ROMS > ROM FOLDERS: AUTO / OFF). ROMs sorted by TamaNest 1.14 or older (`roms/PS/`, `roms/CLASSIC/` ...) move to the new folders by themselves. If a ROM file changes, TamaNest notices, reads it again and asks before loading a save made with the old file (SAVE CHECK). |
-| **Game list** | Each colour game shows its current pet (taken from the screen when the game saves) with its age and generation, for the Meets/On also its name, for example POMPOTCHI - AGE 1 - GEN 2. For the English P's also its name, for example PETITHANATCHI - AGE 0 - GEN 1 (long lines slide sideways on the highlighted game). Games without a pet yet show an egg and when they were last played. CLASSIC TMGC shows each classic's pet and, for most Tamagotchis and the Digimon, its age; editions of the same toy (for example P1, P1 JAPAN and P1 EN) are grouped into one row. The loading screen shows the pet too, or (SETTINGS > SCREEN > LOADING > PET) the pet walks along the loading bar. |
+| **ROM folders** | Put ROMs loose in `roms/` or in folders of your own (up to two levels). TamaNest offers once to sort known ROMs like the main menu: `roms/COLOUR TMGC/<toy>/`, `roms/COLOUR DIGIMON/<toy>/`, `roms/CLASSIC TMGC/`, `roms/CLASSIC DIGIMON/` and `roms/CLASSIC OTHER/` (SETTINGS > ROMS > ROM FOLDERS: AUTO / OFF). The main menu only shows the game lists that have games. ROMs sorted by TamaNest 1.14 or older (`roms/PS/`, `roms/CLASSIC/` ...) move to the new folders by themselves. If a ROM file changes, TamaNest notices, reads it again and asks before loading a save made with the old file (SAVE CHECK). |
+| **Game list** | Each colour game shows its current pet (taken from the screen when the game saves) with its age and generation, for the Meets/On also its name, for example POMPOTCHI - AGE 1 - GEN 2. For the English P's also its name, for example PETITHANATCHI - AGE 0 - GEN 1 (long lines slide sideways on the highlighted game). Games without a pet yet show an egg and when they were last played. CLASSIC TMGC shows each classic's pet and, for most Tamagotchis and the Digimon, its age; editions of the same toy (for example P1, P1 JAPAN and P1 EN) are grouped into one row. SETTINGS > MENUS > SORT orders the lists by release year (OLDEST or NEWEST first), A-Z or MOST PLAYED. The list opens quickly: TamaNest keeps it on the card (`saves/list_cache.bin`) and only reads a game again when its save has changed. The loading screen shows the pet too, or (SETTINGS > MENUS > LOADING > PET) the pet walks along the loading bar. |
 | **Shell colours** | Quick menu > SHELL > SHELL COLOURS, for each game: AUTO (the toy's own colour), OFF, 19 built-in colours or your own (see below). At the normal size the colour changes live around the game. |
 | **Custom shells** | Quick menu > SHELL > CUSTOM SHELLS: shell pictures from `skins/TMGC COLOUR SHELLS/` for any colour game, chosen live (see below). |
 | **Friends link** | Tamagotchi Friends: EXCHANGE, BFF, VISIT and SPECIAL without a second toy. In the game's connection menu TamaNest lists a new friend to meet, or friends you have met before with their friendship level. |
@@ -258,7 +272,10 @@ TamaNest is free software under the **GNU GPL-3.0**.
   mameise's icons for those three toys (and Uratama); the Uratama core (Rurounik's version of the Connection V3 core) and
   the Devilgotchi runtime by **Rurounik**; the D-Power core by **Rurounik** (from VPetGO); the Pokémon mini emulator
   **PokeMini** by JustBurn (GPL-3.0), through Rurounik's port.
-- Thanks to **Rurounik** for the classic toys and their extras (Uratama, Santaclautchi and Devilgotchi, the D-Power, the Pokémon mini port, English patch
+- Digimon Color / Pendulum Color core: **Fakonov**'s GPCE4 emulator (GPL-2.0 or later, after **MAME**), ported to
+  TamaNest by **Rurounik**.
+- Thanks to **Rurounik** for the Tamagotchi M!X, the Digimon Color and Pendulum Color, the links between two TamaNests (M!X,
+  Meets/On, Digimon Color), the classic toys and their extras (Uratama, Santaclautchi and Devilgotchi, the D-Power, the Pokémon mini port, English patch
   support, Digimon battles and their English-patch pictures, Tama-Go figures, Friends Bump and the Friends link, the
   TONE modes, the classic palettes, case taps, the Connection V3 restart, the D-Tector's step counter and touch
   inputs, the classic EZTOOLS), the 4U/4U+ BUMP, Touch Spot cards and app link, the MyMeets Bluetooth design, the button queue idea, the Meets/On drawing and speed-up ideas, the MATRIX

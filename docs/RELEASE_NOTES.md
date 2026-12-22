@@ -1,3 +1,48 @@
+# TamaNest 1.16.0
+
+**Thank you, Rurounik!** This update brings a lot of Rurounik's work into TamaNest: the Tamagotchi M!X, the Digimon
+Color and Pendulum Color, and links between two TamaNests.
+
+## New
+
+- **Tamagotchi M!X** (20th Anniversary, Dream, Gift, Melody, Sanrio and Spacy ver.) in COLOUR TMGC: full speed,
+  custom status bars that hide when the pet goes out, EZTOOLS (EZGOTCHI, EZCARE, EZGROW), the date follows the
+  device's clock, and the pet's picture and age in the game list.
+- **Digimon Color and Pendulum Color** in the new COLOUR DIGIMON menu: status bars with the hearts from your own
+  ROM, the shell, LCD effects, screenshots, the quick menu and saves like the other games. Pendulum Color: shake
+  the device for the pendulum. Put each game ROM in `roms/` and the toy's internal ROM (BIOS) in `bios/`
+  (`internal_rom_221017A.bin` for the Digimon Color, `internal_rom_231024A.bin` for the Pendulum Color).
+- **Connect two TamaNests:** the game's own connection menu works between two devices running TamaNest, over their
+  radios, for the M!X and the Meets/On (no Wi-Fi network needed). The Digimon Color connection is in too, but still
+  untested.
+- **CLASSIC OTHER:** the Pokémon mini games and Pocket Pikachu have their own menu. The main menu only shows the game
+  lists you have games for.
+- **Pocket Pikachu:** touch near an edge of the screen for its D-pad and the middle for SELECT, with its clock, gift
+  and coin icons. The toy itself reads its buttons only about twice a second, so TamaNest holds a quick tap until the
+  toy has read it (no more lost taps).
+- **SETTINGS > MENUS > SORT:** order the game lists by release year, A-Z or MOST PLAYED.
+- **SETTINGS > ROMS:** ROM FOLDERS and FAST LOAD together. ROM FOLDERS also sorts the new toys into
+  `roms/COLOUR TMGC/MIX/`, `roms/COLOUR DIGIMON/DMC/` and `PENC/`, and `roms/CLASSIC OTHER/`.
+- **Translated classics** (P1, Angel, Digimon and others) are recognised by their contents, whatever the file is
+  called, and listed with EN or MOD.
+- **Lists:** hold C and press A to move up.
+
+## Improvements
+
+- **Game lists open quickly,** also the first time after switching on: TamaNest keeps them on the SD card
+  (`saves/list_cache.bin`) and only reads a game again when its save has changed.
+- **TONE:** every game now starts on ENHANCED (a tone you already chose for a game is kept).
+- **EZGROW** updates the pet's age in years straight away on every colour toy, now including the M!X.
+- **Shell pictures** also load in big games that leave little memory free.
+- **Closing the quick menu** wakes a game that switched its screen off while the menu was open.
+- **Uratama:** the Japanese dump is the original; the English patch is listed as URATAMA EN.
+
+## Known issues
+
+- The **Digimon Color / Pendulum Color connection** between two TamaNests has not been tested yet.
+- **Pocket Pikachu** reacts slowly to its buttons, like the toy itself.
+- **GAME SPEED** also speeds up the time before a colour Tamagotchi switches its screen off.
+
 # TamaNest 1.15.0
 
 ## New

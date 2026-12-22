@@ -451,7 +451,7 @@ static bool dc_gap(int x,int y)
  * the empty one right before the full one, at different addresses. Found by a colour of the full heart's shine, then
  * checked by the tiles' checksums (TamaNest keeps only the checksums). Drawn at 8x8 (every third pixel, the game draws
  * them at 3x); the right-hand bar in blue (red and blue swapped). Not found: our own heart. */
-static uint16_t dc_heart[2][64];                 /* [0] empty, [1] full; 0x07e0 = see-through */
+static EXT_RAM_BSS_ATTR uint16_t dc_heart[2][64];                 /* [0] empty, [1] full; 0x07e0 = see-through */
 static bool dc_heart_rom;
 /* A cartridge block: from memory if the core holds it, else read from the file (cartridges bigger than the free PSRAM
  * stream some blocks; Godzilla PenC kept its hearts in one of those) */

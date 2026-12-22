@@ -6,6 +6,11 @@
  * of 768 KB, so it reaches a phone quickly even on weak Wi-Fi. The output is cut into IDAT chunks of up to PO_CHUNK
  * bytes as it goes, so nothing has to be known in advance. Plain C, also built on the Mac for testing. */
 #include "png_out.h"
+#if __has_include("esp_attr.h")
+#include "esp_attr.h"
+#else
+#define EXT_RAM_BSS_ATTR
+#endif
 #include <string.h>
 #include <stdlib.h>
 
@@ -18,7 +23,7 @@ typedef struct {
     uint32_t a1, a2;                        /* Adler-32 of the raw data */
 } Po;
 
-static uint32_t s_crc_t[256];
+static EXT_RAM_BSS_ATTR uint32_t s_crc_t[256];   /* (PSRAM: only used while sending a screenshot) */
 static void crc_init(void)
 {
     if (s_crc_t[1]) return;
