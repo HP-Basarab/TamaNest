@@ -9866,13 +9866,19 @@ static void draw_list(const char *title, const char *const *items, int n, int se
                     y += (rowh - PIC_ROW_TALL) / 2; t1 = 2; t2 = 12;
                 } else y += (rowh - 2 * LIST_PITCH) / 2;   /* (the two text lines centred in a tall row) */
                 /* the name: too long -> the highlighted row slides it too (2026-12-21, owner: long DLC file names), the
-                 * others end in ".."; both sliding lines share one cycle */
-                const int room1 = VL - 2 - px_x, full1 = (int)strlen(first) * 8;
+                 * others end in ".."; both sliding lines share one cycle.
+                 * (owner 2026-12-22) "NAME\tRIGHT": RIGHT (a family's "8 >") stays at the right edge and only the name slides,
+                 * with a clear gap between them ("DIGIMON COLOR 8" read as one name) */
+                char rt1[12] = "";
+                { char *tb = strchr(first, '\t'); if (tb) { *tb = 0; snprintf(rt1, sizeof rt1, "%s", tb + 1); } }
+                const int rw1 = rt1[0] ? (int)strlen(rt1) * 8 + 10 : 0;   /* (its width + a 10-pixel gap) */
+                if (rt1[0]) vlcd_text(VL - 4 - (rw1 - 10), y + t1, rt1, on ? 2 : 1);
+                const int room1 = VL - 2 - px_x - rw1, full1 = (int)strlen(first) * 8;
                 const int room = VL - 4 - px_x, full = vlcd_text_small(0, 0, l2, 0, true);
-                const int over1 = on && full1 > room1 ? full1 - (VL - 4 - px_x) : 0, over2 = on && full > room ? full - room : 0;
+                const int over1 = on && full1 > room1 ? full1 - (VL - 4 - px_x - rw1) : 0, over2 = on && full > room ? full - room : 0;
                 const int longest = over1 > over2 ? over1 : over2;
                 if (on && over1 > 0) {
-                    s_clip_l = px_x; s_clip_r = VL - 4;
+                    s_clip_l = px_x; s_clip_r = VL - 4 - rw1;
                     vlcd_text(px_x - marq_offset2(over1, longest), y + t1, first, 2);
                     s_clip_l = 0; s_clip_r = VL;
                 } else if (full1 > room1) {
@@ -11388,7 +11394,7 @@ static void classic_menu(int grp)
     }
     static EXT_RAM_BSS_ATTR const char *items[64], *years[64];
     static EXT_RAM_BSS_ATTR ListPic cpic[64]; static EXT_RAM_BSS_ATTR time_t ctm[64];
-    static EXT_RAM_BSS_ATTR char csub[64][64], ctwo[64][96], cbase[64][24], cfam[64][24];
+    static EXT_RAM_BSS_ATTR char csub[64][64], ctwo[64][96], cbase[64][24], cfam[64][32];
     static int sel_[3];
     int *const selp = &sel_[grp]; int sel = *selp;
     /* (2026-12-16, owner: "group our classic games same as the colours, P1s all together") a family = the same
@@ -11424,10 +11430,7 @@ static void classic_menu(int grp)
                     used[j] = true;
                     if (last < 0 || ctm[j] > ctm[last] || (ctm[j] == ctm[last] && cpic[j].px && !cpic[last].px)) last = j;
                 }
-                char cn[8]; snprintf(cn, sizeof cn, "%d >", cnt);
-                s_item_width = (VL - LIST_PIC_X_TALL - 2) / 8;
-                list_item(cfam[m], sizeof cfam[m], cbase[i], cn);
-                s_item_width = 19;
+                snprintf(cfam[m], sizeof cfam[m], "%s\t%d >", cbase[i], cnt);   /* (2026-12-22) the count stays put, the name slides */
                 snprintf(ctwo[m], sizeof ctwo[m], "%s\n%s", cfam[m], csub[last]);
                 lpic[m] = cpic[last]; years[m] = roms[i].ci->year; kind[m] = -i - 1;
             } else {
@@ -16169,7 +16172,7 @@ static void ui_task(void *arg)
              * + Hexagontchi). The family row sits where its first member would be in the chosen order. */
             static EXT_RAM_BSS_ATTR const char *items[MAX_ROMS], *years[MAX_ROMS];   /* (static: the ui task's stack is 8 KB) */
             static EXT_RAM_BSS_ATTR int kind[MAX_ROMS]; int n = 0;      /* kind >= 0: ROM index; < 0: family -(base model + 1) */
-            static EXT_RAM_BSS_ATTR char fam[MAX_ROMS][24];
+            static EXT_RAM_BSS_ATTR char fam[MAX_ROMS][32];
             static bool used[MAX_ROMS]; memset(used, 0, sizeof used);
             for (int i = 0; i < s_rom_count; i++) {
                 if (used[i]) continue;
@@ -16183,10 +16186,8 @@ static void ui_task(void *arg)
                         used[j] = true;
                         if (last < 0 || rtime[j] > rtime[last] || (rtime[j] == rtime[last] && rpic[j].px && !rpic[last].px)) last = j;
                     }
-                    char cn[8]; snprintf(cn, sizeof cn, "%d >", cnt);   /* "PLUS COLOR      2 >" (owner's pick) */
-                    s_item_width = (VL - LIST_PIC_X_TALL - 2) / 8;
-                    list_item(fam[n], sizeof fam[n], MODEL_INFO[b].name, cn);
-                    s_item_width = 19;
+                    /* "PLUS COLOR      2 >" (owner's pick); (2026-12-22) the count stays put, a long name slides */
+                    snprintf(fam[n], sizeof fam[n], "%s\t%d >", MODEL_INFO[b].name, cnt);
                     lpic[n] = rpic[last];
                     snprintf(two[n], sizeof two[n], "%s\n%s", fam[n], s_rom_sub[last]);
                     items[n] = two[n]; years[n] = MODEL_INFO[b].year; kind[n] = -(int)b - 1; n++;
