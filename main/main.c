@@ -1886,32 +1886,19 @@ typedef struct { int hun, hunmax, hap, hapmax; uint32_t pts, ptsmax; } PetNow;
  * events, code elsewhere): there the room flag alone, as before. */
 static bool mix_away(Emu *e, const MixPet *m)
 {
-    static const struct { uint32_t reset, menu; } MENU[] = {
-        { 0x02119334, 0x0212a9ac },   /* 20th */
-        { 0x0211c794, 0x0212e016 },   /* Dream */
-        { 0x02112d94, 0x0212438e },   /* Melody */
-        { 0x0211d2d8, 0x0212ea9c },   /* Sanrio */
-        { 0x02112d78, 0x02124372 },   /* Spacy */
+    /* the icon menu's return address (its stack slot) is the connection (+0x1ae), own town (+0x226) or friends' town
+     * (+0x256) call while the pet is out. Gift (2026-12-22, found on the Mac): the same menu code, one slot lower. */
+    static const struct { uint32_t reset, menu, slot; } MENU[] = {
+        { 0x02119334, 0x0212a9ac, 0x4edc },   /* 20th */
+        { 0x0211c794, 0x0212e016, 0x4edc },   /* Dream */
+        { 0x02112d94, 0x0212438e, 0x4edc },   /* Melody */
+        { 0x0211d2d8, 0x0212ea9c, 0x4edc },   /* Sanrio */
+        { 0x02112d78, 0x02124372, 0x4edc },   /* Spacy */
+        { 0x02131190, 0x0214290c, 0x4ed8 },   /* Gift */
     };
-#if TL_DEVLOG
-    bool known = false;
-    for (size_t i = 0; i < sizeof MENU / sizeof MENU[0]; i++) known |= MENU[i].reset == m->reset;
-    if (!known) {   /* (2026-12-22) Gift: its menu code sits elsewhere - log the stack slots on every change, to find its outings */
-        static uint32_t last_slot; static int last_room = -1;
-        uint32_t w[8];
-        for (int i = 0; i < 8; i++) w[i] = mem_read32(e, 0x4ed0 + 4 * i);
-        const int room = mix_room(e, m);
-        if (w[3] != last_slot || room != last_room) {   /* (0x4edc = the other editions' slot) */
-            last_slot = w[3]; last_room = room;
-            ESP_LOGI(TAG, "M!X Gift away probe: 4ed0.. %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx | room %d",
-                     (unsigned long)w[0], (unsigned long)w[1], (unsigned long)w[2], (unsigned long)w[3], (unsigned long)w[4],
-                     (unsigned long)w[5], (unsigned long)w[6], (unsigned long)w[7], room);
-        }
-    }
-#endif
     if (mix_room(e, m)) return false;
     for (size_t i = 0; i < sizeof MENU / sizeof MENU[0]; i++) if (MENU[i].reset == m->reset) {
-        const uint32_t w = mem_read32(e, 0x4edc), b = MENU[i].menu;
+        const uint32_t w = mem_read32(e, MENU[i].slot), b = MENU[i].menu;
         return w == b + 0x1ae || w == b + 0x226 || w == b + 0x256;
     }
     return true;
