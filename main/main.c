@@ -424,8 +424,8 @@ static volatile bool s_chime_req;                  /* play the Tamagotchi "selec
 #define IC_FRIENDS "\xa0"
 #define IC_CANCEL "\xa1"
 #define IC_BACK "\xa2"
-#define IC_DIGI "\xa3"      /* CLASSIC DIGIMON: a little horned monster (2026-12-22, our own drawing) */
-#define IC_CDIGI "\xa4"     /* COLOUR DIGIMON: big-eyed monster (2026-12-22, for now) */
+#define IC_DIGI "\xa3"      /* CLASSIC DIGIMON: a baby blob with two tufts (2026-12-22, our own drawing, B2) */
+#define IC_CDIGI "\xa4"     /* COLOUR DIGIMON: a little d-pet device (2026-12-22, our own drawing) */
 #define IC_OTHER "\xa5"     /* CLASSIC OTHER: four squares (2026-12-22) */
 #define IC_NFC "\x95"        /* quick menu > GAME > BUMP (4U / 4U+): contactless waves (2026-12-19) */
 #define IC_MOON "\x94"       /* SETTINGS > MENUS > DARK MODE: a crescent moon (2026-12-18) */
@@ -972,8 +972,8 @@ static void vlcd_text(int x, int y, const char *s, uint8_t c)
         { 0x66, 0x66, 0x00, 0xE7, 0xE7, 0xE7, 0xE7, 0x00 },   /* \xa0 KNOWN FRIENDS: two people */
         { 0xC3, 0xE7, 0x7E, 0x3C, 0x3C, 0x7E, 0xE7, 0xC3 },   /* \xa1 CANCEL: cross */
         { 0x10, 0x30, 0x7F, 0xFF, 0x7F, 0x30, 0x10, 0x00 },   /* \xa2 BACK: left arrow */
-        { 0x81, 0xC3, 0x7E, 0xFF, 0xDB, 0xFF, 0x7E, 0x24 },   /* \xa3 CLASSIC DIGIMON: horned monster */
-        { 0x81, 0xC3, 0x7E, 0x99, 0x99, 0xFF, 0x5A, 0x24 },   /* \xa4 COLOUR DIGIMON: big-eyed monster (2026-12-22, D3, for now) */
+        { 0x24, 0x7E, 0xFF, 0xBD, 0xFF, 0xFF, 0x7E, 0x00 },   /* \xa3 CLASSIC DIGIMON: baby blob with two tufts (owner's pick B2, 2026-12-22) */
+        { 0x7E, 0xFD, 0xC7, 0xC5, 0xC7, 0xFD, 0x7E, 0x00 },   /* \xa4 COLOUR DIGIMON: a d-pet, screen left, three buttons right (owner's pick, P1 moved) */
         { 0xEE, 0xEE, 0xEE, 0x00, 0xEE, 0xEE, 0xEE, 0x00 },   /* \xa5 CLASSIC OTHER: four squares (2026-12-22, O2) */
     };
     for (; *s; s++, x += 8) {
