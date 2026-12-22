@@ -478,6 +478,12 @@ bool dmc_sync_clock(Dmc *d,uint32_t seconds){
     t[0]=seconds%60; t[1]=seconds/60%60; t[2]=seconds/3600;
     return true;
 }
+int32_t dmc_clock_seconds(const Dmc *d){   // TamaNest 2026-12-22: read the clock dmc_sync_clock writes
+    const uint16_t base=d->ed->pendulum?0xcc2:0xcad;
+    const auto t=d->g.ram+(d->ed->calls?d->c.relocate_ram(base):base);
+    if(t[0]>59 || t[1]>59 || t[2]>23)return -1;
+    return (int32_t)(t[2]*3600u+t[1]*60u+t[0]);
+}
 bool dmc_take_dirty(Dmc *d) { return dmc_take_rows(d)!=0; }
 uint8_t dmc_take_rows(Dmc *d) {
     // RAM[07b9] is cleared by the cartridge after the requested bands.

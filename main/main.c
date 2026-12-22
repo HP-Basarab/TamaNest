@@ -1382,10 +1382,11 @@ static bool s_border_fx = false;                    /* PICTURE > ON THE SHELL (2
                                                     * only on the game, not on the shell / clock / battery / status bars.
                                                     * The LCD colours stay. NVS settings/bordfx. */
 static uint16_t dc_border_px(uint16_t c, int x, int y);
+static uint16_t dc_shell_px(uint16_t c, int x, int y);
 static bool dc_gap(int x, int y);
 static inline uint16_t lcd_fx_px(uint16_t c, int x, int y)
 {
-    if (s_dmc_active) return dc_border_px(c, x, y);
+    if (s_dmc_active) return dc_shell_px(c, x, y);
     if (!s_col_lut) return c;
     const uint16_t n = colour_fx_on() ? s_col_lut[c] : c;
 #if !CONFIG_TAMANEST_BOARD_LCD154
@@ -1592,6 +1593,7 @@ static void bat_icon(uint8_t *px, int stride, int pct, uint8_t o, uint8_t mono, 
 }
 
 static bool s_bat_pct_on;                          /* BATTERY ICON+% (2026-12-18, Discord request): the percentage left of the icon */
+static bool s_bat_only;                            /* BATTERY % (2026-12-22, owner): the percentage alone, no icon (with s_bat_pct_on) */
 /* BORDER TEXT (2026-12-20, player request): the border clock and battery outline are printed in a darker shade of the
  * shell, hard to read on a dark shell colour or picture. AUTO = light ink when the shell (or the picture's average)
  * is dark; DARK / LIGHT force one. NVS settings/bordink. */
@@ -1623,11 +1625,12 @@ static void battery_draw(void)                    /* in game, from the display t
     const int VW = pc ? BAT_PW : BAT_VW, off = VW - BAT_VW, X0 = BAT_X - off * 3;
     static EXT_RAM_BSS_ATTR uint8_t px[BAT_VH][BAT_PW];
     memset(px, 0, sizeof px);
-    bat_icon(&px[0][off + 8], BAT_PW, s_bat_pct, 1, 0, (int)(esp_timer_get_time() / 500000));
+    const bool only = pc && s_bat_only;
+    if (!only) bat_icon(&px[0][off + 8], BAT_PW, s_bat_pct, 1, 0, (int)(esp_timer_get_time() / 500000));
     int bolt_x = 2;
     if (pc) {
         char txt[8]; snprintf(txt, sizeof txt, "%d%%", s_bat_pct);
-        const int len = (int)strlen(txt), tx = off + 5 - len * 8;
+        const int len = (int)strlen(txt), tx = (only ? VW - 1 : off + 5) - len * 8;   /* (alone: ends where the icon would) */
         vlcd_rect(0, 10, BAT_PW, 8, 0);            /* (s_vlcd is free while a game runs; the border clock uses rows 0..7) */
         vlcd_text(0, 10, txt, 2);
         for (int r = 0; r < 8; r++) for (int c = 0; c < len * 8; c++)
@@ -5690,7 +5693,10 @@ static void sd_organise(void)
 {
     /* every folder a player uses exists from the first start (owner 2026-11-23); logs/ only in developer builds */
     mkdir("/sdcard/bios", 0777);
-    mkdir("/sdcard/roms", 0777); mkdir("/sdcard/saves", 0777); mkdir(SAVE_BACKUP_DIR, 0777); mkdir("/sdcard/update", 0777); mkdir("/sdcard/dlc", 0777);
+    mkdir("/sdcard/roms", 0777); mkdir("/sdcard/saves", 0777);
+    /* (owner 2026-12-22) one folder per home menu item, so players see where their games go (the RF_ names) */
+    mkdir("/sdcard/roms/COLOUR TMGC", 0777); mkdir("/sdcard/roms/CLASSIC TMGC", 0777); mkdir("/sdcard/roms/COLOUR DIGIMON", 0777);
+    mkdir("/sdcard/roms/CLASSIC DIGIMON", 0777); mkdir("/sdcard/roms/CLASSIC OTHER", 0777); mkdir(SAVE_BACKUP_DIR, 0777); mkdir("/sdcard/update", 0777); mkdir("/sdcard/dlc", 0777);
     mkdir("/sdcard/exports", 0777); mkdir("/sdcard/screenshots", 0777); mkdir("/sdcard/skins", 0777); mkdir(SHELLS_DIR, 0777);
 #if TL_DEVLOG
     mkdir("/sdcard/logs", 0777);
@@ -9965,6 +9971,10 @@ static int run_list_refresh(const char *title, const char *const *items, int n, 
     bool redraw = true;
     int64_t until = refresh_ms ? esp_timer_get_time() + (int64_t)refresh_ms * 1000 : 0;
     int64_t last_check = esp_timer_get_time();
+    /* (player request 2026-12-22) C held + A = up; C alone = back on release. Kept across the -2 returns of lists that
+     * redraw themselves (the home menu every second), cleared whenever C is up when a list starts */
+    static bool c_held, c_used;
+    if (!(s_keys & 4)) c_held = false;
     while (1) {
         if (until && esp_timer_get_time() >= until) { *sel_io = sel; return -2; }
         if (esp_timer_get_time() - last_check >= 1000000) {   /* new minute: redraw for the clock (and battery) */
@@ -10008,13 +10018,23 @@ static int run_list_refresh(const char *title, const char *const *items, int n, 
         if (s_power_req) { *sel_io = sel; return -1; }   /* in a game's quick menu: close it, the game loop leaves */
         static int64_t a_t, a_rep;                    /* hold A to scroll (long lists: ROMs, DLC) */
         int64_t tnow = esp_timer_get_time();
+        /* C (2026-12-22, player request for long DLC lists): a C pressed in this list goes back when it is let go,
+         * unless A was used while it was held: C held + A = one up, C + A held = scroll up (A alone: down, as
+         * before). A C already held when the list opened (the quick menu's C) does nothing. */
+        if (down & 4) { c_held = true; c_used = false; }
+        const bool up = c_held && (s_keys & 4);
+        if (up && (s_keys & 1)) c_used = true;
         if (down & 1) { a_t = tnow; a_rep = tnow + 450000; }
-        if ((down & 1) && n > 0) { sel = (sel + 1) % n; redraw = true; }
-        else if ((s_keys & 1) && a_t && tnow >= a_rep && n > 1) { a_rep = tnow + 90000; if (sel + 1 < n) { sel++; redraw = true; } }
+        if ((down & 1) && n > 0) { sel = up ? (sel + n - 1) % n : (sel + 1) % n; redraw = true; }
+        else if ((s_keys & 1) && a_t && tnow >= a_rep && n > 1) {
+            a_rep = tnow + 90000;
+            if (up) { if (sel > 0) { sel--; redraw = true; } }
+            else if (sel + 1 < n) { sel++; redraw = true; }
+        }
         if (!(s_keys & 1)) a_t = 0;
         *sel_io = sel;
-        if ((down & 2) && n > 0) return sel;
-        if (down & 4) return -1;
+        if ((down & 2) && n > 0 && !up) return sel;
+        if (c_held && !(s_keys & 4)) { c_held = false; if (!c_used) return -1; }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
@@ -10095,6 +10115,7 @@ static void brightness_load_apply(void)
         if (nvs_get_i32(nvs, "shell", &v) == ESP_OK) s_shell_on = v != 0;
         if (nvs_get_i32(nvs, "batshow", &v) == ESP_OK) s_battery_on = v != 0;
         if (nvs_get_i32(nvs, "batpct", &v) == ESP_OK) s_bat_pct_on = v != 0;
+        if (nvs_get_i32(nvs, "batonly", &v) == ESP_OK) s_bat_only = v != 0;
         if (nvs_get_i32(nvs, "bordink", &v) == ESP_OK && v >= 0 && v <= 2) s_border_ink = (int)v;
         if (nvs_get_i32(nvs, "bordfx", &v) == ESP_OK) s_border_fx = v != 0;
         if (nvs_get_i32(nvs, "foodrom", &v) == ESP_OK) s_food_game = v != 0;
@@ -11055,11 +11076,12 @@ static void palette_custom(void)
     cpal_custom_edit(); cpal_apply();
     if (memcmp(before, s_cpal_custom, sizeof before)) { s_cpal_custom_set = true; cpal_save(); }
 }
-static void battery_toggle(void)                   /* OFF -> ICON -> ICON+% -> OFF (the percentage choice is shared) */
+static void battery_toggle(void)                   /* OFF -> ICON -> ICON+% -> % -> OFF (the percentage choice is shared) */
 {
     const bool on = battery_shown();
-    if (on && !s_bat_pct_on) { s_bat_pct_on = true; save_flag("batpct", 1); s_bat_redraw = true; return; }
-    if (on) { s_bat_pct_on = false; save_flag("batpct", 0); }
+    if (on && !s_bat_pct_on) { s_bat_pct_on = true; s_bat_only = false; save_flag("batpct", 1); save_flag("batonly", 0); s_bat_redraw = true; return; }
+    if (on && !s_bat_only) { s_bat_only = true; save_flag("batonly", 1); s_bat_redraw = true; return; }
+    if (on) { s_bat_pct_on = s_bat_only = false; save_flag("batpct", 0); save_flag("batonly", 0); }
     if (s_shell_pic) { s_bat_sk = !s_bat_sk; save_flag("bat_sk", s_bat_sk); }
     else { s_battery_on = !s_battery_on; save_flag("batshow", s_battery_on); }
     s_bat_redraw = true;
@@ -11370,6 +11392,24 @@ static int cls_group(const ClsInfo *ci)
     if (ci->kind == CLS_PMINI || ci->kind == CLS_PIKA) return 2;
     return 0;
 }
+/* (owner 2026-12-22) how many games each home menu item has: COLOUR TMGC, CLASSIC TMGC, COLOUR DIGIMON, CLASSIC DIGIMON,
+ * CLASSIC OTHER. Uses the same scans as the lists (both read their SD indexes, so this is quick). */
+static void home_counts(int n[5])
+{
+    memset(n, 0, 5 * sizeof n[0]);
+    if (!s_sd_ok) return;
+    const int64_t t0 = esp_timer_get_time();
+    scan_roms();
+    for (int i = 0; i < s_rom_count; i++) {
+        const RomModel b = rom_base(s_rom_file[i]);
+        n[(b == M_DMC || b == M_PENC) ? 2 : 0]++;
+    }
+    static EXT_RAM_BSS_ATTR ClsRom roms[64];
+    const int c = cls_scan(roms, 64);
+    for (int i = 0; i < c; i++) { const int g = cls_group(roms[i].ci); n[g == 0 ? 1 : g == 1 ? 3 : 4]++; }
+    ESP_LOGI(TAG, "Home menu: games per item %d %d %d %d %d (%lld ms)", n[0], n[1], n[2], n[3], n[4],
+             (long long)((esp_timer_get_time() - t0) / 1000));
+}
 static void classic_menu(int grp)
 {
     const bool digi = grp == 1;
@@ -11382,9 +11422,9 @@ static void classic_menu(int grp)
     const char *const TITLE = digi ? IC_DIGI " CLASSIC DIGIMON" : grp == 2 ? IC_OTHER " CLASSIC OTHER" : IC_CLASSIC " CLASSIC TMGC";
     ESP_LOGI(TAG, "Found %d classic %s ROM(s)", n, digi ? "Digimon" : grp == 2 ? "other" : "Tamagotchi");
     if (!n) {
-        static const char *const L[] = { "NO CLASSIC ROMS FOUND.", "", "PUT THEM IN THE SD CARD'S", "ROMS FOLDER (OR", "ROMS/CLASSIC)." };
-        static const char *const LD[] = { "NO DIGIMON ROMS FOUND.", "", "PUT THEM IN THE SD CARD'S", "ROMS FOLDER (OR", "ROMS/CLASSIC)." };
-        static const char *const LO[] = { "NO OTHER CLASSIC ROMS", "FOUND.", "PUT THEM IN THE SD CARD'S", "ROMS FOLDER (OR", "ROMS/CLASSIC)." };
+        static const char *const L[] = { "NO CLASSIC ROMS FOUND.", "", "PUT THEM IN THE SD CARD'S", "ROMS/" RF_CLASSIC, "FOLDER." };
+        static const char *const LD[] = { "NO DIGIMON ROMS FOUND.", "", "PUT THEM IN THE SD CARD'S", "ROMS/" RF_DIGI, "FOLDER." };
+        static const char *const LO[] = { "NO OTHER CLASSIC ROMS", "FOUND.", "PUT THEM IN THE SD CARD'S", "ROMS/" RF_OTHER, "FOLDER." };
         const int nl = sizeof L / sizeof L[0];
         vlcd_clear(0);
         vlcd_title(TITLE);
@@ -14043,7 +14083,7 @@ static void border_menu(void)
         list_item(cs, sizeof cs, IC_PICSHELL " CUSTOM SHELLS", ">");   /* (colour games, Meets/On: not the classic toys) */
         list_item(sb, sizeof sb, IC_HEART " STATUS BARS", s_bars_on ? "ON" : "OFF");
         list_item(gc, sizeof gc, IC_CLOCK " CLOCK", clock_shown() ? "ON" : "OFF");   /* (own setting while a shell picture is used) */
-        list_item(bt, sizeof bt, IC_BATT " BATTERY", !battery_shown() ? "OFF" : s_bat_pct_on ? "ICON+%" : "ICON");
+        list_item(bt, sizeof bt, IC_BATT " BATTERY", !battery_shown() ? "OFF" : !s_bat_pct_on ? "ICON" : s_bat_only ? "%" : "ICON+%");
         list_item(bi, sizeof bi, IC_TEXTCOL " TEXT COLOUR", BI[s_border_ink]);
         char fi[24];
         list_item(fi, sizeof fi, IC_CHILD " FOOD ICONS", s_food_game ? "GAME" : "OWN");   /* (indented: part of STATUS BARS) */
@@ -16099,8 +16139,13 @@ static void ui_task(void *arg)
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
     }
 #endif
-    int cat_sel = 0, rom_sel_c[2] = { 0, 0 };
+    int cat_sel = 0, rom_sel_c[2] = { 0, 0 }, cat_id = 0;
     while (1) {
+        /* (owner 2026-12-22) game items with no games on the card are hidden; counted when the menu first shows and
+         * again after FILE TRANSFER or a card put in. No games at all: COLOUR TMGC stays (it says where they go). */
+        static bool home_dirty = true;
+        static int home_n[5];
+        if (home_dirty) { home_dirty = false; home_counts(home_n); }
         /* Top level: categories. Only colour Tamagotchis for now; more (like the tamagotchi.vn
          * launcher's VINTAGE TMGC, DIGIMON...) can be added here later. */
         static bool off_armed;
@@ -16114,16 +16159,25 @@ static void ui_task(void *arg)
         list_item(sub[5], sizeof sub[5], "\x01 SETTINGS", ">");
         list_item(sub[6], sizeof sub[6], IC_CAMERA " SCREENSHOTS", ">");   /* (owner 2026-12-22) */
         list_item(sub[7], sizeof sub[7], IC_XFER " FILE TRANSFER", ">");
-        const char *const cats[] = { sub[0], sub[1], sub[2], sub[3], sub[4], sub[5], sub[6], sub[7],
-                                     off_armed ? IC_POWER " OFF: B AGAIN" : IC_POWER " POWER OFF", IC_ABOUT " ABOUT & CREDITS" };
-        s_list_sep = 5;                                /* (owner 2026-12-22: SETTINGS and SCREENSHOTS under the line too) */
-        int r = run_list_refresh(IC_HOME " TAMANEST", cats, 10, &cat_sel, 1000);
+        const char *const all[] = { sub[0], sub[1], sub[2], sub[3], sub[4], sub[5], sub[6], sub[7],
+                                    off_armed ? IC_POWER " OFF: B AGAIN" : IC_POWER " POWER OFF", IC_ABOUT " ABOUT & CREDITS" };
+        const char *cats[10]; int ids[10], nc = 0, games = 0;
+        for (int i = 0; i < 5; i++) if (home_n[i] > 0) { cats[nc] = all[i]; ids[nc++] = i; }
+        if (!nc) { cats[nc] = all[0]; ids[nc++] = 0; }
+        games = nc;
+        for (int i = 5; i < 10; i++) { cats[nc] = all[i]; ids[nc++] = i; }
+        for (int i = 0; i < nc; i++) if (ids[i] == cat_id) cat_sel = i;   /* (keep the item chosen, wherever it moved) */
+        if (cat_sel >= nc) cat_sel = 0;
+        s_list_sep = games;                            /* (owner 2026-12-22: SETTINGS and SCREENSHOTS under the line too) */
+        int r = run_list_refresh(IC_HOME " TAMANEST", cats, nc, &cat_sel, 1000);
         s_list_sep = -1;
-        if (r == -2) { if (cat_sel != 8) off_armed = false; continue; }
-        if (r < 0) { cat_sel = 0; off_armed = false; continue; }
-        cat_sel = r;
+        cat_id = ids[cat_sel < nc ? cat_sel : 0];
+        if (r == -2) { if (cat_id != 8) off_armed = false; continue; }
+        if (r < 0) { cat_sel = 0; cat_id = ids[0]; off_armed = false; continue; }
+        cat_sel = r; cat_id = ids[r];
+        r = cat_id;                                    /* (below: the item's id, 0..9 as before) */
         if (r == 6) { off_armed = false; screenshots_menu(); continue; }
-        if (r == 7) { off_armed = false; file_transfer_menu(); continue; }   /* USB DRIVE + WI-FI TRANSFER (owner 2026-11-24) */
+        if (r == 7) { off_armed = false; file_transfer_menu(); home_dirty = true; continue; }   /* (games may have come or gone) */   /* USB DRIVE + WI-FI TRANSFER (owner 2026-11-24) */
         if (r == 9) { off_armed = false; about_screen(); continue; }   /* ABOUT: home menu, last (owner 2026-11-23) */
         if (r == 8) {                                  /* POWER OFF (owner 2026-11-22): like holding the PWR key */
             if (!off_armed) { off_armed = true; continue; }
@@ -16137,11 +16191,11 @@ static void ui_task(void *arg)
             continue;
         }
         off_armed = false;
-        if (cat_sel == 5) { settings_menu(); continue; }
+        if (r == 5) { settings_menu(); continue; }
 
         if (!s_sd_ok && !bsp_sdcard) {                /* a card put in while TamaNest runs: try again (2026-11-23) */
             s_sd_err = bsp_sdcard_mount();
-            if (s_sd_err == ESP_OK) { s_sd_ok = true; sd_organise(); ESP_LOGI(TAG, "SD card found and mounted"); }
+            if (s_sd_err == ESP_OK) { s_sd_ok = true; sd_organise(); home_dirty = true; ESP_LOGI(TAG, "SD card found and mounted"); }
         }
         if (!s_sd_ok) {                               /* e.g. a new 64 GB+ card: those come formatted exFAT */
             static const char *const NO[5] = { "NO SD CARD FOUND.", "PUT A CARD (8-32 GB,", "FAT32) IN THE SLOT,", "THEN OPEN THIS AGAIN.", "" };
@@ -16156,11 +16210,11 @@ static void ui_task(void *arg)
             while (!(keys_poll() & 4)) vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-        if (cat_sel == 1 || cat_sel == 3 || cat_sel == 4) {
-            classic_menu(cat_sel == 1 ? 0 : cat_sel == 3 ? 1 : 2); continue;
+        if (r == 1 || r == 3 || r == 4) {
+            classic_menu(r == 1 ? 0 : r == 3 ? 1 : 2); continue;
         }
         /* COLOUR TMGC (0) or COLOUR DIGIMON (2): the same list, each with its own games (owner 2026-12-22) */
-        const bool cdigi = cat_sel == 2;
+        const bool cdigi = r == 2;
         int rom_sel = rom_sel_c[cdigi];
         scan_roms();                                  /* read the SD card's ROM list when the list opens */
         rom_sort_check();                             /* loose ROMs: sort into folders (asked once) */

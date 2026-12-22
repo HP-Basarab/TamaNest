@@ -5,21 +5,21 @@
 /* Reserve a solo C for the TamaNest Quick Menu. Forward taps on release.
  * Never join a synthetic tap to the next physical button. */
 typedef struct {
-    int64_t start, pulse;
-    bool held, combo;
+    int64_t start, pulse, tap_end;
+    bool held, combo, second;   /* (TamaNest 2026-12-22) second: this C hold follows a C tap = save and quit */
 } DcHostKeys;
 
 static inline uint8_t dc_game_keys(DcHostKeys *c, uint8_t keys, int64_t now)
 {
     if(keys)c->pulse=0;
     if(keys&4){
-        if(!c->held){c->held=true;c->start=now;c->combo=false;}
+        if(!c->held){c->held=true;c->second=now-c->tap_end<600000;c->start=now;c->combo=false;}
         if(keys&3)c->combo=true;
         return c->combo ? keys : 0;
     }
     if(c->held){
         c->held=false;
-        if(!c->combo && !keys)c->pulse=now+90000;
+        if(!c->combo && !keys){c->pulse=now+90000;c->tap_end=now-c->start<600000 ? now : 0;}
     }
     return now<c->pulse ? 4 : keys;
 }

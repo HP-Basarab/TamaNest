@@ -28,6 +28,7 @@ DmcMeters dmc_meters(const Dmc *d);
 bool dmc_pet(Dmc *d, uint16_t *pixels, uint16_t key, uint8_t *w, uint8_t *h);
 /* TamaNest 2026-12-22: whether the last dmc_pet picture was drawn mirrored (the game flips the sprite to turn it). */
 bool dmc_pet_flipped(const Dmc *d);
+int32_t dmc_clock_seconds(const Dmc *d);   // TamaNest 2026-12-22: the game's time of day in seconds, -1 if not valid
 bool dmc_motion_listening(const Dmc *d);
 enum { DMC_SHAKE=8 }; // bit 3 drives the separate PenC pendulum contact
 enum { DMC_SETTINGS=16 }; // one-shot request for the cartridge's own C menu
