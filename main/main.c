@@ -9809,12 +9809,28 @@ static void played_short(time_t t, char *out, size_t n)   /* line 3's date at th
 static EXT_RAM_BSS_ATTR char s_rom_sub[MAX_ROMS][64];   /* ROM list lines 2 and 3: "POMPOTCHI\nAGE 4 - GEN 1\tTODAY" (see pet_list_entry) */
 /* One game's list entry (2026-12-15: shared by COLOUR TMGC and CLASSIC TMGC): its pet picture (thumb = 64x64 panel
  * pixels at most), when it was last played (its save's date) and the second line: "AGE 4 - GEN 1", else the date */
-static void pet_list_entry(const char *file, uint16_t *thumb, ListPic *lp, time_t *t, char *sub, size_t subn)
+/* (2026-12-21, owner: three-line rows in every game list) sub = "LINE 2\nLINE 3\tRIGHT":
+ * with the pet's name known: "POMPOTCHI\nAGE 1 - GEN 2\tTODAY"; with only its age: "LAST PLAYED DEC 13\nAGE 4 - GEN 1";
+ * nothing known: "NOT PLAYED YET\n". age = the .age file's first 24 bytes (NULL: none) */
+static void pet_sub_build(time_t t, const uint8_t *age, char *sub, size_t subn)
+{
+    char pl[32]; played_text(t, pl, sizeof pl);
+    snprintf(sub, subn, "%s\n", pl);
+    if (!t || !age || memcmp(age, "PAG1", 4)) return;
+    char ag[20], ds[16];
+    if (age[5] != 255) snprintf(ag, sizeof ag, "AGE %u - GEN %u", age[4], age[5]);
+    else snprintf(ag, sizeof ag, "AGE %u", age[4]);
+    if (age[8]) { char nm[17]; memcpy(nm, age + 8, 16); nm[16] = 0; played_short(t, ds, sizeof ds); snprintf(sub, subn, "%s\n%s\t%s", nm, ag, ds); }
+    else snprintf(sub, subn, "%s\n%s", pl, ag);
+}
+/* One game's list entry (2026-12-15: shared by COLOUR TMGC and CLASSIC TMGC): its pet picture (thumb = 64x64 panel
+ * pixels at most), when it was last played (its save's date) and its .age bytes (age[24] = 1 when read) */
+static void pet_list_entry(const char *file, uint16_t *thumb, ListPic *lp, time_t *t, uint8_t age[25])
 {
     enum { TW = PIC_TALL_W, TH = PIC_TALL_H };     /* (as big as a tall row's cell; the thumb buffer holds the pet's own pixels) */
     static PetPic *pp;
     if (!pp) pp = heap_caps_malloc(sizeof(PetPic), MALLOC_CAP_SPIRAM);
-    lp->px = NULL; *t = 0;
+    lp->px = NULL; *t = 0; memset(age, 0, 25);
     int tw, th;
     {   char path[160]; struct stat st; save_path(path, sizeof path, file, ".sav");
         if (stat(path, &st) == 0) *t = st.st_mtime;   }
@@ -9827,39 +9843,110 @@ static void pet_list_entry(const char *file, uint16_t *thumb, ListPic *lp, time_
         pet_thumb(pp, TW, TH, thumb, &tw, &th);
         *lp = (ListPic){ thumb, pp->w, pp->h, (uint8_t)tw, (uint8_t)th };
     }
-    /* (2026-12-21, owner: three-line rows in every game list) sub = "LINE 2\nLINE 3\tRIGHT":
-     * with the pet's name known: "POMPOTCHI\nAGE 1 - GEN 2\tTODAY"; with only its age: "LAST PLAYED DEC 13\nAGE 4 - GEN 1";
-     * nothing known: "NOT PLAYED YET\n" */
-    char pl[32]; played_text(*t, pl, sizeof pl);
-    snprintf(sub, subn, "%s\n", pl);
     if (*t) {
-        char path[160]; uint8_t b[25] = { 0 };
-        save_path(path, sizeof path, file, ".age");
+        char path[160]; save_path(path, sizeof path, file, ".age");
         FILE *f = fopen(path, "rb");
-        if (f) {
-            if (fread(b, 1, 24, f) >= 8 && !memcmp(b, "PAG1", 4)) {
-                char ag[20], ds[16];
-                if (b[5] != 255) snprintf(ag, sizeof ag, "AGE %u - GEN %u", b[4], b[5]);
-                else snprintf(ag, sizeof ag, "AGE %u", b[4]);
-                if (b[8]) { played_short(*t, ds, sizeof ds); snprintf(sub, subn, "%.16s\n%s\t%s", (char *)b + 8, ag, ds); }
-                else snprintf(sub, subn, "%s\n%s", pl, ag);
-            }
-            fclose(f);
-        }
+        if (f) { if (fread(age, 1, 24, f) >= 8 && !memcmp(age, "PAG1", 4)) age[24] = 1; fclose(f); }
     }
 }
 /* (2026-12-22, owner: game lists slow to open with many ROMs - ~35 ms of SD card reads per game, 2 s for 57) each game's
  * list entry is kept in memory and read again only when it may have changed: the game just played (pet_cache_forget),
- * after FILE TRANSFER / a card put in, a new day (PLAYED TODAY) or a menu look change (pet_cache_clear). Pictures are
- * kept at their own size (~2 KB a pet) instead of a fixed 512 KB buffer. */
-typedef struct { uint32_t key; time_t t; ListPic lp; char sub[64]; } PetEnt;
+ * after FILE TRANSFER / a card put in or a menu look change (pet_cache_clear). Pictures are kept at their own size
+ * (~2 KB a pet) instead of a fixed 512 KB buffer.
+ * (2026-12-22, owner: also fast on the first open after a restart) the entries are also kept on the SD card
+ * (saves/list_cache.bin). An entry from the card is used only while the game's .sav, .pet and .age files have the same
+ * size and date as when it was made (one listing of saves/ per check, not three file opens per game), and for a classic
+ * in DARK MODE only with the same menu colours (its pet is recoloured). The lines are made fresh each time, so
+ * TODAY / YESTERDAY move on by themselves. */
+typedef struct { uint32_t key; time_t t; ListPic lp; uint8_t age[25]; uint32_t st[6], look; bool checked; } PetEnt;
 #define PET_CACHE 160
+#define PET_DISK "/sdcard/saves/list_cache.bin"
 static EXT_RAM_BSS_ATTR PetEnt s_pe[PET_CACHE];
-static int s_pe_n, s_pe_day = -1;
-static void pet_cache_clear(void)
+static int s_pe_n;
+static bool s_pe_loaded, s_pe_dirty;
+typedef struct { uint32_t h, size, when; } SaveStamp;
+#define SAVE_STAMPS 768
+static EXT_RAM_BSS_ATTR SaveStamp s_sst[SAVE_STAMPS];
+static int s_sst_n = -1;                           /* -1: saves/ not listed yet (or changed since) */
+static void save_stamps_scan(void)
+{
+    s_sst_n = 0;
+    BYTE pd = bsp_sdcard ? ff_diskio_get_pdrv_card(bsp_sdcard) : 0xFF;
+    if (pd == 0xFF) return;
+    static EXT_RAM_BSS_ATTR FF_DIR fd; static EXT_RAM_BSS_ATTR FILINFO fi;
+    char fp[16]; snprintf(fp, sizeof fp, "%u:/saves", (unsigned)pd);
+    if (f_opendir(&fd, fp) != FR_OK) return;
+    while (s_sst_n < SAVE_STAMPS && f_readdir(&fd, &fi) == FR_OK && fi.fname[0]) {
+        if (fi.fattrib & AM_DIR) continue;
+        const size_t L = strlen(fi.fname);
+        if (L < 5 || (strcmp(fi.fname + L - 4, ".sav") && strcmp(fi.fname + L - 4, ".pet") && strcmp(fi.fname + L - 4, ".age"))) continue;
+        s_sst[s_sst_n++] = (SaveStamp){ rs_fnv((const uint8_t *)fi.fname, L), (uint32_t)fi.fsize, (uint32_t)fi.fdate << 16 | fi.ftime };
+    }
+    f_closedir(&fd);
+}
+static void pet_stamps(const char *file, uint32_t st[6])   /* size and date of the game's .sav, .pet, .age (0xFFFFFFFF: none) */
+{
+    static const char *const EXT[3] = { ".sav", ".pet", ".age" };
+    if (s_sst_n < 0) save_stamps_scan();
+    for (int k = 0; k < 3; k++) {
+        char path[160]; save_path(path, sizeof path, file, EXT[k]);
+        const char *nm = strrchr(path, '/') + 1;
+        const uint32_t h = rs_fnv((const uint8_t *)nm, strlen(nm));
+        st[2 * k] = st[2 * k + 1] = 0xFFFFFFFFu;
+        for (int i = 0; i < s_sst_n; i++) if (s_sst[i].h == h) { st[2 * k] = s_sst[i].size; st[2 * k + 1] = s_sst[i].when; break; }
+    }
+}
+static uint32_t pet_look(void) { return s_pet_classic && s_theme_dark ? (uint32_t)PAL[0] | (uint32_t)PAL[2] << 16 : 0; }
+static void pet_cache_load(void)                   /* the entries kept on the card, not yet checked */
+{
+    s_pe_loaded = true;
+    FILE *f = fopen(PET_DISK, "rb");
+    if (!f) return;
+    uint32_t hd[2];
+    if (fread(hd, 4, 2, f) == 2 && hd[0] == 0x31434C50u) {   /* "PLC1" */
+        for (uint32_t i = 0; i < hd[1] && s_pe_n < PET_CACHE; i++) {
+            PetEnt e = { 0 }; int64_t t; uint8_t wh[5];
+            if (fread(&e.key, 4, 1, f) != 1 || fread(&t, 8, 1, f) != 1 || fread(e.st, 4, 6, f) != 6 || fread(&e.look, 4, 1, f) != 1
+                || fread(e.age, 1, 25, f) != 25 || fread(wh, 1, 5, f) != 5) break;
+            e.t = (time_t)t;
+            if (wh[4]) {
+                const size_t bytes = (size_t)wh[0] * wh[1] * 2;
+                if (!bytes || bytes > 64 * 64 * 2) break;
+                uint16_t *px = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+                if (!px) break;
+                if (fread(px, 1, bytes, f) != bytes) { heap_caps_free(px); break; }
+                e.lp = (ListPic){ px, wh[0], wh[1], wh[2], wh[3] };
+            }
+            bool dup = false;
+            for (int j = 0; j < s_pe_n; j++) if (s_pe[j].key == e.key) dup = true;
+            if (dup) heap_caps_free((void *)e.lp.px); else s_pe[s_pe_n++] = e;
+        }
+    }
+    fclose(f);
+}
+static void pet_cache_save(void)                   /* after a list was read: write the entries if any changed */
+{
+    if (!s_pe_dirty || s_usb_drive) return;
+    s_pe_dirty = false;
+    FILE *f = fopen(PET_DISK ".tmp", "wb");
+    if (!f) return;
+    uint32_t hd[2] = { 0x31434C50u, (uint32_t)s_pe_n };
+    bool ok = fwrite(hd, 4, 2, f) == 2;
+    for (int i = 0; ok && i < s_pe_n; i++) {
+        const PetEnt *e = &s_pe[i]; const int64_t t = e->t;
+        const uint8_t wh[5] = { e->lp.w, e->lp.h, e->lp.dw, e->lp.dh, (uint8_t)(e->lp.px != NULL) };
+        ok = fwrite(&e->key, 4, 1, f) == 1 && fwrite(&t, 8, 1, f) == 1 && fwrite(e->st, 4, 6, f) == 6 && fwrite(&e->look, 4, 1, f) == 1
+             && fwrite(e->age, 1, 25, f) == 25 && fwrite(wh, 1, 5, f) == 5
+             && (!e->lp.px || fwrite(e->lp.px, 2, (size_t)e->lp.w * e->lp.h, f) == (size_t)e->lp.w * e->lp.h);
+    }
+    if (fclose(f) != 0) ok = false;
+    if (ok) { remove(PET_DISK); ok = rename(PET_DISK ".tmp", PET_DISK) == 0; }
+    if (!ok) { remove(PET_DISK ".tmp"); ESP_LOGW(TAG, "Game list: could not keep it on the SD card"); }
+}
+static void pet_cache_clear(void)                  /* (the card's entries are read again and checked) */
 {
     for (int i = 0; i < s_pe_n; i++) heap_caps_free((void *)s_pe[i].lp.px);
-    s_pe_n = 0;
+    s_pe_n = 0; s_pe_loaded = false; s_sst_n = -1;
 }
 static void pet_cache_forget(const char *file)
 {
@@ -9868,24 +9955,41 @@ static void pet_cache_forget(const char *file)
         heap_caps_free((void *)s_pe[i].lp.px);
         s_pe[i--] = s_pe[--s_pe_n];
     }
+    s_sst_n = -1; s_pe_dirty = true;               /* (its files have changed: list saves/ again) */
 }
 static void pet_cached_entry(const char *file, ListPic *lp, time_t *t, char *sub, size_t subn)
 {
-    {   time_t now = time(NULL); struct tm tm; localtime_r(&now, &tm);
-        if (tm.tm_yday != s_pe_day) { pet_cache_clear(); s_pe_day = tm.tm_yday; }   }   /* (TODAY / YESTERDAY move on) */
+    if (!s_pe_loaded) pet_cache_load();
     const uint32_t k = rs_fnv((const uint8_t *)file, strlen(file)) ^ (s_pet_classic ? 0x5a5a5a5au : 0);
     for (int i = 0; i < s_pe_n; i++) if (s_pe[i].key == k) {
-        *lp = s_pe[i].lp; *t = s_pe[i].t; snprintf(sub, subn, "%s", s_pe[i].sub); return;
+        PetEnt *e = &s_pe[i];
+        if (!e->checked) {                         /* (from the card: still the same files?) */
+            uint32_t st[6]; pet_stamps(file, st);
+            if (memcmp(st, e->st, sizeof st) || e->look != pet_look()) {
+                heap_caps_free((void *)e->lp.px); s_pe[i] = s_pe[--s_pe_n]; s_pe_dirty = true; break;
+            }
+            e->checked = true;
+        }
+        *lp = e->lp; *t = e->t; pet_sub_build(e->t, e->age[24] ? e->age : NULL, sub, subn); return;
     }
     static uint16_t *tmp;                          /* one 64x64 picture while reading */
     if (!tmp) tmp = heap_caps_malloc(64 * 64 * 2, MALLOC_CAP_SPIRAM);
-    pet_list_entry(file, tmp, lp, t, sub, subn);
+    uint8_t age[25];
+    pet_list_entry(file, tmp, lp, t, age);
+    pet_sub_build(*t, age[24] ? age : NULL, sub, subn);
     if (lp->px) {                                  /* keep the pet's own pixels at their size */
         const size_t bytes = (size_t)lp->w * lp->h * 2;
         uint16_t *own = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
         if (own) { memcpy(own, lp->px, bytes); lp->px = own; } else lp->px = NULL;
     }
-    if (s_pe_n < PET_CACHE) { PetEnt *e = &s_pe[s_pe_n++]; e->key = k; e->t = *t; e->lp = *lp; snprintf(e->sub, sizeof e->sub, "%s", sub); }
+    int slot = s_pe_n < PET_CACHE ? s_pe_n++ : -1;
+    for (int i = 0; slot < 0 && i < s_pe_n; i++)   /* (full: replace one not looked at this time - another list's, or a game gone) */
+        if (!s_pe[i].checked) { heap_caps_free((void *)s_pe[i].lp.px); slot = i; }
+    if (slot >= 0) {
+        PetEnt *e = &s_pe[slot]; memset(e, 0, sizeof *e);
+        e->key = k; e->t = *t; e->lp = *lp; memcpy(e->age, age, 25); e->look = pet_look(); e->checked = true;
+        pet_stamps(file, e->st); s_pe_dirty = true;
+    }
     else heap_caps_free((void *)lp->px), lp->px = NULL;   /* (cache full: not kept - shown as the egg) */
 }
 static void rom_pets_load(ListPic *rpic, time_t *rtime, int cdigi)   /* each ROM's pet picture and when its game was last played
@@ -9897,6 +10001,7 @@ static void rom_pets_load(ListPic *rpic, time_t *rtime, int cdigi)   /* each ROM
         pet_cached_entry(s_rom_file[i], &rpic[i], &rtime[i], s_rom_sub[i], sizeof s_rom_sub[i]);
         if (rom_info(s_rom_file[i])->unsupported) snprintf(s_rom_sub[i], sizeof s_rom_sub[i], "UNKNOWN FILE\n");
     }
+    pet_cache_save();
 }
 static void list_char(unsigned c, int x, int y)      /* the game's own picture of a character, its 4 shades -> ours */
 {
@@ -11577,6 +11682,7 @@ static void classic_menu(int grp)
         s_pet_classic = true;
         for (int i = 0; i < n; i++) pet_cached_entry(roms[i].file, &cpic[i], &ctm[i], csub[i], sizeof csub[i]);
         s_pet_classic = false;
+        pet_cache_save();
         /* top list: a game, or a family row "P1  4 >" where its first member would be (picture and line of the
          * member played last), as COLOUR TMGC */
         static EXT_RAM_BSS_ATTR int kind[64]; static EXT_RAM_BSS_ATTR ListPic lpic[64]; int m = 0;
