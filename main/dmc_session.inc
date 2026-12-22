@@ -453,41 +453,68 @@ static bool dc_gap(int x,int y)
  * them at 3x); the right-hand bar in blue (red and blue swapped). Not found: our own heart. */
 static uint16_t dc_heart[2][64];                 /* [0] empty, [1] full; 0x07e0 = see-through */
 static bool dc_heart_rom;
+/* A cartridge block: from memory if the core holds it, else read from the file (cartridges bigger than the free PSRAM
+ * stream some blocks; Godzilla PenC kept its hearts in one of those) */
+static FILE *dc_cart_f;
+static const uint8_t *dc_cart_block(Dmc *d, unsigned blk, uint8_t *scratch)
+{
+    const uint8_t *b = dmc_rom_block(d, blk);
+    if (b || !dc_cart_f || !scratch) return b;
+    if (fseek(dc_cart_f, (long)blk * 65536L, SEEK_SET) != 0 || fread(scratch, 1, 65536, dc_cart_f) != 65536) return NULL;
+    return scratch;
+}
 static bool dc_rom_bytes(Dmc *d, uint32_t off, uint8_t *out, uint32_t n)
 {
     while (n) {
         const uint8_t *b = dmc_rom_block(d, off >> 16);
-        if (!b) return false;
         uint32_t k = 65536 - (off & 0xffff); if (k > n) k = n;
-        memcpy(out, b + (off & 0xffff), k); out += k; off += k; n -= k;
+        if (b) memcpy(out, b + (off & 0xffff), k);
+        else if (!dc_cart_f || fseek(dc_cart_f, (long)off, SEEK_SET) != 0 || fread(out, 1, k, dc_cart_f) != k) return false;
+        out += k; off += k; n -= k;
     }
     return true;
 }
-static void dc_find_hearts(Dmc *d)
+static bool dc_hearts_at(Dmc *d, uint32_t full)  /* the two tiles at full (full heart) and full - 1152 (empty), checked */
+{
+    static EXT_RAM_BSS_ATTR uint8_t tile[2][1152];
+    if (full < 1152) return false;
+    if (!dc_rom_bytes(d, full, tile[1], 1152) || cls_fnv_add(0x811c9dc5u, tile[1], 1152) != 0x5b30af80u) return false;
+    if (!dc_rom_bytes(d, full - 1152, tile[0], 1152) || cls_fnv_add(0x811c9dc5u, tile[0], 1152) != 0x13cbeb96u) return false;
+    for (int k = 0; k < 2; k++)
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++) {
+                const int o = ((y * 3 + 1) * 24 + x * 3 + 1) * 2;
+                dc_heart[k][y * 8 + x] = (uint16_t)(tile[k][o] | tile[k][o + 1] << 8);
+            }
+    return true;
+}
+static void dc_find_hearts(Dmc *d, const char *path, const char *file)
 {
     const int64_t t0 = esp_timer_get_time();
     dc_heart_rom = false;
-    static EXT_RAM_BSS_ATTR uint8_t tile[2][1152];
-    for (unsigned blk = 0; blk < 128 && !dc_heart_rom; blk++) {
-        const uint8_t *b = dmc_rom_block(d, blk);
-        if (!b) continue;
-        for (uint32_t i = 0; i + 1 < 65536; i += 2) {
-            if (b[i] != 0x16 || b[i + 1] != 0xed) continue;
-            const uint32_t at = blk * 65536u + i;
-            if (at < 246 + 1152) continue;
-            const uint32_t full = at - 246, empty = full - 1152;
-            if (!dc_rom_bytes(d, full, tile[1], 1152) || cls_fnv_add(0x811c9dc5u, tile[1], 1152) != 0x5b30af80u) continue;
-            if (!dc_rom_bytes(d, empty, tile[0], 1152) || cls_fnv_add(0x811c9dc5u, tile[0], 1152) != 0x13cbeb96u) continue;
-            for (int k = 0; k < 2; k++)
-                for (int y = 0; y < 8; y++)
-                    for (int x = 0; x < 8; x++) {
-                        const int o = ((y * 3 + 1) * 24 + x * 3 + 1) * 2;
-                        dc_heart[k][y * 8 + x] = (uint16_t)(tile[k][o] | tile[k][o + 1] << 8);
+    dc_cart_f = fopen(path, "rb");
+    char key[12]; snprintf(key, sizeof key, "h%08lx", (unsigned long)rs_fnv((const uint8_t *)file, strlen(file)));
+    nvs_handle_t h; uint32_t at = 0; bool cached = false;
+    if (nvs_open("dmc", NVS_READWRITE, &h) == ESP_OK) {
+        cached = nvs_get_u32(h, key, &at) == ESP_OK;
+        if (cached && at && dc_hearts_at(d, at)) dc_heart_rom = true;   /* (remembered: only the two tiles are read) */
+        else if (!cached || at) {
+            uint8_t *scratch = heap_caps_malloc(65536, MALLOC_CAP_SPIRAM);
+            at = 0;
+            for (unsigned blk = 0; blk < 128 && !dc_heart_rom; blk++) {
+                const uint8_t *b = dc_cart_block(d, blk, scratch);
+                if (!b) continue;
+                for (uint32_t i = 0; i + 1 < 65536; i += 2)
+                    if (b[i] == 0x16 && b[i + 1] == 0xed && blk * 65536u + i >= 246 && dc_hearts_at(d, blk * 65536u + i - 246)) {
+                        at = blk * 65536u + i - 246; dc_heart_rom = true; break;
                     }
-            dc_heart_rom = true;
-            break;
+            }
+            heap_caps_free(scratch);
+            nvs_set_u32(h, key, at); nvs_commit(h);   /* (0 = this cartridge has none: not searched again) */
         }
+        nvs_close(h);
     }
+    if (dc_cart_f) { fclose(dc_cart_f); dc_cart_f = NULL; }
     ESP_LOGI(TAG, "[DMC] status-bar hearts %s (%lld ms)", dc_heart_rom ? "from the cartridge" : "not found: our own", (long long)((esp_timer_get_time() - t0) / 1000));
 }
 static uint16_t dc_blue(uint16_t c) { return (uint16_t)((c & 0x07e0) | (c >> 11) | (c << 11)); }
@@ -959,7 +986,7 @@ static void dmc_session(const char *filename)
     if (r == DMC_OK) r = dmc_resume(d, save);
     loading_finish();
     if (r != DMC_OK) { skin_shell_free();dmc_close(d); dc_error(r, pen); return; }
-    dc_find_hearts(d);
+    dc_find_hearts(d, path, filename);
     ESP_LOGI(TAG, "[DMC] %s, %u resident blocks, %u KiB PSRAM free", filename,
              (unsigned)dmc_pages(d), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)/1024));
     dc_release_keys();
