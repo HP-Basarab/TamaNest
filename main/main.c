@@ -425,6 +425,8 @@ static volatile bool s_chime_req;                  /* play the Tamagotchi "selec
 #define IC_CANCEL "\xa1"
 #define IC_BACK "\xa2"
 #define IC_DIGI "\xa3"      /* CLASSIC DIGIMON: a little horned monster (2026-12-22, our own drawing) */
+#define IC_CDIGI "\xa4"     /* COLOUR DIGIMON: big-eyed monster (2026-12-22, for now) */
+#define IC_OTHER "\xa5"     /* CLASSIC OTHER: four squares (2026-12-22) */
 #define IC_NFC "\x95"        /* quick menu > GAME > BUMP (4U / 4U+): contactless waves (2026-12-19) */
 #define IC_MOON "\x94"       /* SETTINGS > MENUS > DARK MODE: a crescent moon (2026-12-18) */
 #define IC_CHILD "\x93"      /* a setting that belongs to the one above (INTENSITY under LCD EFFECT): a down-right arrow (2026-12-15) */
@@ -904,7 +906,7 @@ static int s_clip_l = 0, s_clip_r = VL;           /* text is drawn only in these
 static void vlcd_text(int x, int y, const char *s, uint8_t c)
 {
     /* little icons for menu items (8x8), as control characters - see the IC_ names (2026-11-22) */
-    static const uint8_t ICONS[66][8] = {
+    static const uint8_t ICONS[68][8] = {
         { 0x18, 0x7E, 0x66, 0xC3, 0xC3, 0x66, 0x7E, 0x18 },   /* \x01 cog: ring with teeth, round hole */
         { 0x3C, 0x42, 0xBD, 0xA5, 0xBD, 0x81, 0x5A, 0x3C },   /* \x02 egg with a screen and a button */
         { 0x18, 0x42, 0x3C, 0xBD, 0xBD, 0x3C, 0x42, 0x18 },   /* \x03 brightness: sun */
@@ -971,11 +973,13 @@ static void vlcd_text(int x, int y, const char *s, uint8_t c)
         { 0xC3, 0xE7, 0x7E, 0x3C, 0x3C, 0x7E, 0xE7, 0xC3 },   /* \xa1 CANCEL: cross */
         { 0x10, 0x30, 0x7F, 0xFF, 0x7F, 0x30, 0x10, 0x00 },   /* \xa2 BACK: left arrow */
         { 0x81, 0xC3, 0x7E, 0xFF, 0xDB, 0xFF, 0x7E, 0x24 },   /* \xa3 CLASSIC DIGIMON: horned monster */
+        { 0x81, 0xC3, 0x7E, 0x99, 0x99, 0xFF, 0x5A, 0x24 },   /* \xa4 COLOUR DIGIMON: big-eyed monster (2026-12-22, D3, for now) */
+        { 0xEE, 0xEE, 0xEE, 0x00, 0xEE, 0xEE, 0xEE, 0x00 },   /* \xa5 CLASSIC OTHER: four squares (2026-12-22, O2) */
     };
     for (; *s; s++, x += 8) {
         unsigned ch = (unsigned char)*s;
         const uint8_t *g;
-        int ic = ch >= 1 && ch < 10 ? (int)ch - 1 : ch >= 11 && ch < 13 ? (int)ch - 2 : ch >= 14 && ch < 32 ? (int)ch - 3 : ch == 127 ? 29 : ch == 128 ? 30 : ch == 129 ? 31 : ch == 130 ? 32 : ch == 131 ? 33 : ch == 132 ? 34 : ch == 133 ? 35 : ch >= 134 && ch <= 163 ? (int)ch - 98 : -1;   /* (extend the end when an icon is added) */
+        int ic = ch >= 1 && ch < 10 ? (int)ch - 1 : ch >= 11 && ch < 13 ? (int)ch - 2 : ch >= 14 && ch < 32 ? (int)ch - 3 : ch == 127 ? 29 : ch == 128 ? 30 : ch == 129 ? 31 : ch == 130 ? 32 : ch == 131 ? 33 : ch == 132 ? 34 : ch == 133 ? 35 : ch >= 134 && ch <= 165 ? (int)ch - 98 : -1;   /* (extend the end when an icon is added) */
         if (ic >= 0 && ic < (int)(sizeof ICONS / sizeof ICONS[0])) g = ICONS[ic];
         else { if (ch < 32 || ch > 127) ch = '?'; g = font_menu[ch - 32]; }
         for (int r = 0; r < 8; r++)
@@ -11375,7 +11379,7 @@ static void classic_menu(int grp)
         for (int i = 0; i < n; i++) if (cls_group(roms[i].ci) == grp) { if (k != i) roms[k] = roms[i]; k++; }
         n = k;
     }
-    const char *const TITLE = digi ? IC_DIGI " CLASSIC DIGIMON" : grp == 2 ? IC_CLASSIC " CLASSIC OTHER" : IC_CLASSIC " CLASSIC TMGC";
+    const char *const TITLE = digi ? IC_DIGI " CLASSIC DIGIMON" : grp == 2 ? IC_OTHER " CLASSIC OTHER" : IC_CLASSIC " CLASSIC TMGC";
     ESP_LOGI(TAG, "Found %d classic %s ROM(s)", n, digi ? "Digimon" : grp == 2 ? "other" : "Tamagotchi");
     if (!n) {
         static const char *const L[] = { "NO CLASSIC ROMS FOUND.", "", "PUT THEM IN THE SD CARD'S", "ROMS FOLDER (OR", "ROMS/CLASSIC)." };
@@ -11454,7 +11458,7 @@ static void classic_menu(int grp)
         }
         if (g < 0) {                                   /* a family: its games in a sub-list */
             const int f = -g - 1;
-            char title[32]; snprintf(title, sizeof title, "%s %s", digi ? IC_DIGI : IC_CLASSIC, cbase[f]);
+            char title[32]; snprintf(title, sizeof title, "%s %s", digi ? IC_DIGI : grp == 2 ? IC_OTHER : IC_CLASSIC, cbase[f]);
             static int sub_sel; static EXT_RAM_BSS_ATTR const char *si[64], *sy[64]; static EXT_RAM_BSS_ATTR int sk[64]; static EXT_RAM_BSS_ATTR ListPic sp[64];
             static EXT_RAM_BSS_ATTR char stwo[64][96];
             static int sub_of = -1; if (sub_of != f + 1000 * digi) { sub_of = f + 1000 * digi; sub_sel = 0; }
@@ -16104,9 +16108,9 @@ static void ui_task(void *arg)
         static char sub[8][24];                        /* items that open a list: ">" at the right edge */
         list_item(sub[0], sizeof sub[0], "\x02 COLOUR TMGC", ">");
         list_item(sub[1], sizeof sub[1], IC_CLASSIC " CLASSIC TMGC", ">");   /* (2026-12-06) */
-        list_item(sub[2], sizeof sub[2], IC_DIGI " COLOUR DIGIMON", ">");    /* (owner 2026-12-22: Digimon Color, Pendulum Color) */
+        list_item(sub[2], sizeof sub[2], IC_CDIGI " COLOUR DIGIMON", ">");    /* (owner 2026-12-22: Digimon Color, Pendulum Color) */
         list_item(sub[3], sizeof sub[3], IC_DIGI " CLASSIC DIGIMON", ">");   /* (owner 2026-12-22) */
-        list_item(sub[4], sizeof sub[4], IC_CLASSIC " CLASSIC OTHER", ">");  /* (owner 2026-12-22: the Pokemon games) */
+        list_item(sub[4], sizeof sub[4], IC_OTHER " CLASSIC OTHER", ">");  /* (owner 2026-12-22: the Pokemon games) */
         list_item(sub[5], sizeof sub[5], "\x01 SETTINGS", ">");
         list_item(sub[6], sizeof sub[6], IC_CAMERA " SCREENSHOTS", ">");   /* (owner 2026-12-22) */
         list_item(sub[7], sizeof sub[7], IC_XFER " FILE TRANSFER", ">");
@@ -16199,7 +16203,7 @@ static void ui_task(void *arg)
             }
             if (rom_sel >= n) rom_sel = 0;
             s_list_right = years; s_list_pics = lpic; s_list_rows = 5; s_list_three = true;
-            int r = run_list(cdigi ? IC_DIGI " COLOUR DIGIMON" : "\x02 COLOUR TMGC", items, n, rom_sel);
+            int r = run_list(cdigi ? IC_CDIGI " COLOUR DIGIMON" : "\x02 COLOUR TMGC", items, n, rom_sel);
             s_list_right = NULL; s_list_pics = NULL; s_list_rows = 0; s_list_three = false;
             if (r < 0) break;                       /* C: back to categories */
             rom_sel = rom_sel_c[cdigi] = r;
@@ -16210,7 +16214,7 @@ static void ui_task(void *arg)
                 continue;
             }
             RomModel b = (RomModel)(-kind[r] - 1);   /* family sub-list: its ROMs in the same order */
-            char title[24]; snprintf(title, sizeof title, "\x02 %s", MODEL_INFO[b].name);
+            char title[24]; snprintf(title, sizeof title, "%s %s", cdigi ? IC_CDIGI : "\x02", MODEL_INFO[b].name);
             int sub_sel = 0;
             while (1) {
                 static EXT_RAM_BSS_ATTR const char *si[MAX_ROMS], *sy[MAX_ROMS]; static EXT_RAM_BSS_ATTR int sk[MAX_ROMS]; static EXT_RAM_BSS_ATTR ListPic sp[MAX_ROMS]; int sn = 0;
