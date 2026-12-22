@@ -517,7 +517,16 @@ static void dc_find_hearts(Dmc *d, const char *path, const char *file)
     if (dc_cart_f) { fclose(dc_cart_f); dc_cart_f = NULL; }
     ESP_LOGI(TAG, "[DMC] status-bar hearts %s (%lld ms)", dc_heart_rom ? "from the cartridge" : "not found: our own", (long long)((esp_timer_get_time() - t0) / 1000));
 }
-static uint16_t dc_blue(uint16_t c) { return (uint16_t)((c & 0x07e0) | (c >> 11) | (c << 11)); }
+/* (2026-12-22, owner: the right hearts looked purple) the cartridge's red heart turned sky blue (like our own drawing's
+ * 0x359f): its redness becomes blue with some green, its whites stay white, dark reds become dark blues */
+static uint16_t dc_blue(uint16_t c)
+{
+    const int r = c >> 11, g = ((c >> 5) & 63) / 2, b = c & 31;
+    const int lo = r < g ? (r < b ? r : b) : (g < b ? g : b), hi = r > lo ? r - lo : 0;
+    if (!hi) return c;                          /* (greys and whites unchanged) */
+    const int R = lo + hi / 5, G = lo + hi * 7 / 10, B = lo + hi;
+    return (uint16_t)(((R > 31 ? 31 : R) << 11) | ((G > 31 ? 31 : G) * 2 << 5) | (B > 31 ? 31 : B));
+}
 static void dc_bars(void)
 {
     if(!s_bars_on || dc_zoom==5)return;
