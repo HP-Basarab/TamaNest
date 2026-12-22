@@ -365,8 +365,8 @@ static void dc_display_menu(void)
         items[count]=sat;ids[count++]=DC_OPT_SAT;
         items[count]=btn;ids[count++]=DC_OPT_BUTTONS;
         if(sel>=count)sel=count-1;
-        dc_show_sample=true;
-        sel=run_list(IC_SCREEN " DISPLAY",items,count,sel);
+        /* (owner 2026-12-22) no preview under the list: it covered the options */
+        sel=run_list(IC_SCREEN " PICTURE",items,count,sel);
         dc_show_sample=false;
         if(sel<0)return;
         switch(ids[sel]){
