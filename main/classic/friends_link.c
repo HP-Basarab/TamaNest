@@ -18,6 +18,7 @@
 #include "t7/friends_v8_selector.h"
 #include "t7/friends_v8_disk.h"
 #include "t7/friends_v8_peer_disk.h"
+#include "t7/friends_v8_legacy.h"
 #include "t7/friends_v8_policy.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -369,13 +370,24 @@ bool fl_recover(uint32_t save_crc)
     mkdir("/sdcard/saves", 0777); mkdir(FL_DIR, 0777);
     const bool ok = apply_pending(&id, save_crc);
     static EXT_RAM_BSS_ATTR fs_disk dk; static EXT_RAM_BSS_ATTR fs_journal next;
-    if (fs_disk_open(&dk, FL_DIR, &id) && fs_journal_reconcile(&next, &dk.journal, &list) && next.sequence != dk.journal.sequence)
-        fs_disk_commit(&dk, FL_DIR, &next);                       /* (the journal follows the game's own friend list) */
+    if (fs_disk_open(&dk, FL_DIR, &id)) {
+        /* (Rurounik DigiNOW2.4) up to now the player's profile was read from the wrong bytes (name[1..7] + the evolving
+         * character), so a new form looked like a new player: bring over the partners kept under the older profiles.
+         * Our staged changes carry sequence 1 and the save's CRC (pend_write). Old files are only read. */
+        if (!fv8_import_legacy(&dk, FL_DIR, &list, 1, save_crc)) ESP_LOGW(TAG, "Friends link: older partner files not fully brought over (kept)");
+        if (fs_journal_reconcile(&next, &dk.journal, &list) && next.sequence != dk.journal.sequence)
+            fs_disk_commit(&dk, FL_DIR, &next);                   /* (the journal follows the game's own friend list) */
+    }
     return ok;
 }
 /* FL_SAVE: write(crc) writes the save (main.c save_write_snap); returns false on an error (phase FL_ERROR) */
 bool fl_ui_save(uint32_t save_crc, bool (*write)(void))
 {
+    if (!d.applied && !d.checkpoint_valid) {   /* (Rurounik DigiNOW2.4) a link cancelled before anything changed: nothing to save */
+        ESP_LOGI(TAG, "Friends link: cancelled before any change (operation %02x) - nothing saved", d.op);
+        d.phase = FL_IDLE;
+        return true;
+    }
     bool ok = d.checkpoint_valid, staged = false;
     if (ok && d.applied && d.peer_open && fv8_find(&d.checkpoint_roster, &d.peer.state.peer) >= 0) {
         fp_state *next = &d.peer_work; *next = d.peer.state; bool changed = false;
