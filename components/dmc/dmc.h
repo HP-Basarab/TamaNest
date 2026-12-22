@@ -12,6 +12,9 @@ typedef enum {
     DMC_OK, DMC_NOMEM, DMC_BIOS, DMC_IMAGE, DMC_IO, DMC_BAD_SAVE, DMC_CORE
 } DmcResult;
 enum { DMC_WIDTH=96, DMC_HEIGHT=96, DMC_PITCH=128, DMC_LCD_TOP=18 };
+/* TamaNest 2026-12-22: the fan-made Ver.6 starts like Ver.1; the launcher passes this fingerprint for it
+ * (its 64 KiB block 0x1a hashes to DMC_V6_BLOCK1A). */
+enum { DMC_FP_V1 = 0xc0f1c9a2u, DMC_FP_V6 = 0xd6c00006u, DMC_V6_BLOCK1A = 0xbfbd2e71u };
 /* FNV-1a of the first 64 KiB provided by the launcher's ROM index. */
 const char *dmc_title(uint32_t fingerprint);
 /* True for the Pendulum Color cartridges using mask ROM 231024A. */
@@ -41,6 +44,8 @@ DmcPins dmc_pins(const Dmc *d);
 bool dmc_contact_read(const Dmc *d, uint8_t service, uint8_t bytes[DMC_PACKET]);
 bool dmc_contact_write(Dmc *d, uint8_t service, const uint8_t bytes[DMC_PACKET]);
 bool dmc_header(uint32_t first_word, size_t size);
+/* TamaNest 2026-12-22: true when the cartridge file is patched (e.g. an English translation), not a clean or played dump. */
+bool dmc_modified(const Dmc *d);
 DmcResult dmc_open(Dmc **out, const char *image, const char *bios,
                    uint32_t fingerprint, void *(*allocate)(size_t), void (*release)(void *));
 void dmc_close(Dmc *d);

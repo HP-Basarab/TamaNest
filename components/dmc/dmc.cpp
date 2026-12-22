@@ -43,7 +43,29 @@ constexpr Edition editions[] = {
 constexpr uint32_t penc_bios_hash=0xec200594u;
 constexpr uint32_t initial=2166136261u, bios_hash=0x49cacad7u;
 constexpr size_t block_size=65536;
+/* (TamaNest 2026-12-22) players' cartridge dumps keep their own saved pet in the last 16 KiB (SparseRom::first..total),
+ * so their whole-file hash never matched a clean dump ("CHECK 8 MB FILE"). Hash of everything BEFORE that save area,
+ * per edition, from the clean dumps; a file whose code and pictures match loads with its own save area. */
+struct Body { uint32_t prefix, body; };
+constexpr Body bodies[] = {
+    {0xc0f1c9a2,0xf24258dd},{0xe05f1c5c,0x37fb8591},{0x868e0002,0x38f7747e},{0xe42b880b,0xd1f24a91},
+    {0xc2b6a9ab,0xd8436ff4},{0x2e3ac192,0xcaf6d920},{0x7ec74954,0xaa6c077a},{0x9cdb84c2,0xdd01e364},
+    {0x2f8d8e2f,0xd1beda64},{0x9d67ab38,0x2c43e6d7},{0x7eb0e6e3,0x81ddfbff},{0xd6171aa0,0x3f8faced},
+    {0x0588b694,0x3c50bbac},{0xd475afad,0x7d80caed},{0x004b3989,0xde03ff4e},{0x8b67f6fb,0x36f1f32b},
+    {0x271af257,0xb46f3f68},
+};
+uint32_t body_hash(uint32_t prefix) {
+    for(const auto &b: bodies) if(b.prefix==prefix) return b.body;
+    return 0;
+}
+/* (TamaNest 2026-12-22) English patches: V3's patch also changes 8 bytes in the first block (0x8836, a table well away
+ * from the ABC handlers), so its start fingerprint differs; tested on the Mac core like the other patched versions. */
+/* The fan-made Ver.6 is built on Ver.1 and keeps its start, so TamaNest tells it apart by its block 0x1a
+ * (main.c rom_identify) and passes DMC_FP_V6; it runs with Ver.1's addresses under its own name. */
+struct Alias { uint32_t fp, edition; const char *title; };
+constexpr Alias aliases[] = { {0x685e8449,0x868e0002,nullptr}, {DMC_FP_V6,0xc0f1c9a2,"DMC VER.6"} };
 const Edition *lookup(uint32_t fp) {
+    for(const auto &a: aliases) if(a.fp==fp) fp=a.edition;
     for(const auto &e: editions) if(e.prefix==fp) return &e;
     return nullptr;
 }
@@ -90,6 +112,7 @@ struct Dmc {
     uint32_t settings_us; // transient key pulse, never part of a checkpoint
     // UI metadata only. Never change the version 1 checkpoint layout.
     uint32_t pet_addr;
+    bool modified=false;   // TamaNest 2026-12-22: the file is a patched cartridge (not a clean or played dump)
     uint16_t pet_species;
     bool pet_flip;
 
@@ -110,12 +133,13 @@ struct Dmc {
         if(!f) return DMC_IO;
         auto buf=rom.scratch;
         bool streaming=false;
-        uint32_t digest=initial;
+        uint32_t digest=initial, body=0;
         DmcResult r=DMC_OK;
         for(unsigned i=0;i<128;i++) {
             if(std::fread(buf,1,block_size,f)!=block_size) {r=DMC_IO; break;}
             uint8_t used=0;
             for(size_t j=0;j<block_size;++j) {
+                if(i==127 && j==SparseRom::first-127u*block_size) body=digest;   // (TamaNest) hash so far = before the save area
                 digest=(digest ^ buf[j])*16777619u;
                 used|=buf[j];
             }
@@ -132,7 +156,12 @@ struct Dmc {
                 }
             }
         }
-        if(r==DMC_OK && ((digest!=ed->image && (!ed->clean || digest!=ed->clean)) || std::fgetc(f)!=EOF || std::ferror(f))) r=DMC_IMAGE;
+        const bool same_body=body && body==body_hash(ed->prefix);   // (TamaNest) a played cartridge: only its save area differs
+        /* (TamaNest 2026-12-22) a translation patch rewrites text and pictures (V1-V6 English patches: blocks 0x08-0x2c), so
+         * neither hash matches; the version is known from the start of the file, so it runs as a modified cartridge.
+         * A short or longer file is still refused. */
+        modified=digest!=ed->image && (!ed->clean || digest!=ed->clean) && !same_body;
+        if(r==DMC_OK && (std::fgetc(f)!=EOF || std::ferror(f))) r=DMC_IMAGE;
         if(streaming) rom.file=f;
         else {std::fclose(f);release(rom.scratch);rom.scratch=nullptr;}
         if(r!=DMC_OK) return r;
@@ -268,7 +297,9 @@ bool dmc_contact_write(Dmc *d,uint8_t service,const uint8_t *bytes) {
 bool dmc_header(uint32_t v0,size_t size) {
     return size==SparseRom::total && (v0==0x0b08da88u || v0==0x2042da88u || v0==0xda889a90u);
 }
+bool dmc_modified(const Dmc *d) { return d && d->modified; }
 const char *dmc_title(uint32_t fp) {
+    for(const auto &a: aliases) if(a.fp==fp && a.title) return a.title;
     auto ed=lookup(fp);
     return ed ? ed->title : nullptr;
 }

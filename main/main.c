@@ -712,6 +712,19 @@ static void rom_idx_save(void)
     if (ok) { remove(ROM_IDX_PATH); rename(ROM_IDX_PATH ".tmp", ROM_IDX_PATH); } else remove(ROM_IDX_PATH ".tmp");
 }
 static void tool_msg(const char *title, const char *text, const uint8_t *pic);
+/* (2026-12-22) the fan-made Digimon Color Ver.6 keeps Ver.1's first 64 KB; its block 0x1a tells it apart */
+static bool buf_v6_check(FILE *f)
+{
+    uint8_t *b = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM);
+    if (!b) return false;
+    uint32_t h = 2166136261u; bool ok = fseek(f, 0x1A0000, SEEK_SET) == 0;
+    for (int k = 0; ok && k < 16; k++) {
+        if (fread(b, 1, 4096, f) != 4096) { ok = false; break; }
+        for (int j = 0; j < 4096; j++) h = (h ^ b[j]) * 16777619u;
+    }
+    free(b);
+    return ok && h == DMC_V6_BLOCK1A;
+}
 static void rom_identify(const char *file, RomInfo *ri)
 {
     memset(ri, 0, sizeof *ri);
@@ -724,6 +737,9 @@ static void rom_identify(const char *file, RomInfo *ri)
         if (s_ridx[i].key == key) { if (s_ridx[i].size == (uint32_t)st.st_size && s_ridx[i].mtime == (uint32_t)st.st_mtime) hit = i; break; }
     /* An older RIX1 entry knew the header but never hashed this CPU family. */
     if (hit >= 0 && dmc_header(s_ridx[hit].v0, s_ridx[hit].size) && !dmc_title(s_ridx[hit].fp)) hit = -1;
+    /* (2026-12-22) a Digimon Color file that starts like Ver.1 may be the fan-made Ver.6: look at it again (once per
+     * list opening: one more 64 KB read, only for such files) */
+    if (hit >= 0 && dmc_header(s_ridx[hit].v0, s_ridx[hit].size) && s_ridx[hit].fp == DMC_FP_V1) hit = -1;
     FILE *f = have && hit < 0 ? fopen(path, "rb") : NULL;
     if (f || hit >= 0) {
         long size; uint32_t v0 = 0, v4 = 0;
@@ -765,6 +781,7 @@ static void rom_identify(const char *file, RomInfo *ri)
                 }
                 free(buf);
             }
+            if (ri->family == 4 && h == DMC_FP_V1 && f && buf_v6_check(f)) h = DMC_FP_V6;   /* fan-made Ver.6 */
             ri->fp = h;
             if (ri->family == 4) {
                 ri->known = dmc_title(h) != NULL;
@@ -852,7 +869,10 @@ static void rom_display_name(const char *file, char *out, size_t n)
     const RomInfo *ri = rom_info(file);
     if (ri->family == 4) {
         const char *title = dmc_title(ri->fp);
-        snprintf(out, n, "%s", title ? title : "DMC UNKNOWN");
+        /* (2026-12-22) an English-patched cartridge (file named ..._EPatched, ...patch..., ..._eng) gets EN, so it stands
+         * apart from the Japanese one in the list */
+        const bool en = name_has(file, "patch") || name_has(file, "_eng") || name_has(file, "english");
+        snprintf(out, n, "%s%s", title ? title : "DMC UNKNOWN", title && en ? " EN" : "");
     } else if (ri->m != M_UNKNOWN && (name_has(file, "export") || ends_with_ci(file, ".sav")))   /* an imported export (TamaNest, TamaEmu, Paramix) */
         snprintf(out, n, "%s EXP", MODEL_INFO[ri->m].name);
     else if (ri->m == M_MIX) snprintf(out, n, "M!X %s", mix_edition(ri->rv));

@@ -1,3 +1,12 @@
+# TamaNest 1.16.1
+
+## Fixes
+
+- **Digimon Color and Pendulum Color:** dumps of played cartridges no longer say CHECK 8 MB FILE. A cartridge keeps
+  its saved pet in the ROM, so its file never matched a clean dump; it now loads with that pet.
+- **English-patched Digimon Color ROMs** (Ver.1 to Ver.6) load and are listed with EN. The fan-made Ver.6 is listed
+  as DMC VER.6.
+
 # TamaNest 1.16.0
 
 **Thank you, Rurounik!** This update brings a lot of Rurounik's work into TamaNest: the Tamagotchi M!X, the Digimon

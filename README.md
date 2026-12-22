@@ -48,7 +48,9 @@ their radios (no Wi-Fi network needed).
 
 Each game ROM is a `.bin` in `roms/` like the other games. The toy's own internal ROM (BIOS) is needed too, in a `bios/`
 folder on the card: `bios/internal_rom_221017A.bin` for the Digimon Color and `bios/internal_rom_231024A.bin` for the
-Pendulum Color (TamaNest says CHECK BIOS FOLDER if it is missing).
+Pendulum Color (TamaNest says CHECK BIOS FOLDER if it is missing). Dumps of played cartridges (with their own saved pet)
+and English-patched ROMs work too: patched ones are listed with EN (name the file with "patch" or "english"), and the
+fan-made Ver.6 is listed as DMC VER.6.
 
 ### Classic toys (CLASSIC TMGC, CLASSIC DIGIMON and CLASSIC OTHER)
 
