@@ -53,7 +53,7 @@ English and Japanese dumps both work. Special editions are recognised automatica
 | Tamagotchi Mini (2017) | |
 | Digimon D-Tector (US v2) (beta) | Walk with the device to count steps (motion sensor). Touch the left half of the screen for the light sensor, the right half for the trigger. The step counter, light sensor and trigger were reworked in 1.6.0 and are still untested |
 | Tamagotchi Connection V3 | |
-| Ura Jinsei Enjoi! Tamagotchi Plus (Uratama, English Final Edition) | |
+| Ura Jinsei Enjoi! Tamagotchi Plus (Uratama) | |
 | Tamagotchi Friends | Friends link: in the game's connection menu (EXCHANGE, BFF, VISIT, SPECIAL) TamaNest shows a list instead of the radio: meet a new friend or one you have met before. No second toy needed. Quick menu > GAME > BUMP LIMIT lifts the daily limit |
 | Tamagotchi Tama-Go | Figures: put your figure dumps in `dlc/TAMAGO/`, then quick menu > DLC |
 | Digimon D-Power (EU 1.01) (beta) | Walk with the device to count steps (motion sensor). Touch the top, bottom, left or right of the screen for its arrow buttons. When it asks for a card, swipe down from the top of the screen |

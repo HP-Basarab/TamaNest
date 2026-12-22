@@ -201,7 +201,7 @@ into TamaNest and tested it on both boards. Thank you, Rurounik!
 ## New
 
 - **Three more classic toys:** **Tamagotchi Santaclautchi**, **Tamagotchi Devilgotchi** and
-  **Ura Jinsei Enjoi! Tamagotchi Plus (Uratama)**, the English Final Edition. Their clocks follow the device's clock
+  **Ura Jinsei Enjoi! Tamagotchi Plus (Uratama)**. Their clocks follow the device's clock
   like the other classics, and each has its own icons. Santaclautchi's date and time screens need a long press of C
   (about a second). The Devilgotchi runs from Rurounik's Devilgotchi file (`.tnx`), not a plain dump.
 - **The CLASSIC TMGC list opens much faster:** TamaNest remembers the ROMs it has already checked.
