@@ -10801,8 +10801,9 @@ static void audio_mode_load(const char *filename)
     snprintf(s_audio_file, sizeof s_audio_file, "%s", filename);
     char k[16]; audio_key(k, sizeof k, filename);
     nvs_handle_t nvs;
-    /* ON/Meets exposes its original buzzer as PIEZO at index 0. */
-    const int32_t fallback = s_t18 ? CL_AUDIO_ORIGINAL : (mix_pet || s_dmc_active) ? AU_PIEZO : CL_AUDIO_ENHANCED;
+    /* ON/Meets exposes its original buzzer as PIEZO at index 0. (2026-12-22, owner: every game starts on ENHANCED -
+     * Rurounik's R26 had Meets/On on ORIGINAL and M!X / Digimon Color on PIEZO) */
+    const int32_t fallback = CL_AUDIO_ENHANCED;
     int32_t v = fallback;
     if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) { nvs_get_i32(nvs, k, &v); nvs_close(nvs); }
     s_audio_mode = v >= 0 && v <= AU_PIEZO ? (uint8_t)v : (uint8_t)fallback;
@@ -11934,9 +11935,8 @@ static void audio_pick(void)
     char k[16]; audio_key(k, sizeof k, s_audio_file);
     nvs_handle_t nvs;
     if (nvs_open("settings", NVS_READWRITE, &nvs) == ESP_OK) {
-        /* Enhanced used to be the implicit default. Record explicit choices
-         * when PIEZO is the default so a switch back survives a restart. */
-        if (r == CL_AUDIO_ENHANCED && !s_t18 && !mix_pet && !s_dmc_active) nvs_erase_key(nvs, k);
+        /* ENHANCED is every game's default (no key); other choices are kept */
+        if (r == CL_AUDIO_ENHANCED) nvs_erase_key(nvs, k);
         else nvs_set_i32(nvs, k, r);
         nvs_commit(nvs); nvs_close(nvs);
     }
