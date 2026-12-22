@@ -1879,6 +1879,27 @@ static int care_happy_max(Emu *e, const CareInfo *c)
  * adult (stage +0x52 >= 4), Tamapoints +0x20 16 bit). Meets / On before hatching or after the pet left: not known. */
 typedef struct { int hun, hunmax, hap, hapmax; uint32_t pts, ptsmax; } PetNow;
 #include "mix_pet.h"
+/* M!X away from home (2026-12-22, owner: the bars went away in the food menu). The room flag (mix_room) is off in every
+ * menu too, so - as with Meets/On - the bars hide only inside the outing and connection calls of the icon menu: their
+ * return address sits at A0RAM 0x4edc. Found with the Mac harness (tools/mixcheck EXPLORE) in five editions: icon menu
+ * M, food M+0x11c, connection M+0x1ae, own town M+0x226, friends' town M+0x256. Gift is laid out differently (its own
+ * events, code elsewhere): there the room flag alone, as before. */
+static bool mix_away(Emu *e, const MixPet *m)
+{
+    static const struct { uint32_t reset, menu; } MENU[] = {
+        { 0x02119334, 0x0212a9ac },   /* 20th */
+        { 0x0211c794, 0x0212e016 },   /* Dream */
+        { 0x02112d94, 0x0212438e },   /* Melody */
+        { 0x0211d2d8, 0x0212ea9c },   /* Sanrio */
+        { 0x02112d78, 0x02124372 },   /* Spacy */
+    };
+    if (mix_room(e, m)) return false;
+    for (size_t i = 0; i < sizeof MENU / sizeof MENU[0]; i++) if (MENU[i].reset == m->reset) {
+        const uint32_t w = mem_read32(e, 0x4edc), b = MENU[i].menu;
+        return w == b + 0x1ae || w == b + 0x226 || w == b + 0x256;
+    }
+    return true;
+}
 static bool pet_now(PetNow *o)
 {
     if (mix_pet) {
@@ -5176,6 +5197,10 @@ static uint8_t s_pet_fr_id, s_pet_file_id;
 static uint8_t pet_id_now(void)
 {
     if (!s_t18) {                                  /* (P's, 2026-12-18: its character number, the first byte of the pet */
+        if (s_emu && mix_pet) {                    /* (M!X 2026-12-22: stage and generation, the Meets/On way) */
+            const int st = mix_read_param(s_emu, mix_pet, 0x52, 1), gen = mix_read_param(s_emu, mix_pet, 0x3A, 2);
+            return st < 0 || gen < 0 ? 0 : (uint8_t)(1 + (unsigned)(st * 7 + gen * 31) % 255u);
+        }
         if (!s_emu || s_bar_game != 2) return 0;   /* data (hunger - 4, the same byte the names use), and generation) */
         const CareInfo *c = care_find(s_emu);
         if (!c) return 0;
@@ -5351,9 +5376,13 @@ static void pet_grab_colour(bool log)              /* emulator between chunks */
     if (esp_timer_get_time() - s_scr_on_t < 3000000) { s_pet_why = "screen just woke"; return; }
     if (s_bar_loc == 1) { s_pet_why = "away from home"; return; }   /* (shops, park: other characters) */
     int box[4], tot;
-    int vis = tc_hle_pet(s_emu, s_pet_mask, box, &tot);
+    const bool mix = tc_is_mix(s_emu);              /* (2026-12-22) the M!X has its own sprite list */
+    int vis = mix ? tc_mix_pet(s_emu, s_pet_mask, box, &tot) : tc_hle_pet(s_emu, s_pet_mask, box, &tot);
     s_pet_why = vis < 0 ? "graphics engine not found" : vis == 0 ? "no pet layer" : "pet not fully on screen";
+    if (mix && vis > 0 && (tc_mix_pet_flags & 0x20)) { s_pet_why = "upside down"; vis = 0; }
+    if (mix) s_pet_face_force = (tc_mix_pet_flags & 0x10) ? 1 : -1;   /* (mirrored = faces right, as Meets/On; checked on the board) */
     if (vis > 0) pet_cut(&s_gram[0][0], (s_emu->lcd.madctl & 0x08) != 0, s_emu->lcd.inverted, vis, tot, box);
+    s_pet_face_force = 0;
 #if TL_DEVLOG
     if (log) { static char lay[700]; tc_hle_layers_dump(s_emu, lay, sizeof lay); ESP_LOGI(TAG, "Pet check: visible %d of %d | %s", vis, tot, lay); }
 #endif
@@ -5895,6 +5924,17 @@ static void pet_info_write(const char *romfile)
         return;
     }
     if (!s_emu) return;
+    if (mix_pet) {                                 /* (M!X 2026-12-22) the Meets/On layout: years +0x36, generation +0x3A, stage +0x52 */
+        char path[160];
+        save_path(path, sizeof path, romfile, ".age");
+        const int st = mix_read_param(s_emu, mix_pet, 0x52, 1), fl = mix_read_param(s_emu, mix_pet, 0x16, 1);
+        const int age = mix_read_param(s_emu, mix_pet, 0x36, 1), gen = mix_read_param(s_emu, mix_pet, 0x3A, 2);
+        if (st < 1 || fl < 0 || (fl & 0x10) || age < 0 || age > 99 || gen < 1 || gen > 99) { remove(path); return; }
+        uint8_t b[24] = { 'P', 'A', 'G', '1', (uint8_t)age, (uint8_t)gen, 0, 0 };
+        FILE *f = fopen(path, "wb");
+        if (f) { fwrite(b, 1, sizeof b, f); fclose(f); }
+        return;
+    }
     const CareInfo *c = care_find(s_emu);
     if (!c) return;
     const bool u4 = c->mul == 0 && c->mask == 0;  /* (4U / 4U+: happiness maximum from the stage byte) */
@@ -6175,7 +6215,16 @@ static bool date_plausible(const uint8_t *d)
 static uint8_t *s_dc_p; static int s_dc_min;      /* date copy candidate, waiting for the game's next minute */
 static uint8_t *find_game_date(Emu *e)
 {
-    if (tc_is_mix(e)) return NULL; /* RTC only. Never guess a game RAM date. */
+    if (tc_is_mix(e)) {
+        /* M!X (2026-12-22, owner: the date showed 1/2 and never followed the board): month and day live in the pet's
+         * Param block, +0x8D month, +0x8E day, then hour and minute (the same order as the other date copies); found
+         * with the Mac harness (the RTC's default 2008-02-01 reads 02 01; the game rolls the date at midnight, month
+         * ends and New Year included, and counts any jump of its clock as one day). Known editions only. */
+        const MixPet *mp = mix_identify(e);
+        if (!mp) return NULL;
+        uint8_t *d = e->a0ram + mp->param + 0x8D;
+        return date_plausible(d) ? d : NULL;
+    }
     if (s_hexa) return NULL;                       /* not understood yet (see s_hexa) */
     if (s_date_plus) { uint8_t *d = e->dstram + 0x16f + s_pet_shift; return date_plausible(d) ? d : NULL; }
     {   /* 4U+ (2026-11-22, owner's snapshots: minute counted up 24..31 over 6 min): A0RAM 0x121f, no marker */
@@ -6764,7 +6813,13 @@ static void emu_task(void *arg)
                 uint8_t *d = s_date;
                 const uint8_t *io = s_emu->ioram;
                 uint8_t m = (uint8_t)((io[0x1920] >> 4) * 10 + (io[0x1920] & 15)), dd = (uint8_t)((io[0x191C] >> 4) * 10 + (io[0x191C] & 15));
-                if (!(io[0x1908] & 2) && !(io[0x190C] & 1) && m >= 1 && m <= 12 && dd >= 1 && dd <= 31 &&
+                bool mix_ok = true;
+                if (tc_is_mix(s_emu)) {                   /* (M!X: its clock is a seconds counter, not these registers) */
+                    const uint32_t rs = periph_rtc_get(s_emu);
+                    rtc_time_t rt; rtc_from_secs(rs, &rt);
+                    m = (uint8_t)rt.month; dd = (uint8_t)rt.day; mix_ok = rs != 0;
+                }
+                if (mix_ok && (tc_is_mix(s_emu) || (!(io[0x1908] & 2) && !(io[0x190C] & 1))) && m >= 1 && m <= 12 && dd >= 1 && dd <= 31 &&
                     d[0] >= 1 && d[0] <= 12 && d[1] >= 1 && d[1] <= 31 && (d[0] != m || d[1] != dd)) {
                     ESP_LOGI(TAG, "Game's own date %d/%d -> %d/%d (follows its clock)", d[0], d[1], m, dd);
                     d[0] = m; d[1] = dd;
@@ -9264,7 +9319,7 @@ static void game_loop_run(void)
                  * only while the room is shown - an old return address can stay on the stack after coming home; its
                  * address is read from the game code, t18g_home_byte: On D75F, Meets / Some elsewhere). */
                 int loc = 0;
-                if (mix_pet) loc = !mix_room(s_emu,mix_pet);
+                if (mix_pet) loc = mix_away(s_emu,mix_pet);
                 else {   uint32_t hb = t18g_home_byte();
                     if (hb && t18g_ram_rd(hb) == 0) loc = t18g_away() == 1;   }
                 if (h != s_bar_hunger || p != s_bar_happy || loc != s_bar_loc) {

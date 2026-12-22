@@ -1465,6 +1465,112 @@ int tc_hle_pet(Emu *e, uint8_t *mask, int *box, int *total)
     return vis;
 }
 
+/* M!X pet cut-out (TamaNest 2026-12-22, owner: the M!X never got a pet picture). Its sprite list (Rurounik's
+ * tc_mix_draw.inc: up to 48 records of 20 bytes, 960 bytes below the count byte; +0 picture, +4 x, +6 y, +8 w, +9 h,
+ * +12 palette, +14 flags, +16 frame) is found from the same fingerprint of the drawing code in RAM. The pet: palette
+ * slot 96 with the face flag 0x400, at least 30x30 (Mac harness, all editions: the pet is a 44x50 cell); its parts and
+ * the layers covering it as tc_hle_pet. Pixels are decoded the way mix_get does. tc_mix_pet_flags: the pet's flags
+ * (0x10 = mirrored, i.e. it faces right, as on the Meets/On). */
+#include "tc_mix_raster.h"
+uint32_t tc_mix_pet_flags;
+static uint32_t mixp_list(Emu *e)
+{
+    if (!tc_is_mix(e) || e->a0ram[0x710] != 3 || e->a0ram[0xc22] != 0x40) return 0;
+    uint32_t h = 2166136261u;
+    for (unsigned i = 0x55a; i < 0xc24; i++) h = (h ^ e->a0ram[i]) * 16777619u;
+    switch (h) {
+        case 0xfe1729acu: return 0x27a4;
+        case 0x2297b3f2u: return 0x254c;
+        case 0xccb71318u: return 0x27a8;
+        case 0x5d985142u: return 0x2544;
+        case 0xfe27f3f3u: return 0x2564;
+        default: return 0;
+    }
+}
+static unsigned mixp_px(Emu *e, const uint8_t *l, int dx, int dy)
+{
+    uint32_t p; memcpy(&p, l, 4);
+    const unsigned f = mix_u16(l + 14);
+    if (!p || (f & 0x5000) || p - 0x02000000u >= 0x800000u) return 0;   /* (0x4000 hidden, 0x1000 the picture buffer) */
+    if (f & 0x40) { int t = dx; dx = dy; dy = t; }
+    dy = (int)mix_sprite_y(l, f, (unsigned)dy);
+    const unsigned mode = mix_sprite_flags(f, (unsigned)dy);
+    dx = (int)mix_sprite_x(l[8], mode, (unsigned)dx);
+    const unsigned stride = f_rd8(e, p), off = mix_sprite_row(l, p, 0);
+    if ((f & 0x400) && !dy && dx <= 4 && (f & 0x800)) return 0;
+    unsigned v = (f & 0x8000) ? mix_texel(f_rd8(e, off + (unsigned)dy * stride + (unsigned)dx), (unsigned)dx, mode)
+                              : mix_texel(f_rd8(e, off + (unsigned)dy * (stride >> 1) + ((unsigned)dx >> 1)), (unsigned)dx, mode);
+    if (f & 0x2000) v = v > 1 ? 0 : (~v) & 1;
+    return v;
+}
+int tc_mix_pet(Emu *e, uint8_t *mask, int *box, int *total)
+{
+    const uint32_t cnt = mixp_list(e);
+    *total = 0; tc_mix_pet_flags = 0;
+    if (!cnt) return -1;
+    int n = e->a0ram[cnt];
+    if (n > 48) return -1;
+    const uint8_t *base = e->a0ram + cnt - 960;
+#define ML(k) (base + (k) * MIX_LAYER_BYTES)
+#define MX(l) ((int)(int16_t)mix_u16((l) + 4))
+#define MY(l) ((int)(int16_t)mix_u16((l) + 6))
+    static uint8_t role[48];
+    int px0 = 128, py0 = 128, px1 = -1, py1 = -1;
+    for (int k = 0; k < n; k++) {
+        const uint8_t *l = ML(k); uint32_t p; memcpy(&p, l, 4);
+        const unsigned f = mix_u16(l + 14);
+        role[k] = 0;
+        if (!p || (f & 0x5000) || mix_u16(l + 12) != 96 || !(f & 0x400) || l[8] < 30 || l[9] < 30) continue;
+        role[k] = 1; tc_mix_pet_flags = f;
+        if (MX(l) < px0) { px0 = MX(l); }
+        if (MY(l) < py0) { py0 = MY(l); }
+        if (MX(l) + l[8] > px1) { px1 = MX(l) + l[8]; }
+        if (MY(l) + l[9] > py1) { py1 = MY(l) + l[9]; }
+    }
+    for (int k = 0; px1 >= 0 && k < n; k++) {              /* parts: no bigger than the pet, at least half inside it */
+        const uint8_t *o = ML(k); uint32_t p; memcpy(&p, o, 4);
+        if (role[k] || !p || (mix_u16(o + 14) & 0x5000)) continue;
+        if (o[8] > px1 - px0 || o[9] > py1 - py0) continue;
+        const int ix = (MX(o) + o[8] < px1 ? MX(o) + o[8] : px1) - (MX(o) > px0 ? MX(o) : px0);
+        const int iy = (MY(o) + o[9] < py1 ? MY(o) + o[9] : py1) - (MY(o) > py0 ? MY(o) : py0);
+        if (ix > 0 && iy > 0 && 2 * ix * iy >= o[8] * o[9]) role[k] = 2;
+    }
+    memset(mask, 0, 128 * 128);
+    int vis = 0, x0 = 128, y0 = 128, x1 = -1, y1 = -1;
+    for (int k = 0; k < n; k++) {
+        const uint8_t *l = ML(k);
+        if (!role[k]) continue;
+        for (int dy = 0; dy < l[9]; dy++) for (int dx = 0; dx < l[8]; dx++) {
+            const int X = MX(l) + dx, Y = MY(l) + dy;
+            if (X < 0 || Y < 0 || X >= 128 || Y >= 128) continue;
+            if (!mixp_px(e, l, dx, dy) || mask[Y * 128 + X] == 1) continue;
+            int cov = 0;
+            for (int j = k + 1; j < n && !cov; j++) {        /* a layer above that is not the pet's */
+                const uint8_t *o = ML(j);
+                if (role[j]) continue;
+                const int ox = X - MX(o), oy = Y - MY(o);
+                if (ox < 0 || oy < 0 || ox >= o[8] || oy >= o[9]) continue;
+                if (mix_u16(o + 14) & 0x1000) { cov = 1; continue; }   /* (the picture buffer: drawn over everything) */
+                if (mixp_px(e, o, ox, oy)) cov = 1;
+            }
+            if (!mask[Y * 128 + X] && role[k] == 1) (*total)++;
+            mask[Y * 128 + X] = cov ? 2 : 1;
+            if (!cov) {
+                if (role[k] == 1) vis++;
+                if (X < x0) { x0 = X; }
+                if (X > x1) { x1 = X; }
+                if (Y < y0) { y0 = Y; }
+                if (Y > y1) { y1 = Y; }
+            }
+        }
+    }
+#undef ML
+#undef MX
+#undef MY
+    box[0] = x0; box[1] = y0; box[2] = x1; box[3] = y1;
+    return vis;
+}
+
 /* Dev: describe the layer list (count, then per layer: index, palette, flags, x, y, w, h). */
 int tc_hle_layers_dump(Emu *e, char *out, int n)
 {
