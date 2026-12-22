@@ -504,6 +504,8 @@ uint32_t dmc_note(const Dmc *d) {
 }
 uint32_t dmc_pc(const Dmc *d) {return d->c.pc();}
 uint32_t dmc_pages(const Dmc *d) {return d->pages;}
+// TamaNest 2026-12-22: read-only access to the cartridge blocks held in memory (status-bar icons)
+const uint8_t *dmc_rom_block(const Dmc *d, unsigned i) {return d && i<128 ? d->rom.blocks[i] : nullptr;}
 
 void Dmc::capture(Saved &s) const {
     s.magic=magic; s.version=version; s.length=sizeof s; s.image=ed->image;

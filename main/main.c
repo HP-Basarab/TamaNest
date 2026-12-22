@@ -8263,7 +8263,7 @@ static bool cls_start(const char *path, const char *filename, const ClsInfo *ci)
     pad_reset();
     s_dt_touch = 0;
     s_fig_name[0] = 0;                            /* (a new game starts without a figure) */
-    if (cls_pad_count() || ci->motion == CLS_MOT_DTECT || ci->motion == CLS_MOT_DPOW || ci->kind == CLS_PMINI || ci->kind == CLS_DIGI || (ci->kind == CLS_T7 && ci->size == 786432 && !cls_friends_link())) { s_touch_game = true; touch_enable(true); }   /* Yasashii: its
+    if (cls_pad_count() || ci->motion == CLS_MOT_DTECT || ci->motion == CLS_MOT_DPOW || ci->kind == CLS_PMINI || ci->kind == CLS_PIKA || ci->kind == CLS_DIGI || (ci->kind == CLS_T7 && ci->size == 786432 && !cls_friends_link())) { s_touch_game = true; touch_enable(true); }   /* Yasashii: its
                                                   * buttons can be tapped; D-Tector: light sensor / trigger */
     cpal_load(filename);                          /* PALETTE (before the skin pictures: they use its paper / ink) */
     skin_shell_prepare(filename, 0);              /* (first: reading it needs ~1.2 MB for a moment, which the 1.54 only
@@ -8935,7 +8935,7 @@ static bool rom_optimised(const char *file)
     static const uint32_t OK[] = { 0x00C2F0ECu, 0x00C4215Eu, 0x024CAA72u, 0x024CA8FEu, 0x024FDFE6u, 0x024F6256u,
                                    0x024BD18Au, 0x024C14F6u, 0x00C907FAu, 0x00C939EAu, 0x024C680Au };   /* + iD L 15th/Spacy, iD, iD Melody, 4U (2026-11-23) */
     if (rom_info(file)->m == M_ON) return true;   /* Tamagotchi On (Magic, Fairy, Wondergarden tested; the Meets is not yet) - 2026-12-05 */
-    if (rom_info(file)->m == M_MIX) return true;  /* TEMP (owner 2026-12-22): no notice for the M!X while we test it - decide before the release */
+    if (rom_info(file)->m == M_MIX) return true;  /* (owner 2026-12-22) M!X has its own speed-ups (native drawing): no "not tested" notice */
     uint32_t rv = rom_info(file)->rv;
     for (size_t i = 0; i < sizeof OK / sizeof OK[0]; i++) if (OK[i] == rv) return true;
     return false;
@@ -9143,9 +9143,10 @@ static void game_loop_run(void)
                 cls_dp_touch(down && !cls_dp_reader() && !sw.blocked && !sw.crossed ? dp_touch_mask(x, y) : 0);
             }
         }
-        if (s_cls && s_cls_info && s_cls_info->kind == CLS_PMINI) {
+        if (s_cls && s_cls_info && (s_cls_info->kind == CLS_PMINI || s_cls_info->kind == CLS_PIKA)) {
             /* Pokemon mini (after Rurounik's pmm_touch): a finger near an edge of the screen is the D-pad - the nearest
-             * edge within a third of the screen (up, down, left, right); the middle is nothing */
+             * edge within a third of the screen (up, down, left, right); the middle is nothing. Pocket Pikachu
+             * (2026-12-22): the same D-pad, and the middle is its SELECT button (CLS_PM_SELECT) */
             static int64_t pm_next;
             if (now >= pm_next) {
                 pm_next = now + 8000;
@@ -9155,7 +9156,7 @@ static void game_loop_run(void)
                     if (SCR_W - 1 - px < d) { d = SCR_W - 1 - px; t = CLS_PM_RIGHT; }
                     if (py < d) { d = py; t = CLS_PM_UP; }
                     if (SCR_H - 1 - py < d) { d = SCR_H - 1 - py; t = CLS_PM_DOWN; }
-                    if (d >= SCR_W / 3) t = 0;
+                    if (d >= SCR_W / 3) t = s_cls_info->kind == CLS_PIKA ? CLS_PM_SELECT : 0;
                 }
                 cls_pm_touch(t);
             }

@@ -446,6 +446,51 @@ static bool dc_gap(int x,int y)
     int gap=(SCR_W-DMC_WIDTH*dc_zoom)/2-4;
     return x>=gap && y>=gap && x<SCR_W-gap && y<SCR_H-gap;
 }
+/* (2026-12-22, owner) the status-bar hearts come from the player's cartridge: every Digimon Color / Pendulum Color
+ * cartridge on hand holds the status screen's empty and full heart as two 24x24 RGB565 tiles (0x07e0 = see-through),
+ * the empty one right before the full one, at different addresses. Found by a colour of the full heart's shine, then
+ * checked by the tiles' checksums (TamaNest keeps only the checksums). Drawn at 8x8 (every third pixel, the game draws
+ * them at 3x); the right-hand bar in blue (red and blue swapped). Not found: our own heart. */
+static uint16_t dc_heart[2][64];                 /* [0] empty, [1] full; 0x07e0 = see-through */
+static bool dc_heart_rom;
+static bool dc_rom_bytes(Dmc *d, uint32_t off, uint8_t *out, uint32_t n)
+{
+    while (n) {
+        const uint8_t *b = dmc_rom_block(d, off >> 16);
+        if (!b) return false;
+        uint32_t k = 65536 - (off & 0xffff); if (k > n) k = n;
+        memcpy(out, b + (off & 0xffff), k); out += k; off += k; n -= k;
+    }
+    return true;
+}
+static void dc_find_hearts(Dmc *d)
+{
+    const int64_t t0 = esp_timer_get_time();
+    dc_heart_rom = false;
+    static EXT_RAM_BSS_ATTR uint8_t tile[2][1152];
+    for (unsigned blk = 0; blk < 128 && !dc_heart_rom; blk++) {
+        const uint8_t *b = dmc_rom_block(d, blk);
+        if (!b) continue;
+        for (uint32_t i = 0; i + 1 < 65536; i += 2) {
+            if (b[i] != 0x16 || b[i + 1] != 0xed) continue;
+            const uint32_t at = blk * 65536u + i;
+            if (at < 246 + 1152) continue;
+            const uint32_t full = at - 246, empty = full - 1152;
+            if (!dc_rom_bytes(d, full, tile[1], 1152) || cls_fnv_add(0x811c9dc5u, tile[1], 1152) != 0x5b30af80u) continue;
+            if (!dc_rom_bytes(d, empty, tile[0], 1152) || cls_fnv_add(0x811c9dc5u, tile[0], 1152) != 0x13cbeb96u) continue;
+            for (int k = 0; k < 2; k++)
+                for (int y = 0; y < 8; y++)
+                    for (int x = 0; x < 8; x++) {
+                        const int o = ((y * 3 + 1) * 24 + x * 3 + 1) * 2;
+                        dc_heart[k][y * 8 + x] = (uint16_t)(tile[k][o] | tile[k][o + 1] << 8);
+                    }
+            dc_heart_rom = true;
+            break;
+        }
+    }
+    ESP_LOGI(TAG, "[DMC] status-bar hearts %s (%lld ms)", dc_heart_rom ? "from the cartridge" : "not found: our own", (long long)((esp_timer_get_time() - t0) / 1000));
+}
+static uint16_t dc_blue(uint16_t c) { return (uint16_t)((c & 0x07e0) | (c >> 11) | (c << 11)); }
 static void dc_bars(void)
 {
     if(!s_bars_on || dc_zoom==5)return;
@@ -463,7 +508,15 @@ static void dc_bars(void)
             int row=(y%32-4),col=x/3;
             uint16_t c=shell_at(x0+x,y0+y);
             bool ink=v && row>=0 && row<24 && (heart[row/3]&(128u>>col));
-            if(ink){
+            if(dc_heart_rom){                    /* the cartridge's own hearts */
+                ink=false;
+                if(v && row>=0 && row<24){
+                    const bool full=3-y/32<level;
+                    const uint16_t h=dc_heart[full][(row/3)*8+col];
+                    if(h!=0x07e0){c=side && full ? dc_blue(h) : h; ink=true;}
+                }
+            }
+            else if(ink){
                 bool full=3-y/32<level;
                 c=full ? (side?0x359f:0xe987) : 0xc638;
                 if(row<6 && col==2)c=0xffff;
@@ -474,6 +527,79 @@ static void dc_bars(void)
         }
         esp_lv_adapter_dummy_draw_blit(s_disp,x0,y0,x0+24,y0+128,s_strip,true);
     }
+}
+/* (2026-12-22, owner) the screenshot button for Digimon Color: the colour games' bar (shotbar_render: camera + X) in
+ * the bottom border; touch on only while it is open. 5X has no border: SCREENSHOT IN 3S there (and on the 1.54). */
+static bool dc_sb_on;
+static int64_t dc_sb_until;                       /* "SAVED" / "FAILED" shown until then */
+static bool dc_sb_possible(void)
+{
+#if CONFIG_TAMANEST_BOARD_LCD154
+    return false;
+#else
+    return dc_zoom <= 4;
+#endif
+}
+static int dc_sb_y(void) { const int lo = (SCR_W - DMC_WIDTH * dc_zoom) / 2; return (SCR_H - lo + (lo - SB_H * 3) / 2) & ~1; }
+static void dc_sb_draw(void)
+{
+    if (dc_zoom >= 5) return;
+    const int y0 = dc_sb_y();
+    const bool on = dc_sb_on && shotbar_render();
+    const int rows = (STRIP_BYTES / 2 / SB_W) & ~1;
+    for (int Y = 0; Y < SB_H * 3; Y += rows) {
+        const int ye = Y + rows < SB_H * 3 ? Y + rows : SB_H * 3;
+        uint16_t *o = s_strip;
+        for (int yy = Y; yy < ye; yy++)
+            for (int X = 0; X < SB_W; X++) {
+                const int i = yy * SB_W + X;
+                if (on && s_sb_a[i]) { *o++ = s_sb_buf[i]; continue; }
+                uint16_t c = shell_at(SB_X0 + X, y0 + yy);
+                if (c || s_bezel_col) c = dc_shell_px(c, SB_X0 + X, y0 + yy);
+                *o++ = __builtin_bswap16(c);
+            }
+        esp_lv_adapter_dummy_draw_blit(s_disp, SB_X0, y0 + Y, SB_X0 + SB_W, y0 + ye, s_strip, true);
+    }
+}
+static void dc_sb_close(const char *why)
+{
+    if (!dc_sb_on) return;
+    dc_sb_on = false; s_shotbar_state = 0; dc_sb_until = 0;
+    touch_enable(false);
+    if (!s_lcd_off_shown) dc_sb_draw();
+    ESP_LOGI(TAG, "[DMC] screenshot button off (%s)", why);
+}
+static void dc_sb_update(int64_t now)            /* session loop: touches on the bar */
+{
+    static bool was_down;
+    static int64_t next;
+    if (!dc_sb_on) { was_down = false; return; }
+    if (!dc_light || !dc_sb_possible()) { dc_sb_close(!dc_light ? "the toy switched its screen off" : "no room for it"); was_down = false; return; }
+    if (dc_sb_until && now >= dc_sb_until) { dc_sb_until = 0; s_shotbar_state = 0; dc_sb_draw(); }
+    if (now < next) return;
+    next = now + 15000;
+    int px, py;
+    const bool down = touch_panel(&px, &py);
+    if (down && !was_down) {
+        const int y0 = dc_sb_y();
+        const bool row = py >= y0 - 24 && py < y0 + SB_H * 3 + 24;
+        if (row && px >= SB_X0 - 12 && px < SB_X0 + SB_CW * 3 + SB_GAP * 3 / 2) {
+            s_shotbar_state = 1; dc_sb_draw();
+            char name[80];
+            shot_grab();
+            bsp_display_brightness_set(s_brightness / 4);   /* (shutter blink) */
+            vTaskDelay(pdMS_TO_TICKS(70));
+            bsp_display_brightness_set(s_brightness);
+            s_shotbar_state = shot_save(name, sizeof name) ? 3 : 4;
+            dc_sb_until = esp_timer_get_time() + 1500000;
+            dc_sb_draw();
+        } else if (row && px >= SB_X1 - SB_GAP * 3 / 2 && px < SB_X1 + SB_XW * 3 + 16) {
+            s_shotbar_state = 2; dc_sb_draw();
+            vTaskDelay(pdMS_TO_TICKS(120));
+            dc_sb_close("X");
+        }
+    }
+    was_down = down;
 }
 static void dc_border(void)
 {
@@ -490,6 +616,7 @@ static void dc_border(void)
     dc_bars();
     if(clock_shown() || s_shot_show)game_clock_draw();
     battery_draw();
+    if(dc_sb_on)dc_sb_draw();
 }
 
 /* Each source row produces at most two different panel rows. Apply LCD
@@ -749,7 +876,7 @@ static bool dc_menu(Dmc *d, const char *save)
         list_item(pic, sizeof pic, IC_SCREEN " PICTURE", ">");
         list_item(shell, sizeof shell, IC_SHELL " SHELL", dc_zoom == 5 ? "1X-4X >" : ">");   /* (no shell at 5X) */
         list_item(game, sizeof game, IC_EXTRAS " GAME", ">");
-        const char *items[] = { light, volume, pic, shell, game, IC_CAMERA " SCREENSHOT IN 3S",
+        const char *items[] = { light, volume, pic, shell, game, dc_sb_possible() ? IC_CAMERA " SCREENSHOT" : IC_CAMERA " SCREENSHOT IN 3S",
             IC_QUIT " SAVE & QUIT",
             off_armed ? IC_POWER " SAVE+OFF: B AGAIN" : IC_POWER " SAVE & POWER OFF",
             restart_armed ? IC_RESTART " RESTART: B AGAIN" : IC_RESTART " RESTART ROM",
@@ -768,7 +895,10 @@ static bool dc_menu(Dmc *d, const char *save)
         else if (r == D_PIC) dc_display_menu();
         else if (r == D_SHELL) border_menu();
         else if (r == D_GAME) { if (game_menu()) return false; }
-        else if (r == D_SHOT) { s_shot_show = 0; s_shot_at = esp_timer_get_time() + 3000000; return false; }
+        else if (r == D_SHOT) {
+            if (dc_sb_possible()) { if (!dc_sb_on) touch_enable(true); dc_sb_on = true; s_shotbar_state = 0; dc_sb_until = 0; return false; }   /* (drawn with the border) */
+            s_shot_show = 0; s_shot_at = esp_timer_get_time() + 3000000; return false;
+        }
         else if (r == D_RESTART) {
             if (!restart_armed) { restart_armed = true; continue; }
             if (!dc_pause()) return false;
@@ -829,6 +959,7 @@ static void dmc_session(const char *filename)
     if (r == DMC_OK) r = dmc_resume(d, save);
     loading_finish();
     if (r != DMC_OK) { skin_shell_free();dmc_close(d); dc_error(r, pen); return; }
+    dc_find_hearts(d);
     ESP_LOGI(TAG, "[DMC] %s, %u resident blocks, %u KiB PSRAM free", filename,
              (unsigned)dmc_pages(d), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)/1024));
     dc_release_keys();
@@ -842,6 +973,7 @@ static void dmc_session(const char *filename)
     s_btn_mask = 0;
     s_time_warp=1;
     s_shot_at=0;s_shot_show=0;
+    dc_sb_on=false;s_shotbar_state=0;dc_sb_until=0;
     __atomic_store_n(&dc_stats,0,__ATOMIC_RELEASE);
     s_shell_rom_col=pen?0x9e57:0x96bd;
     shell_load(filename);
@@ -896,6 +1028,7 @@ static void dmc_session(const char *filename)
         }
         bool changed=battery_update();
         if(!force && !s_lcd_off_shown)dc_overlay(now,changed);
+        dc_sb_update(now);
         if (s_bat_pct > 8 || s_bat_chg) s_low_ack = false;
         if (s_bat_pct >= 0 && s_bat_pct <= LOW_BAT_PCT && !s_bat_chg && !s_low_ack) {
             if (!low) low = now;
@@ -972,6 +1105,8 @@ static void dmc_session(const char *filename)
         }
     }
     key_irq(false);
+    if (dc_sb_on) { dc_sb_on = false; s_shotbar_state = 0; touch_enable(false); }
+    shotbar_free();
     pm_hold(s_pm_ui,true);
     while (dc_state() != DC_DONE && dc_state() != DC_FAULT) vTaskDelay(1);
     s_emu_running = false;

@@ -264,7 +264,7 @@ static uint8_t *s_dsnap;
 /* Pocket Pikachu (CLS_PIKA): s_pk = the core (state inside), s_pksnap = its save copy */
 static pp_core *s_pk;
 static pp_state *s_pksnap;
-static uint8_t s_pkpix[36 * 30], s_pkdig[8], s_pk_keys;
+static uint8_t s_pkpix[36 * 30], s_pkdig[8]; static uint16_t s_pk_keys;   /* (keys | step << 8) */
 static uint64_t s_pk_step_end, s_pk_step_next;    /* (master cycles x 512, like the core's clock) */
 static uint8_t s_dpix[512];
 static void dp_reset_inputs(void);
@@ -580,7 +580,7 @@ static void cls_rebase(void)
     if (s_dm && s_dm->active) cl_dm_end(s_dm, s_c, false);
     s_dm_req = 0;
     s_base = s_g || s_v3 || s_t7 || s_dp || s_pm || s_dv || s_pk ? 0 : s_c->s.ticks; s_us = 0; s_tcyc = 0;
-    s_pk_step_end = s_pk_step_next = 0; s_pk_keys = 0xFF;
+    s_pk_step_end = s_pk_step_next = 0; s_pk_keys = 0xFFFF; s_pm_touch = 0;
     s_hz = s_pk ? pp_tone(s_pk) : s_dv ? dv_hz(devil_pitch(s_dv)) : s_pm ? 0 : s_t7 ? t7_snd_tone_hz(NULL) : s_v3 ? s_vc->tone_hz() : s_g ? mini_tone() : s_dp ? dp_tone() : ep_hz(s_c);
     s_pm_frames = 0; s_pm_keys = 0xff;
     dp_reset_inputs();
@@ -907,12 +907,12 @@ static void dp_run_us_keys(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, 
  * from the touch screen. (2026-12-13: was A/B crossed; Breeder needs A held to carry the egg, and on the 2.16 holding
  * the middle key powers the board off in the power chip, so A must not be the middle key.) */
 void cls_pm_bios(const uint8_t *bios) { s_pm_bios = bios; }
-void cls_pm_touch(uint8_t bits) { s_pm_touch = bits & (CLS_PM_UP | CLS_PM_DOWN | CLS_PM_LEFT | CLS_PM_RIGHT); }
+void cls_pm_touch(uint8_t bits) { s_pm_touch = bits & (CLS_PM_UP | CLS_PM_DOWN | CLS_PM_LEFT | CLS_PM_RIGHT | CLS_PM_SELECT); }
 void cls_pm_layout(int n) { if (n >= 96 && n <= 128 && n != s_pm_n) { s_pm_n = n; s_force = true; } }
 bool cls_is_pmini(void) { return s_pm; }
 static void pm_run_us(uint32_t us, uint8_t keys)
 {
-    const uint8_t k = (uint8_t)((keys & 7) | s_pm_touch);
+    const uint8_t k = (uint8_t)((keys & 7) | (s_pm_touch & ~CLS_PM_SELECT));
     if (k != s_pm_keys) { s_pm_keys = k; pmm_core_keys(k); }
     s_us += us;
     const uint64_t due = s_us * 72u / 1000000u;
@@ -922,7 +922,9 @@ static void pm_run_us(uint32_t us, uint8_t keys)
         if (memcmp(s_pmwk, s_pmfr, PMM_PIXELS)) { memcpy(s_pmfr, s_pmwk, PMM_PIXELS); s_pm_new = true; }
     }
 }
-/* Pocket Pikachu: our A = its A, B = B, C = its START. A step (cls_dt_step) holds the pedometer switch ("reflect")
+/* Pocket Pikachu: our A = its A, B = B, C = its START; the touch screen's edges = its D-pad, the middle = SELECT
+ * (cls_pm_touch). Its key port P2 (found on the Mac, 2026-12-22): bit 0 A, 1 B, 2 START, 3 SELECT, 4 down, 5 right,
+ * 6 up, 7 left. A step (cls_dt_step) holds the pedometer switch ("reflect")
  * for 20 ms of game time, at most one every 60 ms (Rurounik's timing). Run in 500 us pieces for the buzzer. */
 #define PK_PIECE_US 500
 static void pk_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsigned hz))
@@ -930,8 +932,10 @@ static void pk_run_us(uint32_t us, uint8_t keys, void (*tone)(uint64_t ns, unsig
     while (us && s_pk) {
         const uint64_t clk = s_pk->s.clock;
         if (s_dt_pend && clk >= s_pk_step_next) { s_dt_pend--; s_pk_step_end = clk + 80000ull * 512; s_pk_step_next = clk + 240000ull * 512; }
-        const uint8_t k = (uint8_t)((keys & 3) | (keys & 4 ? 4 : 0)), step = clk < s_pk_step_end;
-        if ((uint8_t)(k | step << 7) != s_pk_keys) { s_pk_keys = (uint8_t)(k | step << 7); pp_input(s_pk, k, step); }
+        const uint8_t t = s_pm_touch;
+        const uint8_t k = (uint8_t)((keys & 7) | (t & CLS_PM_SELECT ? 8 : 0) | (t & CLS_PM_DOWN ? 16 : 0) | (t & CLS_PM_RIGHT ? 32 : 0)
+                                    | (t & CLS_PM_UP ? 64 : 0) | (t & CLS_PM_LEFT ? 128 : 0)), step = clk < s_pk_step_end;
+        if ((uint16_t)(k | step << 8) != s_pk_keys) { s_pk_keys = (uint16_t)(k | step << 8); pp_input(s_pk, k, step); }
         const uint32_t n = us > PK_PIECE_US ? PK_PIECE_US : us;
         s_us += n; us -= n;
         if (!pp_run(s_pk, n * (PP_HZ / 1000000u))) return;   /* (an opcode the core does not know: it stops) */
@@ -1596,6 +1600,20 @@ static void pk_digit(uint16_t *pic, int x0, int y0, uint8_t d)
     static const int8_t SEG[7][4] = { { 2, 0, 6, 2 }, { 8, 2, 2, 7 }, { 8, 11, 2, 7 }, { 2, 18, 6, 2 }, { 0, 11, 2, 7 }, { 0, 2, 2, 7 }, { 2, 9, 6, 2 } };
     for (int k = 0; k < 7; k++) fill(pic, x0 + SEG[k][0], y0 + SEG[k][1], SEG[k][2], SEG[k][3], (d >> k) & 1 ? INK : (s_keyed ? CLS_KEY_GH : GHOST));
 }
+/* Its three printed LCD icons (our own 12x12 drawings after the toy's: clock, gift, coins), left to right = LCD
+ * segments 174, 171, 168 = digits 6, 7, 5 of pp_frame. Unlit ones show faintly like the real LCD's. */
+static const uint16_t PK_ICON[3][12] = {
+    { 0x0f0, 0x30c, 0x422, 0x422, 0x821, 0x821, 0x83d, 0x801, 0x402, 0x402, 0x30c, 0x0f0 },
+    { 0x606, 0x909, 0x891, 0x462, 0xfff, 0x861, 0xfff, 0x462, 0x462, 0x462, 0x462, 0x7fe },
+    { 0x000, 0x0f0, 0x108, 0x168, 0x108, 0x0f0, 0x79e, 0x861, 0xb6d, 0x861, 0x79e, 0x000 },
+};
+static void pk_icon(uint16_t *pic, int x0, int y0, int k, bool on)
+{
+    const uint16_t off = s_keyed ? CLS_KEY_GH : GHOST;
+    for (int y = 0; y < 12; y++)
+        for (int x = 0; x < 12; x++)
+            if (PK_ICON[k][y] & (0x800 >> x)) fill(pic, x0 + x, y0 + y, 1, 1, on ? INK : off);
+}
 static bool pk_picture(uint16_t *pic)
 {
     uint8_t px[36 * 30], dg[8];
@@ -1608,9 +1626,9 @@ static bool pk_picture(uint16_t *pic)
         for (int x = 0; x < 36; x++)
             fill(pic, 10 + x * 3, 34 + y * 3, 2, 2, px[y * 36 + x] ? INK : off);
     for (int i = 0; i < 5; i++) pk_digit(pic, 60 + i * 13, 8, dg[i]);
-    fill(pic, 12, 14, 8, 8, dg[6] ? INK : off);        /* (three indicators: plain marks) */
-    fill(pic, 26, 14, 8, 8, dg[7] ? INK : off);
-    fill(pic, 40, 14, 8, 8, dg[5] ? INK : off);
+    pk_icon(pic, 9, 12, 0, dg[6]);                     /* (clock, gift, coins) */
+    pk_icon(pic, 24, 12, 1, dg[7]);
+    pk_icon(pic, 39, 12, 2, dg[5]);
     return true;
 }
 bool cls_picture(uint16_t *pic)

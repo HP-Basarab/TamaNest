@@ -132,7 +132,7 @@ void cls_dp_touch(uint8_t bits);
  * caller while the game runs); cls_pm_touch = the D-pad from the touch screen (CLS_PM_UP..RIGHT); cls_pm_layout: the
  * game square's size in picture pixels (main.c's size tables: the 96x64 screen is placed at ((n-96)/2, (n-64)/2) so it
  * scales by a whole number) */
-enum { CLS_PM_UP = 8, CLS_PM_DOWN = 16, CLS_PM_LEFT = 32, CLS_PM_RIGHT = 64 };
+enum { CLS_PM_UP = 8, CLS_PM_DOWN = 16, CLS_PM_LEFT = 32, CLS_PM_RIGHT = 64, CLS_PM_SELECT = 128 };   /* (SELECT: Pocket Pikachu) */
 void cls_pm_bios(const uint8_t *bios);
 void cls_pm_touch(uint8_t bits);
 void cls_pm_layout(int n);
