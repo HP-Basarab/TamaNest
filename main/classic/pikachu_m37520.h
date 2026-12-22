@@ -24,7 +24,7 @@ typedef struct {
  uint8_t ram[512],lcd[176],io[64]; uint16_t t[5],latch[5];
  int64_t phase[5],credit; uint64_t clock,inst,edge; uint32_t hz; uint8_t last_pin;
 } pp_state;
-typedef struct { const uint8_t *rom; pp_state s; } pp_core;
+typedef struct { const uint8_t *rom; pp_state s; uint32_t key_reads; } pp_core;   /* (key_reads: TamaNest 2026-12-22, the game's reads of key port P2) */
 static inline unsigned pp_lcd_base(pp_core *c){return c->s.io[0x39]&4?0x40:0x340;}
 static inline uint8_t pp_port(pp_core *c,unsigned i){
  static const uint8_t ext[]={0,0,0,0x90,0x2b};uint8_t dir=c->s.io[i*2+1];
@@ -47,6 +47,7 @@ static inline uint8_t pp_read(pp_core *c, uint16_t a)
         return 0;
     }
     if (a < 10 && !(a & 1)) {
+        if (a == 4) c->key_reads++;   /* (TamaNest 2026-12-22) */
         return pp_port(c, a / 2);
     }
     if (a >= 0x20 && a <= 0x23) {
