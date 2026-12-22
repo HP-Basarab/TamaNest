@@ -125,6 +125,7 @@ static const struct { uint32_t crc, fnv; } STOCK[] = {
     { 0x00200c10u, 0x718f8e43u }, { 0x09ff669fu, 0xe62f0b58u }, { 0x301f0e87u, 0x01e1cfb3u },   /* Mini 2017, D-Tector, V3 */
     { 0xe9b7ab38u, 0x09a215b9u }, { 0x57401bedu, 0x76c1f15bu },                                 /* Friends, Tama-Go */
     { 0x44ac8f7cu, 0xe1caaba3u },                                                               /* D-Power EU 1.01 */
+    { 0xce2dbaf4u, 0xa48aa6ceu },   /* Uratama (Japanese dump; the English patch keeps the same CRC-32) - 2026-12-22 */
 };
 #define NMOD 32
 static ClsInfo s_mod[NMOD]; static char s_mod_name[NMOD][20]; static int s_nmod;
