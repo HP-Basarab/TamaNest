@@ -12,4 +12,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tamanest
-          path: build/tamanest.bin
+          path: |
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/ota_data_initial.bin
+            build/tamanest.bin
