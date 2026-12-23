@@ -164,6 +164,7 @@ esp_err_t wifi_connect(const char *ssid, const char *pass, int timeout_ms, const
     if (pl) memcpy(wc.sta.password,pass,pl);
     wc.sta.threshold.authmode = (pass && pass[0]) ? WIFI_AUTH_WEP : WIFI_AUTH_OPEN;
     wc.sta.pmf_cfg.capable = true;
+    wc.sta.disable_wpa3_compatible_mode = 1;
     wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     esp_err_t e=esp_wifi_set_config(WIFI_IF_STA,&wc);
