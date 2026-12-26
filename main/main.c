@@ -14536,7 +14536,7 @@ static void game_info_screen(void)
         const int h = n ? n * 12 + 8 : 30, y0 = 40 + (88 - h) / 2;
         vlcd_rect(6, y0, VL - 12, h, 1);
         if (!n) vlcd_text_small_center(y0 + 11, "NOTHING KNOWN RIGHT NOW", 2);
-        else if (pn.cm >= 0) vlcd_text_small_center(y0 + h + 4, "MISTAKES: THIS GROWTH STAGE", 1);   /* (the games start again at 0 when the pet grows) */
+        else if (pn.cm >= 0 && s_emu && !s_t18) vlcd_text_small_center(y0 + h + 4, "MISTAKES: THIS GROWTH STAGE", 1);   /* (colour games, seen on the Mac; Meets/On not checked yet) */   /* (the games start again at 0 when the pet grows) */
         for (int i = 0; i < n; i++) {
             if (i == pts_row) { vlcd_text(11, y0 + 3 + i * 12, IC_COIN, 2); vlcd_text_small(21, y0 + 5 + i * 12, lab[i], 2, false); }   /* (coin like EZGOTCHI) */
             else vlcd_text_small(12, y0 + 5 + i * 12, lab[i], 2, false);
