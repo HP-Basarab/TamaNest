@@ -808,6 +808,10 @@ void t18g_run_us(uint32_t us, int mask)
     tg18_set_buttons(T, mask);
     uint64_t i0 = s_draw_mode >= 2 && !s_probe ? tg18_cpu(T)->idle_cycles : 0;
     tg18_run_us(T, us);
+    /* (2026-12-26 battery) the game's screen is off: no picture work. The stable-frame probe still compared the 32 KB
+     * picture buffer (PSRAM) ~40 times a second and handed the unchanged picture on to be compared again - ~7% of the
+     * ESP all night while the On's own CPU was switched off. The first step with the screen lit starts afresh. */
+    if (!tg18_power(T) || tg18_backlight(T) <= 0) { frame_probe_reset(); return; }
     {   int t18_hle_en(void);
         if (t18_hle_en()) {                         /* (English patcher: finished fills only; a scene without fills for 3 s
                                                      * - none seen - still gets its picture) */

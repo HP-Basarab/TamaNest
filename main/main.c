@@ -7434,6 +7434,9 @@ static void t18_peer_strip(bool loan)
     (void)loan;
 #endif
 }
+#if TL_DEVLOG
+static int64_t s_ob_run, s_ob_step; static uint32_t s_ob_steps, s_ob_us;   /* (2026-12-26 battery: screen-off step costs) */
+#endif
 static void t18_emu_task(void *arg)
 {
     int64_t last = esp_timer_get_time(), owed = 0, st_t0 = last, st_busy = 0, clk_pend = 0, last_nap = 0, adapt_t = last;
@@ -7564,7 +7567,13 @@ static void t18_emu_task(void *arg)
                     extern uint32_t t18_fp_q; const int kq = cpu_k | (t18_hle_q != 16 ? 0x80 : 0) | (fpq_idx(t18_fp_q) << 5);   /* (0x80: fill at FAST_FILL_Q; bits 5-6: t18_fp_q) */
                     if (s_t18rec && s_t18rec_n < T18REC_MAX && (gmask != rm || kq != rk)) {
                         rm = gmask; rk = kq; s_t18rec[s_t18rec_n].us = gns / 1000u; s_t18rec[s_t18rec_n].mask = (uint8_t)rm; s_t18rec[s_t18rec_n].k = (uint8_t)rk; s_t18rec_n++; } }
+#if TL_DEVLOG
+                const int64_t r0_ = esp_timer_get_time();
+#endif
                 t18g_run_us(us, gmask);
+#if TL_DEVLOG
+                if (!s_t18_scr_on) { s_ob_run += esp_timer_get_time() - r0_; s_ob_steps++; s_ob_us += us; }
+#endif
                 if (ezgrow_state() != EG_IDLE) ezgrow_step(us, gmask);   /* (EZGROW) */
                 if (t18g_home_shortcut(gns < home_end && s_fast_menus)) home_shorts++;   /* (FAST MENUS: no half-second wait back home) */
                 dg_last = esp_timer_get_time();
@@ -7641,6 +7650,9 @@ static void t18_emu_task(void *arg)
                     if (owed>25000000LL) { wg_disp.paced++; vTaskDelay(1); }
                     break;
                 }
+#if TL_DEVLOG
+                if (!s_t18_scr_on) s_ob_step += esp_timer_get_time() - s0_;
+#endif
                 if (esp_timer_get_time() - now > 20000) break;  /* yield at least every 20 ms */
             }
             st_busy += esp_timer_get_time() - now;
@@ -7762,6 +7774,13 @@ static void t18_emu_task(void *arg)
                          (unsigned long)(t18_hle_n - hn0), t18_pcc[2] / 1e6, t18_pcc[3] / 1e6);
                 tr0 = t18_xj_trcyc;
                 memset(t18_pcc, 0, sizeof t18_pcc); t18_pn = 0; hn0 = t18_hle_n; }
+#endif
+#if TL_DEVLOG
+            if (s_ob_steps) {
+                ESP_LOGI(TAG, "  screen off: %lu steps, %.1f ms game each | core %.1f ms + rest %.1f ms per game s (%.2f%% / %.2f%% of a CPU)",
+                         (unsigned long)s_ob_steps, s_ob_us / 1000.0 / s_ob_steps, s_ob_run / 1000.0 / (s_ob_us / 1e6), (s_ob_step - s_ob_run) / 1000.0 / (s_ob_us / 1e6),
+                         100.0 * s_ob_run / (s_ob_us ? s_ob_us : 1), 100.0 * (s_ob_step - s_ob_run) / (s_ob_us ? s_ob_us : 1));
+                s_ob_run = s_ob_step = 0; s_ob_steps = s_ob_us = 0; }
 #endif
             if ((double)(gns - st_g0) / 1e9 / wall < 0.95)
                 ESP_LOGW(TAG, "  behind: longest step %lld ms, longest gap between steps %lld ms, napping %lld ms (%d naps, longest %lld ms, %d over 3 ms), now %lld ms behind",
