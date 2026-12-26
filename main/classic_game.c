@@ -1916,16 +1916,61 @@ bool cls_load(const char *path)
     return true;
 }
 
-/* Status bars for the classics (2026-12-27): hunger and happy hearts, care mistakes, live. P1 / P1 Japan / P2 (and their
- * English patches): RAM 0x040 hunger, 0x041 happy, each in quarters (hearts on the toy's meter = (n + 1) / 4: checked on
- * the Mac by setting them and opening the HUNGRY / HAPPY pages), 0x042 care mistakes (never reset in the pet's life) -
- * the RAM names (M40, M41, M42) from SuperCodingBear's TamaKit notes (github.com/SuperCodingBear/tamakit, docs). */
+/* Status bars for the classics (2026-12-27): hunger and happy as 0..4 hearts, care mistakes (-1 = not known), live.
+ * Where each toy keeps them (English patches of the same toy share the layout; homebrew has none):
+ *  - P1 / P1 Japan / P2, Angel, Morino: RAM 0x040 hunger, 0x041 happy (Angel: EFFORT) in quarters, hearts = (n + 1) / 4;
+ *    0x042 care mistakes (P1 family: SuperCodingBear's TamaKit notes, github.com/SuperCodingBear/tamakit; Angel: checked
+ *    on the Mac, starved 0 -> 2, fed stays 0). Morino's mistakes not checked.
+ *  - Genjintchi, Mothra, Digimon V1-V4: 0x03E hunger (0x03F above it), 0x03D happy (Digimon: STRENGTH), hearts as is.
+ *  - Umino: 0x07E hunger, 0x07F happy. Yasashii: 0x031 / 0x032. Tamaotch: 0x1E0 / 0x1E1. Santaclautchi: 0x008 / 0x009.
+ *  - Connection V3: 0xA2 hunger, 0xA1 happy; Uratama 0xA1 / 0xA0 (counts up to 6, the toy shows 4).
+ *  - Tama-Go / Friends: 0x327 hunger (up to 6), 0x326 happy (up to 7), shown as 4 hearts (rounded).
+ *  - Devilgotchi: RAM 3 hunger (0..4), RAM 2 the second meter (0..8, half hearts).
+ * Each page checked on the Mac (tools/classic/gpl/hsrch.c: the toy's own meter screens, values set one by one); the
+ * Yasashii, Tamaotch, Santa, V3, Uratama and T7 places come from Rurounik's classic EZTOOLS (classic_eztools.h,
+ * classic_ez_splb.h), which write exactly these to fill the hearts. */
+static int care_q(int v) { return ((v & 15) + 1) / 4; }
+static int care_4(int v) { return v < 0 ? 0 : v > 4 ? 4 : v; }
+static int care_scale(int v, int max) { if (v < 0) v = 0; if (v > max) v = max; return (v * 4 + max / 2) / max; }
 bool cls_care(int *hun, int *hap, int *cm)
 {
-    if (!s_c || !s_ci || s_ci->age != CLS_AGE(0x054, 0x055) || cls_is_homebrew(s_ci)) return false;
+    if (!s_ci || cls_is_homebrew(s_ci)) return false;
+    *cm = -1;
+    if (s_dv) {
+        const uint8_t *r = devil_ram(s_dv);
+        if (!r) return false;
+        *hun = care_4(r[3] & 15); *hap = ((r[2] & 15) > 8 ? 8 : (r[2] & 15) + 1) / 2;
+        return true;
+    }
+    if (s_v3) {
+        const uint8_t *r = s_ci->kind == CLS_URA ? vintage_ura_ram() : v3_ram();   /* (from guest address 0x40) */
+        if (!r) return false;
+        const int h = s_ci->kind == CLS_URA ? 0xA1 : 0xA2, p = h - 1;
+        *hun = care_4(r[h - 0x40]); *hap = care_4(r[p - 0x40]);
+        return true;
+    }
+    if (s_t7) {
+        *hun = care_scale(g_wram[0x327], 6); *hap = care_scale(g_wram[0x326], 7);
+        return true;
+    }
+    if (!s_c) return false;
     const uint8_t *r = s_c->s.ram;
-    *hun = ((r[0x040] & 15) + 1) / 4; *hap = ((r[0x041] & 15) + 1) / 4; *cm = r[0x042] & 15;
-    return true;
+    if (s_ci->age == CLS_AGE(0x054, 0x055) ||                                   /* P1 / P1 Japan / P2 */
+        (s_ci->icons == CLS_ICO_TAMA2 && s_ci->clk == CLS_CLK_24) ||            /* Angel */
+        s_ci->icons == CLS_ICO_MORINO) {                                         /* Morino */
+        *hun = care_q(r[0x040]); *hap = care_q(r[0x041]);
+        if (s_ci->icons != CLS_ICO_MORINO) *cm = r[0x042] & 15;
+        return true;
+    }
+    if ((s_ci->icons == CLS_ICO_TAMA2 && s_ci->clk == CLS_CLK_12) || s_ci->kind == CLS_DIGI) {   /* Genjintchi, Mothra, Digimon */
+        *hun = (r[0x03F] & 15) ? 4 : care_4(r[0x03E] & 15); *hap = care_4(r[0x03D] & 15);
+        return true;
+    }
+    if (s_ci->clk == CLS_CLK_UMI) { *hun = care_4(r[0x07E] & 15); *hap = care_4(r[0x07F] & 15); return true; }
+    if (s_ci->kind == CLS_YAS) { *hun = care_4(r[0x031] & 15); *hap = care_4(r[0x032] & 15); return true; }
+    if (s_ci->icons == CLS_ICO_OTCH) { *hun = care_4(r[0x1E0] & 15); *hap = care_4(r[0x1E1] & 15); return true; }
+    if (s_ci->clk == CLS_CLK_SANTA) { *hun = care_4(r[0x008] & 15); *hap = care_4(r[0x009] & 15); return true; }
+    return false;
 }
 
 /* the pet's age for the game list (2026-12-15): from the copy the last save made, -1 = not known */

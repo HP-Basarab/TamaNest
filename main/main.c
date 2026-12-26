@@ -9615,6 +9615,15 @@ static void game_loop_run(void)
             }
 #elif TL_AUTOTEST == 7
             s_btn_mask = 0;                                  /* (M!X nap test: no keys, runs until reflashed) */
+#elif TL_AUTOTEST == 8
+            {   /* (2026-12-27) RECORD GIF: a 5 s clip from 3 s on, A pressed now and then so the picture moves */
+                static bool rec;
+                s_btn_mask = (ms >= 2000 && ms % 1500 < 120) ? 1 : 0;
+                if (s_t18 || s_mix_audio) kq_push(s_btn_mask);
+                if (ms < 1000) rec = false;
+                if (ms >= 3000 && !rec) { rec = true; s_gif_sec = 5; if (!gif_begin(0)) ESP_LOGE(TAG, "GIFTEST: no room"); }
+                if (ms > 10000) { at0 = 0; break; }
+            }
 #elif TL_AUTOTEST == 6
             s_btn_mask = 0;                                  /* (game switching: no keys, 15 s each) */
             if (ms > 15000) { at0 = 0; break; }
@@ -17781,6 +17790,40 @@ static void ui_task(void *arg)
         ESP_LOGW(TAG, "SWITCHTEST end | PSRAM free %u largest %u | internal free %u largest %u",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    }
+#elif TL_AUTOTEST == 8
+    {   /* (2026-12-27) RECORD GIF + playback check: record in each game, then read the clip back as the SCREENSHOTS view
+         * does and time it */
+        static const char *const G[] = { "color_en.bin", "on_magic_en.bin", "ps_vdptest.bin" };
+        for (unsigned i = 0; i < sizeof G / sizeof G[0]; i++) {
+            s_autotest = true;
+            if (game_start(G[i])) game_loop();
+            s_autotest = false;
+            for (int w = 0; w < 600 && s_gif_busy; w++) vTaskDelay(pdMS_TO_TICKS(100));
+            char path[112]; snprintf(path, sizeof path, "/sdcard/screenshots/%s", s_gif_name);
+            struct stat st; const long sz = stat(path, &st) == 0 ? (long)st.st_size : -1;
+            uint16_t *px = heap_caps_malloc(128 * 128 * 2, MALLOC_CAP_SPIRAM);
+            GifIn *g = px ? gif_in_open(path, 128, 128, PET_KEY) : NULL;
+            int n = 0, d, cs = 0, r;
+            int64_t t0 = esp_timer_get_time(), dec = 0, pres = 0, pmax = 0;
+            while (g && (r = gif_in_next(g, px, &d)) == 1 && n < 1000) {
+                const int64_t a = esp_timer_get_time();
+                dec += a - t0;
+                n++; cs += d;
+                if (n <= 20) {                     /* (the first frames drawn like the viewer: how long a redraw takes) */
+                    vlcd_clear(0); ovpic_add(px, 128, 128, 48, 12, 384, 384);
+                    s_present_y0 = 4; s_present_y1 = 132; vlcd_present(); s_present_y0 = 0; s_present_y1 = VL;
+                    const int64_t p = esp_timer_get_time() - a; pres += p; if (p > pmax) pmax = p;
+                }
+                t0 = esp_timer_get_time();
+            }
+            vlcd_clear(0);
+            ESP_LOGW(TAG, "GIFTEST %s: %s %ld bytes, %d frames, %d.%02d s long, reading %lld ms in all, redraw avg %lld ms max %lld ms",
+                     G[i], s_gif_name, sz, n, cs / 100, cs % 100, (long long)(dec / 1000), (long long)(n ? pres / (n < 20 ? n : 20) / 1000 : 0),
+                     (long long)(pmax / 1000));
+            gif_in_close(g); heap_caps_free(px);
+        }
+        ESP_LOGW(TAG, "GIFTEST end");
     }
 #elif TL_AUTOTEST == 3
     {   /* (2026-12-20) Plus Color infrared, sender alone: C x3 (home), A x5, B, B, B (CONNECT); the game keeps calling */
