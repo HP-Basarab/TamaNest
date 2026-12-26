@@ -1330,7 +1330,7 @@ static void vlcd_present(void)
 #if CONFIG_TAMANEST_BOARD_LCD154
 #define MENU_BAND_BYTES 15360u
 #else
-#define MENU_BAND_BYTES (480u * 8u * 2u)   /* the 2.16 BSP's LVGL band: 8 rows (buffer_height), copied to internal DMA RAM per send */
+#define MENU_BAND_BYTES (480u * 4u * 2u)   /* the 2.16 BSP keeps a menu band buffer of 16, 8 or 4 rows (whatever internal RAM has); 4 rows is the least it needs */
 #endif
 static lv_display_t *s_disp;
 static uint16_t *s_strip;                         /* internal, DMA capable */
