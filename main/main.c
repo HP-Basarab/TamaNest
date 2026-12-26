@@ -9624,6 +9624,9 @@ static void game_loop_run(void)
                 if (ms >= 3000 && !rec) { rec = true; s_gif_sec = 5; if (!gif_begin(0)) ESP_LOGE(TAG, "GIFTEST: no room"); }
                 if (ms > 10000) { at0 = 0; break; }
             }
+#elif TL_AUTOTEST == 9
+            s_btn_mask = 0;                                  /* (classic status bars: no keys, 6 s each) */
+            if (ms > 6000) { at0 = 0; break; }
 #elif TL_AUTOTEST == 6
             s_btn_mask = 0;                                  /* (game switching: no keys, 15 s each) */
             if (ms > 15000) { at0 = 0; break; }
@@ -9996,7 +9999,7 @@ static void game_loop_run(void)
     while (s_emu_task_alive) vTaskDelay(pdMS_TO_TICKS(5));
     if (s_emu && !s_autotest) { snap_capture(); save_write_snap(s_game_file); }
     else if (s_t18 && !s_autotest && t18g_snapshot()) { pet_grab_t18(true); save_write_snap(s_game_file); }
-    else if (s_cls && cls_snapshot()) save_write_snap(s_game_file);
+    else if (s_cls && !s_autotest && cls_snapshot()) save_write_snap(s_game_file);
     if (s_emu && s_export_req && !s_game_broken) { force_game_save(s_emu); rom_export(); }   /* .sav above keeps the state from before */
     s_export_req = false; s_quit_req = false;
     s_shot_at = 0; s_shot_show = 0; s_shot_req_grab = false; s_shot_grabbed = false;   /* no screenshot countdown left over */
@@ -17824,6 +17827,25 @@ static void ui_task(void *arg)
             gif_in_close(g); heap_caps_free(px);
         }
         ESP_LOGW(TAG, "GIFTEST end");
+    }
+#elif TL_AUTOTEST == 9
+    {   /* (2026-12-27) classic status bars: start every classic on the card for 6 s (no keys, no saves); the game loop logs
+         * "Status bars: hunger N, happy N (hearts)" */
+        s_bars_on = true;
+        const int n = cls_scan_cached(true);
+        for (int i = 0; i < n; i++) {
+            const ClsRom *r = &s_cls_cache[i];
+            char path[160];
+            if (r->dir[0]) snprintf(path, sizeof path, "/sdcard/roms/%s/%s", r->dir, r->file);
+            else snprintf(path, sizeof path, "/sdcard/roms/%s", r->file);
+            ESP_LOGW(TAG, "BARTEST %d/%d %s (%s)", i + 1, n, r->ci->name, r->file);
+            s_autotest = true;
+            s_bar_hunger = s_bar_happy = -9;
+            if (cls_start(path, r->file, r->ci)) game_loop();
+            else ESP_LOGE(TAG, "BARTEST %s did not start", r->file);
+            s_autotest = false;
+        }
+        ESP_LOGW(TAG, "BARTEST end");
     }
 #elif TL_AUTOTEST == 3
     {   /* (2026-12-20) Plus Color infrared, sender alone: C x3 (home), A x5, B, B, B (CONNECT); the game keeps calling */
