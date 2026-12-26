@@ -25,6 +25,7 @@
 #include "classic/friends_link.h"
 #include "classic/cls_pet.h"   /* (the classic pet's picture from the dot matrix) */
 #include "skin_img.h"
+#include "gif_out.h"
 #include "jpg_thumb.h"
 #include "t18_ble.h"
 #include "t18_nest_link.h"
@@ -333,6 +334,16 @@ static volatile bool s_clock_redraw;
 static volatile int64_t s_shot_at;                 /* when to take it (0 = no countdown) */
 static volatile int s_shot_show;                   /* border clock shows: 0 the time, 1..3 countdown, -1 OK, -2 failed */
 static volatile bool s_shot_req_grab, s_shot_grabbed;   /* ui -> display task: copy the picture; display -> ui: done */
+/* RECORD GIF (2026-12-27, Discord request): the display task copies the game picture up to 10 times a second while
+ * s_gif_rec; the border clock shows s_gif_show (> 0 seconds left, -1 saving, -2 saved, -3 failed). */
+static volatile bool s_gif_rec, s_gif_done, s_gif_busy;
+static volatile int s_gif_show, s_gif_pct;
+static volatile int64_t s_gif_end;
+static int s_gif_sec = 5;                          /* (last length chosen, NVS settings/gifsec) */
+static void gif_capture(void);
+static void gif_loop_step(int64_t now);
+static void gif_game_end(void);
+static bool gif_menu(void);
 static void shot_grab(void);
 /* SCREENSHOT BUTTON (owner 2026-12-22): instead of the 3 s timer, the quick menu can put a camera button and an X in the
  * border under the game (2.16, normal size, games that do not use the touch screen themselves). A tap on the camera takes
@@ -1855,7 +1866,13 @@ static void game_clock_draw(void)
     if (s_cls && cls_pad_count()) return;          /* (Yasashii: its top buttons sit in the border) */
     int m = clock_shown() ? clock_minute() : -1;
     vlcd_rect(0, 0, GCLK_VW, GCLK_VH, 0);         /* s_vlcd is free while a game runs: use its corner */
-    if (s_shot_show) {                             /* screenshot countdown / result instead of the time */
+    if (s_gif_show) {                              /* RECORD GIF: seconds left, then saving */
+        char t[12];
+        if (s_gif_show > 0) snprintf(t, sizeof t, "REC %d", s_gif_show);
+        else if (s_gif_show == -1) snprintf(t, sizeof t, "GIF %d%%", s_gif_pct > 99 ? 99 : s_gif_pct);
+        else snprintf(t, sizeof t, "GIF %s", s_gif_show == -2 ? "OK" : "--");
+        vlcd_text(1, 0, t, 2);
+    } else if (s_shot_show) {                      /* screenshot countdown / result instead of the time */
         char t[8];
         if (s_shot_show > 0) snprintf(t, sizeof t, IC_CAMERA " %d", s_shot_show);
         else snprintf(t, sizeof t, IC_CAMERA " %s", s_shot_show == -1 ? "OK" : "--");
@@ -2466,6 +2483,7 @@ static void display_task(void *arg)
             if (s_bars_redraw) { s_bars_redraw = false; if (!s_lcd_off_shown) bars_draw(); }
             if (s_shotbar_redraw && !s_in_quick) { s_shotbar_redraw = false; if (!s_lcd_off_shown) shotbar_draw(); }
             if (s_shot_req_grab) { s_shot_req_grab = false; shot_grab(); s_shot_grabbed = true; }   /* what is on screen now */
+            if (s_gif_rec) gif_capture();          /* (RECORD GIF: a frame, at most 10 a second) */
             if (s_pad_redraw && s_cls && cls_pad_count() && !s_lcd_off_shown) {   /* Yasashii's buttons changed */
                 s_pad_redraw = false; pad_border_draw(); s_show_all = true;
             }
@@ -9817,6 +9835,7 @@ static void game_loop_run(void)
                 s_clock_redraw = true; xSemaphoreGive(s_present_req);
                 shot_msg_until = esp_timer_get_time() + 1500000;
             }
+            gif_loop_step(now);                    /* (RECORD GIF: countdown, end, saving) */
             if (shot_msg_until && now > shot_msg_until) {
                 shot_msg_until = 0; s_shot_show = 0; s_clock_redraw = true;
                 if (s_shotbar_on && s_shotbar_state >= 3) { s_shotbar_state = 0; s_shotbar_redraw = true; }
@@ -9912,6 +9931,7 @@ static void game_loop_run(void)
     s_export_req = false; s_quit_req = false;
     s_shot_at = 0; s_shot_show = 0; s_shot_req_grab = false; s_shot_grabbed = false;   /* no screenshot countdown left over */
     s_shotbar_req = false; s_shotbar_state = 0;
+    gif_game_end();                                /* (a recording still running: saved with what it has) */
     game_stop();
     game_display_end();
     /* The menu appears at once; A is still held, but the menu only reacts to new presses. */
@@ -10728,6 +10748,7 @@ static void brightness_load_apply(void)
         if (nvs_get_i32(nvs, "foodrom", &v) == ESP_OK) s_food_game = v != 0;
         if (nvs_get_i32(nvs, "mistakes", &v) == ESP_OK) s_mistakes_on = v != 0;
         if (nvs_get_i32(nvs, "petline", &v) == ESP_OK) s_petline_on = v != 0;
+        if (nvs_get_i32(nvs, "gifsec", &v) == ESP_OK && (v == 3 || v == 5 || v == 10)) s_gif_sec = (int)v;
         if (nvs_get_i32(nvs, "clock24", &v) == ESP_OK) s_clock24 = v != 0;
         if (nvs_get_i32(nvs, "speedmem", &v) == ESP_OK) s_speed_remember = v != 0;
         if (nvs_get_i32(nvs, "gclock_sk", &v) == ESP_OK) s_gclock_sk = v != 0;
@@ -14801,6 +14822,121 @@ static bool shot_save(char *name, size_t n)
              (esp_timer_get_time() - t0) / 1000, rows, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return ok;
 }
+/* RECORD GIF (2026-12-27, Discord request: short clips with a choice of length). Quick menu > RECORD GIF: 3, 5 or 10
+ * seconds. The quick menu closes, the game runs on, and the display task copies the picture (through shot_grab: the
+ * game's own colours, classic skins put back) at most 10 times a second into PSRAM frames. The border clock counts
+ * down (REC n), then a low-priority task writes SD:/screenshots/<rom>_<date>.gif (each game pixel 4x4, loops; GIF n%,
+ * then GIF OK). Frames that did not change take no room (the next one only comes with a new picture). */
+#define GIF_FPS_US 100000
+#define GIF_MAX 100
+static uint16_t *s_gif_fr[GIF_MAX];                /* PSRAM, one game picture each (GRAM_W x GRAM_H) */
+static int64_t s_gif_t[GIF_MAX], s_gif_t0;
+static volatile int s_gif_n, s_gif_max;
+static bool s_gif_bgr, s_gif_inv;
+static int s_gif_w, s_gif_h;
+static char s_gif_name[64];
+static void gif_free(void)
+{
+    for (int i = 0; i < GIF_MAX; i++) { heap_caps_free(s_gif_fr[i]); s_gif_fr[i] = NULL; }
+    s_gif_n = 0;
+}
+static void gif_capture(void)                      /* display task */
+{
+    const int64_t now = esp_timer_get_time();
+    if (now >= s_gif_end || s_gif_n >= s_gif_max) { s_gif_rec = false; s_gif_done = true; return; }
+    if (s_lcd_off_shown || now < s_gif_t0) return;   /* (screen off, or the quick menu has not closed yet) */
+    if (s_gif_n && now - s_gif_t[s_gif_n - 1] < GIF_FPS_US) return;
+    shot_grab();
+    if (!s_shot_ok) return;
+    uint16_t *f = heap_caps_malloc(GRAM_W * GRAM_H * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    if (!f) { s_gif_rec = false; s_gif_done = true; return; }
+    memcpy(f, s_shot, GRAM_W * GRAM_H * sizeof(uint16_t));
+    if (!s_gif_n) { s_gif_bgr = s_shot_bgr; s_gif_inv = s_shot_inv; }
+    s_gif_fr[s_gif_n] = f; s_gif_t[s_gif_n] = now; s_gif_n++;
+}
+static void gif_progress(int pct)
+{
+    if (pct / 5 != s_gif_pct / 5) { s_gif_pct = pct; s_clock_redraw = true; xSemaphoreGive(s_present_req); }
+}
+static void gif_task(void *arg)
+{
+    const int n = s_gif_n;
+    static uint16_t d[GIF_MAX];
+    for (int k = 0; k < n; k++) {                  /* each frame lasts until the next one (the last: until the end) */
+        const int64_t until = k + 1 < n ? s_gif_t[k + 1] : s_gif_end;
+        int64_t cs = (until - s_gif_t[k]) / 10000;
+        d[k] = (uint16_t)(cs < 2 ? 2 : cs > 65535 ? 65535 : cs);
+    }
+    char path[112]; snprintf(path, sizeof path, "/sdcard/screenshots/%s", s_gif_name);
+    mkdir("/sdcard/screenshots", 0777);
+    const int64_t t0 = esp_timer_get_time();
+    const bool ok = n > 0 && gif_write(path, s_gif_w, s_gif_h, GRAM_W, 4, s_gif_fr, d, n, s_gif_bgr, s_gif_inv, gif_progress);
+    ESP_LOGI(TAG, "RECORD GIF %s: %s (%d frames over %.1f s, written in %lld ms)", path, ok ? "saved" : "FAILED", n,
+             (s_gif_end - s_gif_t0) / 1e6, (long long)((esp_timer_get_time() - t0) / 1000));
+    gif_free();
+    s_gif_show = ok ? -2 : -3; s_clock_redraw = true; xSemaphoreGive(s_present_req);
+    s_gif_busy = false;
+    vTaskDeleteWithCaps(NULL);
+}
+static void gif_start_save(void)
+{
+    s_gif_busy = true; s_gif_show = -1; s_gif_pct = 0; s_clock_redraw = true; xSemaphoreGive(s_present_req);
+    if (xTaskCreatePinnedToCoreWithCaps(gif_task, "gif", 6144, NULL, 2, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+        ESP_LOGW(TAG, "RECORD GIF: no task for saving");
+        gif_free(); s_gif_busy = false; s_gif_show = -3;
+    }
+}
+static void gif_loop_step(int64_t now)             /* game loop (ui task) */
+{
+    static int64_t msg_until;
+    if (s_gif_rec) {
+        const int left = (int)((s_gif_end - now + 999999) / 1000000);
+        if (left > 0 && left != s_gif_show) { s_gif_show = left; s_clock_redraw = true; xSemaphoreGive(s_present_req); }
+        if (now >= s_gif_end) xSemaphoreGive(s_present_req);   /* (the display task ends the recording) */
+    }
+    if (s_gif_done) {
+        s_gif_done = false;
+        bsp_display_brightness_set(s_brightness / 4); vTaskDelay(pdMS_TO_TICKS(70)); bsp_display_brightness_set(s_brightness);   /* shutter blink */
+        gif_start_save();
+    }
+    if ((s_gif_show == -2 || s_gif_show == -3) && !msg_until) msg_until = now + 2000000;
+    if (msg_until && now > msg_until) { msg_until = 0; s_gif_show = 0; s_clock_redraw = true; xSemaphoreGive(s_present_req); }
+}
+static void gif_game_end(void)                     /* ui task, the game is stopping */
+{
+    if (s_gif_rec) { s_gif_rec = false; vTaskDelay(pdMS_TO_TICKS(20)); s_gif_end = esp_timer_get_time(); s_gif_done = false; if (s_gif_n) gif_start_save(); }
+    else if (s_gif_done) { s_gif_done = false; gif_start_save(); }
+    if (!s_gif_busy) s_gif_show = 0;
+}
+static bool gif_menu(void)                         /* quick menu > RECORD GIF: true = go back to the game, recording */
+{
+    static const char *const LEN[3] = { IC_CAMERA " 3 SECONDS", IC_CAMERA " 5 SECONDS", IC_CAMERA " 10 SECONDS" };
+    static const int SECS[3] = { 3, 5, 10 };
+    int sel = s_gif_sec == 3 ? 0 : s_gif_sec == 10 ? 2 : 1;
+    const int r = run_list(IC_CAMERA " RECORD GIF", LEN, 3, sel);
+    if (r < 0) return false;
+    s_gif_sec = SECS[r]; save_flag("gifsec", s_gif_sec);
+    /* room: one 32 KB frame per tenth of a second, keeping 1 MB of PSRAM free for the game */
+    const size_t fr = GRAM_W * GRAM_H * sizeof(uint16_t), keep = 1024 * 1024, freep = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    int max = freep > keep ? (int)((freep - keep) / (fr + 64)) : 0;
+    if (max > s_gif_sec * 10) max = s_gif_sec * 10;
+    if (max < 10) { tool_msg(IC_CAMERA " RECORD GIF", "NOT ENOUGH MEMORY FOR A CLIP IN THIS GAME RIGHT NOW.", NULL); return false; }
+    gif_free();
+    s_gif_w = s_dmc_active ? DMC_WIDTH : GRAM_W; s_gif_h = s_dmc_active ? DMC_HEIGHT : GRAM_H;
+    char base[64]; snprintf(base, sizeof base, "%s", s_game_file);
+    char *dot = strrchr(base, '.'); if (dot) *dot = 0;
+    rtc_time_t t; bool lost = false;
+    if (rtc_read(&t, &lost) && !lost) snprintf(s_gif_name, sizeof s_gif_name, "%.36s_%04d-%02d-%02d_%02d%02d%02d.gif", base, t.year, t.month, t.day, t.hour, t.minute, t.second);
+    else snprintf(s_gif_name, sizeof s_gif_name, "%.36s_%lld.gif", base, (long long)(esp_timer_get_time() / 1000000));
+    s_gif_max = max; s_gif_done = false;
+    s_gif_t0 = esp_timer_get_time() + 300000;      /* (from just after the quick menu has closed) */
+    s_gif_end = s_gif_t0 + (int64_t)s_gif_sec * 1000000;
+    s_gif_show = s_gif_sec;
+    ESP_LOGI(TAG, "RECORD GIF: %d s, up to %d frames (PSRAM free %u)", s_gif_sec, max, (unsigned)freep);
+    s_gif_rec = true;
+    return true;
+}
+
 
 static void dev_skin_job(void *a)                  /* (developer builds) SKIN ON/OFF in a classic game */
 {
@@ -14846,7 +14982,7 @@ static void quick_menu_body(void)
         const char *xp = export_armed ? IC_EXPORT " EXPORT: B AGAIN" : IC_EXPORT " EXPORT SAVE";
         /* item list built per pass: ids, so optional items (points, test items) can come and go */
         enum { Q_POWEROFF = 100 };
-        enum { Q_BRIGHT, Q_SOUND, Q_SCREEN, Q_BORDER, Q_EXTRAS, Q_POINTS, Q_DLC, Q_BUMP, Q_GMENU, Q_SHOT, Q_HEART, Q_SNAP5, Q_SNAP10, Q_DMCHILD, Q_QUIT, Q_RESTART, Q_EXPORT, Q_INFO };
+        enum { Q_BRIGHT, Q_SOUND, Q_SCREEN, Q_BORDER, Q_EXTRAS, Q_POINTS, Q_DLC, Q_BUMP, Q_GMENU, Q_SHOT, Q_GIF, Q_HEART, Q_SNAP5, Q_SNAP10, Q_DMCHILD, Q_QUIT, Q_RESTART, Q_EXPORT, Q_INFO };
         const char *items[22]; int ids[22], n = 0;
         items[n] = b;  ids[n++] = Q_BRIGHT;
         items[n] = so; ids[n++] = Q_SOUND;
@@ -14860,6 +14996,7 @@ static void quick_menu_body(void)
         if (s_emu && !s_t18 && !s_cls && s_emu->dev.nfc_pn512) { items[n] = IC_NFC " BUMP"; ids[n++] = Q_BUMP; }   /* (4U / 4U+) */
         if (s_cls && s_cls_info && s_cls_info->kind == CLS_DEVIL) { items[n] = IC_PLAY " GAME MENU"; ids[n++] = Q_GMENU; }   /* (the phone game's menu key) */
         items[n] = shotbar_possible() ? IC_CAMERA " SCREENSHOT" : IC_CAMERA " SCREENSHOT IN 3S"; ids[n++] = Q_SHOT;
+        if (!s_gif_busy && !s_gif_rec) { items[n] = IC_CAMERA " RECORD GIF"; ids[n++] = Q_GIF; }
 #if TL_RAMDUMP == 3
         items[n] = "SNAPSHOT IN 5S";  ids[n++] = Q_SNAP5;
         items[n] = "SNAPSHOT IN 10S"; ids[n++] = Q_SNAP10;
@@ -14914,6 +15051,7 @@ static void quick_menu_body(void)
             else { s_shot_show = 0; s_shot_at = esp_timer_get_time() + 3000000; }
             break;
         }   /* back to the game, count down */
+        else if (id == Q_GIF) { if (gif_menu()) break; }   /* back to the game, recording */
         else if (id == Q_QUIT) { s_quit_req = true; break; }
         else if (id == Q_POWEROFF) {                  /* leave the game (saved as usual), then switch off from the menus */
             restart_armed = false; export_armed = false;
