@@ -92,8 +92,8 @@ static inline uint16_t fix(uint16_t c, bool bgr, bool inv)
     return c;
 }
 
-bool gif_write(const char *path, int w, int h, int pitch, int sc, uint16_t *const *frames, const uint16_t *delay_cs, int n,
-               bool bgr, bool inv, void (*progress)(int pct))
+bool gif_write_src(const char *path, int w, int h, int pitch, int sc, gif_frame_fn get, void *ctx, const uint16_t *delay_cs, int n,
+                   bool bgr, bool inv, void (*progress)(int pct))
 {
     if (n <= 0 || w <= 0 || h <= 0) return false;
     Gw g = { 0 }; g.ok = true;
@@ -108,9 +108,11 @@ bool gif_write(const char *path, int w, int h, int pitch, int sc, uint16_t *cons
         /* the colour table: exact when the clip has 256 colours or fewer */
         memset(seen, 0, 65536 / 8); memset(pal, 0, 768);
         int nc = 0;
-        for (int k = 0; k < n && nc <= 256; k++)
+        for (int k = 0; k < n && nc <= 256; k++) {
+            const uint16_t *fr = get(ctx, k);
+            if (!fr) { ok = false; break; }
             for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-                const uint16_t c = fix(frames[k][y * pitch + x], bgr, inv);
+                const uint16_t c = fix(fr[y * pitch + x], bgr, inv);
                 if (!(seen[c >> 3] & (1 << (c & 7)))) {
                     seen[c >> 3] |= (uint8_t)(1 << (c & 7));
                     if (nc < 256) { map[c] = (uint8_t)nc; pal[nc * 3] = (uint8_t)(((c >> 11) & 31) * 255 / 31);
@@ -118,6 +120,8 @@ bool gif_write(const char *path, int w, int h, int pitch, int sc, uint16_t *cons
                     nc++;
                 }
             }
+            if (!(k & 15)) GIF_YIELD();
+        }
         if (nc > 256) {                             /* too many: an even 6 x 7 x 6 cube */
             for (int r = 0; r < 6; r++) for (int gg = 0; gg < 7; gg++) for (int b = 0; b < 6; b++) {
                 const int i = r * 42 + gg * 6 + b;
@@ -128,8 +132,7 @@ bool gif_write(const char *path, int w, int h, int pitch, int sc, uint16_t *cons
                 map[c] = (uint8_t)(r * 42 + gg * 6 + b);
             }
         }
-        g.f = fopen(tmp, "wb");
-        ok = g.f != NULL;
+        if (ok) { g.f = fopen(tmp, "wb"); ok = g.f != NULL; }
     }
     if (ok) {
         static char vbuf[4096];
@@ -141,7 +144,9 @@ bool gif_write(const char *path, int w, int h, int pitch, int sc, uint16_t *cons
         static const uint8_t loop[19] = { 0x21, 0xFF, 0x0B, 'N','E','T','S','C','A','P','E','2','.','0', 0x03, 0x01, 0x00, 0x00, 0x00 };
         put(&g, loop, sizeof loop);
         for (int k = 0; k < n && g.ok; k++) {
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) cur[y * w + x] = map[fix(frames[k][y * pitch + x], bgr, inv)];
+            const uint16_t *fr = get(ctx, k);
+            if (!fr) { g.ok = false; break; }
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) cur[y * w + x] = map[fix(fr[y * pitch + x], bgr, inv)];
             int x0 = 0, y0 = 0, x1 = w - 1, y1 = h - 1;
             if (k) {                                /* only the rectangle that changed */
                 x0 = w; y0 = h; x1 = -1; y1 = -1;
@@ -173,4 +178,12 @@ bool gif_write(const char *path, int w, int h, int pitch, int sc, uint16_t *cons
     if (!ok) remove(tmp);
     free(map); free(seen); free(cur); free(prev); free(g.htab); free(g.ctab); free(pal);
     return ok;
+}
+typedef struct { uint16_t *const *frames; } ArrSrc;
+static const uint16_t *arr_get(void *ctx, int k) { return ((ArrSrc *)ctx)->frames[k]; }
+bool gif_write(const char *path, int w, int h, int pitch, int sc, uint16_t *const *frames, const uint16_t *delay_cs, int n,
+               bool bgr, bool inv, void (*progress)(int pct))
+{
+    ArrSrc a = { frames };
+    return gif_write_src(path, w, h, pitch, sc, arr_get, &a, delay_cs, n, bgr, inv, progress);
 }

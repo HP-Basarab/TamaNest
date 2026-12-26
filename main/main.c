@@ -2513,7 +2513,6 @@ static void display_task(void *arg)
             if (s_bars_redraw) { s_bars_redraw = false; if (!s_lcd_off_shown) bars_draw(); }
             if (s_shotbar_redraw && !s_in_quick) { s_shotbar_redraw = false; if (!s_lcd_off_shown) shotbar_draw(); }
             if (s_shot_req_grab) { s_shot_req_grab = false; shot_grab(); s_shot_grabbed = true; }   /* what is on screen now */
-            if (s_gif_rec) gif_capture();          /* (RECORD GIF: a frame, at most 10 a second) */
             if (s_pad_redraw && s_cls && cls_pad_count() && !s_lcd_off_shown) {   /* Yasashii's buttons changed */
                 s_pad_redraw = false; pad_border_draw(); s_show_all = true;
             }
@@ -2521,6 +2520,7 @@ static void display_task(void *arg)
             uint32_t r0 = s_pr_rows;
             uint64_t w0 = s_emu ? s_emu->lcd_writes : 0;
             game_present();
+            if (s_gif_rec) gif_capture();          /* (RECORD GIF: the picture just sent, up to 50 a second) */
             if (s_pr_rows != r0 && s_emu && s_emu->lcd_writes != w0) s_middraw++;   /* the game drew more while we sent */
             if (s_pr_rows != r0) {
                 last_picture = t0;
@@ -14921,32 +14921,79 @@ static bool shot_save(char *name, size_t n)
  * game's own colours, classic skins put back) at most 10 times a second into PSRAM frames. The border clock counts
  * down (REC n), then a low-priority task writes SD:/screenshots/<rom>_<date>.gif (each game pixel 4x4, loops; GIF n%,
  * then GIF OK). Frames that did not change take no room (the next one only comes with a new picture). */
-#define GIF_FPS_US 100000
-#define GIF_MAX 100
-static uint16_t *s_gif_fr[GIF_MAX];                /* PSRAM, one game picture each (GRAM_W x GRAM_H) */
-static int64_t s_gif_t[GIF_MAX], s_gif_t0;
+/* (2026-12-27, owner: the 10-a-second clips skipped frames and did not look like the game) every new picture is kept,
+ * up to 50 a second (GIF delays are whole 1/100 s and players slow anything under 2/100 s down), as just the rectangle
+ * that changed since the last one, so long clips of busy games still fit; frame times are rounded as a running total,
+ * so the clip keeps the game's speed. */
+#define GIF_MIN_US 20000
+#define GIF_MAX 600
+typedef struct { int16_t x, y, w, h; uint16_t px[]; } GifFr;
+static EXT_RAM_BSS_ATTR GifFr *s_gif_fr[GIF_MAX];  /* PSRAM: frame 0 whole, then what changed */
+static EXT_RAM_BSS_ATTR int64_t s_gif_t[GIF_MAX];
+static int64_t s_gif_t0;
 static volatile int s_gif_n, s_gif_max;
+static size_t s_gif_room;                          /* PSRAM bytes the clip may still use */
+static uint16_t *s_gif_last;                       /* the picture as it was at the last frame (GRAM_W pitch) */
 static bool s_gif_bgr, s_gif_inv;
 static int s_gif_w, s_gif_h;
 static char s_gif_name[64];
 static void gif_free(void)
 {
     for (int i = 0; i < GIF_MAX; i++) { heap_caps_free(s_gif_fr[i]); s_gif_fr[i] = NULL; }
+    heap_caps_free(s_gif_last); s_gif_last = NULL;
     s_gif_n = 0;
 }
-static void gif_capture(void)                      /* display task */
+static void gif_capture(void)                      /* display task, after a picture went out (or a wake-up) */
 {
     const int64_t now = esp_timer_get_time();
     if (now >= s_gif_end || s_gif_n >= s_gif_max) { s_gif_rec = false; s_gif_done = true; return; }
     if (s_lcd_off_shown || now < s_gif_t0) return;   /* (screen off, or the quick menu has not closed yet) */
-    if (s_gif_n && now - s_gif_t[s_gif_n - 1] < GIF_FPS_US) return;
+    if (s_gif_n && now - s_gif_t[s_gif_n - 1] < GIF_MIN_US) return;
     shot_grab();
     if (!s_shot_ok) return;
-    uint16_t *f = heap_caps_malloc(GRAM_W * GRAM_H * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
-    if (!f) { s_gif_rec = false; s_gif_done = true; return; }
-    memcpy(f, s_shot, GRAM_W * GRAM_H * sizeof(uint16_t));
-    if (!s_gif_n) { s_gif_bgr = s_shot_bgr; s_gif_inv = s_shot_inv; }
-    s_gif_fr[s_gif_n] = f; s_gif_t[s_gif_n] = now; s_gif_n++;
+    const int w = s_gif_w, h = s_gif_h;
+    int x0 = 0, y0 = 0, x1 = w - 1, y1 = h - 1;
+    if (s_gif_n) {                                 /* the rectangle that changed */
+        x0 = w; y0 = h; x1 = -1; y1 = -1;
+        for (int y = 0; y < h; y++) {
+            const uint16_t *a = (const uint16_t *)s_shot + y * GRAM_W, *b = s_gif_last + y * GRAM_W;
+            if (!memcmp(a, b, (size_t)w * 2)) continue;
+            if (y < y0) y0 = y;
+            y1 = y;
+            int l = 0, r = w - 1;
+            while (a[l] == b[l]) l++;
+            while (a[r] == b[r]) r--;
+            if (l < x0) x0 = l;
+            if (r > x1) x1 = r;
+        }
+        if (x1 < 0) return;                        /* (nothing new: the last frame just lasts longer) */
+    } else {
+        s_gif_last = heap_caps_malloc(GRAM_W * GRAM_H * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+        if (!s_gif_last) { s_gif_rec = false; s_gif_done = true; return; }
+        s_gif_bgr = s_shot_bgr; s_gif_inv = s_shot_inv;
+    }
+    const int rw = x1 - x0 + 1, rh = y1 - y0 + 1;
+    const size_t sz = sizeof(GifFr) + (size_t)rw * rh * 2;
+    GifFr *f = sz + 64 <= s_gif_room ? heap_caps_malloc(sz, MALLOC_CAP_SPIRAM) : NULL;
+    if (!f) { s_gif_end = now; s_gif_rec = false; s_gif_done = true; return; }   /* (room used up: the clip ends here) */
+    s_gif_room -= sz + 64;
+    f->x = (int16_t)x0; f->y = (int16_t)y0; f->w = (int16_t)rw; f->h = (int16_t)rh;
+    for (int y = 0; y < rh; y++) {
+        memcpy(f->px + y * rw, (const uint16_t *)s_shot + (y0 + y) * GRAM_W + x0, (size_t)rw * 2);
+        memcpy(s_gif_last + (y0 + y) * GRAM_W + x0, (const uint16_t *)s_shot + (y0 + y) * GRAM_W + x0, (size_t)rw * 2);
+    }
+    s_gif_fr[s_gif_n] = f; s_gif_t[s_gif_n] = s_gif_n ? now : s_gif_t0; s_gif_n++;
+}
+typedef struct { uint16_t *canvas; int next; } GifSrc;
+static const uint16_t *gif_src_get(void *ctx, int k)   /* gif_write_src: the whole picture of frame k */
+{
+    GifSrc *c = ctx;
+    if (k < c->next) c->next = 0;                  /* (the second pass starts again from frame 0) */
+    for (; c->next <= k; c->next++) {
+        const GifFr *f = s_gif_fr[c->next];
+        for (int y = 0; y < f->h; y++) memcpy(c->canvas + (f->y + y) * GRAM_W + f->x, f->px + y * f->w, (size_t)f->w * 2);
+    }
+    return c->canvas;
 }
 static void gif_progress(int pct)
 {
@@ -14955,16 +15002,20 @@ static void gif_progress(int pct)
 static void gif_task(void *arg)
 {
     const int n = s_gif_n;
-    static uint16_t d[GIF_MAX];
-    for (int k = 0; k < n; k++) {                  /* each frame lasts until the next one (the last: until the end) */
+    static EXT_RAM_BSS_ATTR uint16_t d[GIF_MAX];
+    for (int k = 0; k < n; k++) {                  /* each frame lasts until the next one (the last: until the end), in
+                                                    * 1/100 s rounded as a running total (frames are >= 20 ms apart: >= 2) */
         const int64_t until = k + 1 < n ? s_gif_t[k + 1] : s_gif_end;
-        int64_t cs = (until - s_gif_t[k]) / 10000;
+        const int64_t a = (s_gif_t[k] - s_gif_t0 + 5000) / 10000, b = (until - s_gif_t0 + 5000) / 10000;
+        const int64_t cs = b - a;
         d[k] = (uint16_t)(cs < 2 ? 2 : cs > 65535 ? 65535 : cs);
     }
     char path[112]; snprintf(path, sizeof path, "/sdcard/screenshots/%s", s_gif_name);
     mkdir("/sdcard/screenshots", 0777);
     const int64_t t0 = esp_timer_get_time();
-    const bool ok = n > 0 && gif_write(path, s_gif_w, s_gif_h, GRAM_W, 4, s_gif_fr, d, n, s_gif_bgr, s_gif_inv, gif_progress);
+    GifSrc src = { heap_caps_calloc(GRAM_W * GRAM_H, sizeof(uint16_t), MALLOC_CAP_SPIRAM), 0 };
+    const bool ok = n > 0 && src.canvas && gif_write_src(path, s_gif_w, s_gif_h, GRAM_W, 4, gif_src_get, &src, d, n, s_gif_bgr, s_gif_inv, gif_progress);
+    heap_caps_free(src.canvas);
     ESP_LOGI(TAG, "RECORD GIF %s: %s (%d frames over %.1f s, written in %lld ms)", path, ok ? "saved" : "FAILED", n,
              (s_gif_end - s_gif_t0) / 1e6, (long long)((esp_timer_get_time() - t0) / 1000));
     gif_free();
@@ -14986,7 +15037,7 @@ static void gif_loop_step(int64_t now)             /* game loop (ui task) */
     if (s_gif_rec) {
         const int left = (int)((s_gif_end - now + 999999) / 1000000);
         if (left > 0 && left != s_gif_show) { s_gif_show = left; s_clock_redraw = true; if (s_shotbar_on) s_shotbar_redraw = true; xSemaphoreGive(s_present_req); }
-        if (now >= s_gif_end) xSemaphoreGive(s_present_req);   /* (the display task ends the recording) */
+        if (now >= s_gif_end || (!s_gif_n && now >= s_gif_t0)) xSemaphoreGive(s_present_req);   /* (the display task takes frame 0 and ends the recording) */
     }
     if (s_gif_done) {
         s_gif_done = false;
@@ -15004,11 +15055,11 @@ static void gif_game_end(void)                     /* ui task, the game is stopp
 }
 static bool gif_begin(int64_t delay_us)          /* start recording s_gif_sec seconds after delay_us; false = no room */
 {
-    /* room: one 32 KB frame per tenth of a second, keeping 1 MB of PSRAM free for the game */
-    const size_t fr = GRAM_W * GRAM_H * sizeof(uint16_t), keep = 1024 * 1024, freep = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    int max = freep > keep ? (int)((freep - keep) / (fr + 64)) : 0;
-    if (max > s_gif_sec * 10) max = s_gif_sec * 10;
-    if (max < 10) { ESP_LOGW(TAG, "RECORD GIF: not enough PSRAM (%u free)", (unsigned)freep); return false; }
+    /* room: keep 1 MB of PSRAM free for the game (and 2 whole pictures for writing); at least 10 whole frames' worth */
+    const size_t fr = GRAM_W * GRAM_H * sizeof(uint16_t), keep = 1024 * 1024 + 2 * fr, freep = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    const size_t room = freep > keep ? freep - keep : 0;
+    const int max = GIF_MAX;
+    if (room < 10 * (fr + 64)) { ESP_LOGW(TAG, "RECORD GIF: not enough PSRAM (%u free)", (unsigned)freep); return false; }
     gif_free();
     s_gif_w = s_dmc_active ? DMC_WIDTH : GRAM_W; s_gif_h = s_dmc_active ? DMC_HEIGHT : GRAM_H;
     char base[64]; snprintf(base, sizeof base, "%s", s_game_file);
@@ -15016,11 +15067,11 @@ static bool gif_begin(int64_t delay_us)          /* start recording s_gif_sec se
     rtc_time_t t; bool lost = false;
     if (rtc_read(&t, &lost) && !lost) snprintf(s_gif_name, sizeof s_gif_name, "%.36s_%04d-%02d-%02d_%02d%02d%02d.gif", base, t.year, t.month, t.day, t.hour, t.minute, t.second);
     else snprintf(s_gif_name, sizeof s_gif_name, "%.36s_%lld.gif", base, (long long)(esp_timer_get_time() / 1000000));
-    s_gif_max = max; s_gif_done = false;
+    s_gif_max = max; s_gif_room = room; s_gif_done = false;
     s_gif_t0 = esp_timer_get_time() + delay_us;    /* (quick menu: from just after it has closed) */
     s_gif_end = s_gif_t0 + (int64_t)s_gif_sec * 1000000;
     s_gif_show = s_gif_sec;
-    ESP_LOGI(TAG, "RECORD GIF: %d s, up to %d frames (PSRAM free %u)", s_gif_sec, max, (unsigned)freep);
+    ESP_LOGI(TAG, "RECORD GIF: %d s, up to %d frames in %u KB (PSRAM free %u)", s_gif_sec, max, (unsigned)(room / 1024), (unsigned)freep);
     s_gif_rec = true;
     return true;
 }
@@ -17231,13 +17282,19 @@ static int shot_view(const int16_t *ix, int n, int i)
             shot_names(&s_she[ix[i]], game, sizeof game, when, sizeof when);
             redraw = true;
         } else if (gi && esp_timer_get_time() >= next_t) {   /* the GIF's next frame (it loops) */
-            int d = 10, r = gif_in_next(gi, px, &d);
-            if (r == 0) r = gif_in_next(gi, px, &d);
+            /* frames whose time has already passed are read but not drawn, so the clip plays at its own speed even
+             * though drawing the big picture takes longer than a GIF frame */
+            int d = 10, r;
+            int64_t now = esp_timer_get_time();
+            do {
+                r = gif_in_next(gi, px, &d);
+                if (r == 0) r = gif_in_next(gi, px, &d);
+                if (r != 1) break;
+                next_t += (int64_t)d * 10000;
+            } while (next_t <= now);
             if (r != 1) { gif_in_close(gi); gi = NULL; }
             else {
-                const int64_t now = esp_timer_get_time();
-                next_t += (int64_t)d * 10000;
-                if (next_t < now) next_t = now;    /* (drawing is slower than the GIF: no catching up) */
+                if (next_t < now - 1000000) next_t = now;   /* (far behind, e.g. after LOADING: start the timing again) */
                 s_present_y0 = 4; s_present_y1 = 132;   /* only the picture's menu rows */
                 vlcd_present();
                 s_present_y0 = 0; s_present_y1 = VL;
