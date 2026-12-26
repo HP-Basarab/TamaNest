@@ -931,6 +931,7 @@ static void dc_sat_preview(int k,int n,int value)
     sat_slider_draw(k,n,value);
 }
 static int64_t dc_wake_until;          /* (owner 2026-12-22) the quick menu closed on a dark toy: a short A wakes it */
+static bool dc_wake_lit;               /* (2026-12-26) the shell was lit for a key press before the toy lit its screen */
 static void dc_present(bool *force)
 {
     xSemaphoreTake(s_ready_mtx,portMAX_DELAY);
@@ -1000,6 +1001,7 @@ static void dc_present(bool *force)
         panel_wake_end();
         bsp_display_brightness_set(s_brightness);
         s_lcd_off_shown=false;
+        if(dc_wake_lit){dc_wake_lit=false;ESP_LOGI(TAG,"[DMC] picture after the key press (shell shown at once)");}
     }
     *force=false;
     unsigned us=(unsigned)(esp_timer_get_time()-begin);
@@ -1261,6 +1263,29 @@ static void dmc_session(const char *filename)
 #endif
         }
         dc_present(&force);
+        {   /* (2026-12-26, player: "the first press doesn't wake it, I have to press again") after a timed nap the press
+             * waits while the slept minute is replayed, then the toy draws before it lights: a second or more of dark
+             * panel. Real toys light at once: after 0.3 s without a picture, the shell, battery and clock go on (the
+             * game area black); dark again if the toy has not lit its screen 3.5 s after the press. */
+            static int64_t press_t; static uint8_t prev;
+            if (s_btn_mask & ~prev) press_t = now;
+            prev = s_btn_mask;
+            if (s_lcd_off_shown && !dc_wake_lit && press_t && now - press_t > 300000 && now - press_t < 3500000 && !s_vlcd_direct) {
+                dc_wake_lit = true;
+                low_power(false);
+                bool slept_ = panel_wake_begin();
+                dc_border();
+                if (slept_) panel_wake_end();
+                bsp_display_brightness_set(s_brightness);
+                ESP_LOGI(TAG, "[DMC] lit the screen for the key press while the toy wakes");
+            } else if (dc_wake_lit && s_lcd_off_shown && now - press_t >= 3500000) {
+                dc_wake_lit = false;
+                bsp_display_brightness_set(0);
+                panel_fill_black(0, 0, SCR_W, SCR_H);
+                panel_sleep();
+                low_power(true);
+            }
+        }
         if(now-display_at>=10000000){
 #if CONFIG_TAMANEST_BOARD_LCD154
             if(dc_sent)ESP_LOGI(TAG,"[DMC] updates=%u max_draw=%u us dma=2 avg_draw=%u us lcd154",
@@ -1348,7 +1373,7 @@ static void dmc_session(const char *filename)
             dc_set(quit ? DC_END : DC_RUN);
         }
         /* (Rurounik PIX13) on battery with the toy dark and silent: light sleep until just before its next minute */
-        if(!quit && dc_minute_sleep(false,low || host.held || host.pulse>now,now))continue;
+        if(!quit && dc_minute_sleep(false,low || host.held || host.pulse>now || dc_wake_lit,now))continue;
         {   /* (2026-12-22) asleep: look at the keys once a second, a key interrupt wakes us at once (as game_loop) */
             static int64_t last_key_t;
             if (s_keys) last_key_t = now;

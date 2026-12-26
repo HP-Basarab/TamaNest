@@ -587,9 +587,11 @@ static volatile uint8_t s_btn_mask = 0;          /* bit0 A, bit1 B, bit2 C, as t
 #define KQ_RELEASE_NS 16000000ULL
 static volatile uint8_t s_kq[KQ_N]; static volatile uint32_t s_kq_head, s_kq_tail, s_kq_lost; static volatile uint8_t s_kq_last, s_kq_over;
 static void kq_reset(void) { s_kq_tail = s_kq_head; s_kq_last = 0; s_kq_over = 0; }
+static volatile int64_t s_t18_press_t;   /* (2026-12-26) last new key press in a Meets/On game: wake feedback */
 static void kq_push(uint8_t m)        /* UI task */
 {
     if (m == s_kq_last) return;
+    if (m & ~s_kq_last) s_t18_press_t = esp_timer_get_time();
     s_kq_last = m;
     if (s_kq_head - s_kq_tail >= KQ_N) { s_kq_over = 1; s_kq_lost++; return; }
     s_kq[s_kq_head % KQ_N] = m;
@@ -2211,6 +2213,7 @@ static void game_present(void);
 static void skin_hi_build(void);
 static volatile uint32_t s_t18_wake_pic0;  /* counter BEFORE the first lit slice */
 static volatile uint32_t s_t18_pic_n;   /* Meets/On: pictures handed to the display */
+static bool s_t18_wake_lit;             /* (display task) the shell was lit for a key press before the game's first picture */
 /* screen update timing (tearing investigation): updates, total/max send time, panel rows sent */
 static volatile uint32_t s_pr_n, s_pr_us, s_pr_max, s_pr_rows;
 #if TL_DEVLOG
@@ -2879,6 +2882,13 @@ static void game_present(void)
     const bool lcd_on = s_cls ? s_cls_scr_on : s_t18 ? s_t18_scr_on : s_emu->lcd.disp_on && s_emu->lcd.sleep_out;
     if (!lcd_on) {
         if (s_live_hold) return;                  /* (shell picker: the last picture stays while the player chooses) */
+        if (s_t18_wake_lit) {                     /* (lit on a press, but the game went dark again without a picture) */
+            s_t18_wake_lit = false;
+            panel_fill_black(0, 0, SCR_W, SCR_H);
+            bsp_display_brightness_set(0);
+            panel_sleep();
+            low_power(true);
+        }
         if (!s_lcd_off_shown) {                   /* whole screen dark: game, bezel and battery */
             ESP_LOGI(TAG, "Game switched its screen off");
             panel_fill_black(0, 0, SCR_W, SCR_H);
@@ -2904,9 +2914,25 @@ static void game_present(void)
                 xSemaphoreGive(s_ready_mtx);
                 if (!pic) pic0 = s_t18_pic_n;
             }
-            if (!pic && tnow - on_since < 3000000) return;
-            ESP_LOGI(TAG, "Meets/On: first picture %lld ms after the game lit its screen", (tnow - on_since) / 1000);
-            on_since = 0;
+            if (!pic && tnow - on_since < 3000000) {
+                /* (2026-12-26, player: "the first press doesn't wake it, I have to press again") after a long sleep the
+                 * On starts up from cold: its first picture comes 1.6-2.4 s after it lights its screen. The real toy
+                 * shows its lit (black) screen meanwhile; with a dark panel the press looked lost. After a key press:
+                 * shell, battery and clock at once, the game area black until the picture. */
+                if (!s_t18_wake_lit && tnow - on_since > 300000 && tnow - s_t18_press_t < 3500000) {
+                    s_t18_wake_lit = true;
+                    low_power(false);
+                    bool slept_ = panel_wake_begin();
+                    bezel_draw(); battery_draw(); game_clock_draw(); bars_draw();
+                    if (slept_) panel_wake_end();
+                    bsp_display_brightness_set(s_brightness);
+                    ESP_LOGI(TAG, "Meets/On: lit the screen for the key press while the game starts up");
+                }
+                return;
+            }
+            ESP_LOGI(TAG, "Meets/On: first picture %lld ms after the game lit its screen%s", (tnow - on_since) / 1000,
+                     s_t18_wake_lit ? " (shell shown at once)" : "");
+            on_since = 0; s_t18_wake_lit = false;
         }
         low_power(false);
         ESP_LOGI(TAG, "Game switched its screen on");
