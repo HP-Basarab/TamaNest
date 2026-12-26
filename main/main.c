@@ -26,6 +26,7 @@
 #include "classic/cls_pet.h"   /* (the classic pet's picture from the dot matrix) */
 #include "skin_img.h"
 #include "gif_out.h"
+#include "gif_in.h"
 #include "jpg_thumb.h"
 #include "t18_ble.h"
 #include "t18_nest_link.h"
@@ -17029,7 +17030,7 @@ static int shots_scan(void)
     struct dirent *e;
     while (d && (e = readdir(d))) {
         const size_t l = strlen(e->d_name);
-        if (e->d_name[0] == '.' || e->d_name[0] == '_' || l < 5 || l >= sizeof s_she[0].f || strcasecmp(e->d_name + l - 4, ".bmp")) continue;
+        if (e->d_name[0] == '.' || e->d_name[0] == '_' || l < 5 || l >= sizeof s_she[0].f || (strcasecmp(e->d_name + l - 4, ".bmp") && strcasecmp(e->d_name + l - 4, ".gif"))) continue;
         char path[120]; struct stat st;
         snprintf(path, sizeof path, SH_DIR "/%s", e->d_name);
         if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
@@ -17049,7 +17050,22 @@ static int shots_scan(void)
         }
     return n;
 }
-/* "ps_en_2026-12-22_150405.bmp" -> "PS EN" and "DEC 22, 3:04 PM" (the date from the name, else the file date) */
+static bool shot_is_gif(const ShotEnt *e)
+{
+    const size_t l = strlen(e->f);
+    return l > 4 && !strcasecmp(e->f + l - 4, ".gif");
+}
+/* first frame of a GIF, scaled to fit ow x oh */
+static bool gif_read_first(const char *path, uint16_t *out, int ow, int oh)
+{
+    GifIn *g = gif_in_open(path, ow, oh, PET_KEY);
+    int d;
+    const bool ok = g && gif_in_next(g, out, &d) == 1;
+    gif_in_close(g);
+    return ok;
+}
+/* "ps_en_2026-12-22_150405.bmp" -> "PS EN" and "DEC 22, 3:04 PM" (the date from the name, else the file date; " GIF"
+ * after it for a recording) */
 static void shot_names(const ShotEnt *e, char *game, size_t gn, char *when, size_t wn)
 {
     static const char *const MON[12] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
@@ -17068,6 +17084,7 @@ static void shot_names(const ShotEnt *e, char *game, size_t gn, char *when, size
         if (a.tm_year + 1900 >= 2025) snprintf(when, wn, "%s %d %d, %s", MON[a.tm_mon], a.tm_mday, a.tm_year + 1900, hm);
         else snprintf(when, wn, "SCREENSHOT");
     }
+    if (shot_is_gif(e)) { const size_t w = strlen(when); snprintf(when + w, wn - w, " GIF"); }
     size_t k = 0;
     for (const char *c = b; *c && k + 1 < gn; c++) game[k++] = *c == '_' ? ' ' : (char)toupper((unsigned char)*c);
     game[k] = 0;
@@ -17084,7 +17101,8 @@ static void shot_pic_fn(int idx)
     uint16_t *px = c->buf + (size_t)slot * DLC_PIC * DLC_PIC;
     char path[120]; snprintf(path, sizeof path, SH_DIR "/%s", s_she[c->map[idx]].f);
     if (c->owner[slot] >= 0) { c->lp[c->owner[slot]].px = NULL; c->tried[c->owner[slot]] = 0; c->owner[slot] = -1; }
-    if (!bmp_read_scaled(path, px, DLC_PIC, DLC_PIC)) return;   /* (the slot's old picture is let go first) */
+    const bool ok = shot_is_gif(&s_she[c->map[idx]]) ? gif_read_first(path, px, DLC_PIC, DLC_PIC) : bmp_read_scaled(path, px, DLC_PIC, DLC_PIC);
+    if (!ok) return;                               /* (the slot's old picture is let go first) */
     c->owner[slot] = idx; c->next = (slot + 1) % SH_PIC_SLOTS;
     c->lp[idx] = (ListPic){ px, DLC_PIC, DLC_PIC, DLC_PIC, DLC_PIC };
 }
@@ -17116,7 +17134,8 @@ static void shot_share(const ShotEnt *e)
 {
     char path[120]; snprintf(path, sizeof path, SH_DIR "/%s", e->f);
     char name[80]; snprintf(name, sizeof name, "%s", e->f);
-    char *dot = strrchr(name, '.'); if (dot) snprintf(dot, sizeof name - (size_t)(dot - name), ".png");
+    const bool gif = shot_is_gif(e);
+    char *dot = strrchr(name, '.'); if (dot && !gif) snprintf(dot, sizeof name - (size_t)(dot - name), ".png");
     for (char *c = name; *c; c++) if (*c == '"' || *c == '\\' || (unsigned char)*c < 32) *c = '_';
     wifi_creds_load();
     wifi_txt_import();
@@ -17143,7 +17162,7 @@ static void shot_share(const ShotEnt *e)
     char tok[11], url[64];
     for (int i = 0; i < 10; i++) tok[i] = AL[esp_random() % (sizeof AL - 1)];
     tok[10] = 0;
-    snprintf(url, sizeof url, "http://%s/%s.png", ip, tok);
+    snprintf(url, sizeof url, "http://%s/%s%s", ip, tok, gif ? ".gif" : ".png");
     static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(4)], tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(4)];
     const bool qok = qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 4, qrcodegen_Mask_AUTO, true);
     if (file_server_share_start(path, tok, name) != ESP_OK) {
@@ -17190,16 +17209,41 @@ static int shot_view(const int16_t *ix, int n, int i)
     if (!px) return i;
     int shown = -1, send = -1;
     bool pic = false;
+    GifIn *gi = NULL;                              /* (a GIF plays: its next frame is due at next_t) */
+    int64_t next_t = 0;
     char game[40], when[40], hint[48];
     while (1) {
+        bool redraw = false;
         if (shown != i) {
             shown = i;
+            gif_in_close(gi); gi = NULL;
             vlcd_clear(0);
             vlcd_text_small_center(60, "LOADING...", 1);
             vlcd_present();
             char path[120]; snprintf(path, sizeof path, SH_DIR "/%s", s_she[ix[i]].f);
-            pic = bmp_read_scaled(path, px, 128, 128);
+            if (shot_is_gif(&s_she[ix[i]])) {
+                int d = 10;
+                gi = gif_in_open(path, 128, 128, PET_KEY);
+                pic = gi && gif_in_next(gi, px, &d) == 1;
+                if (!pic) { gif_in_close(gi); gi = NULL; }
+                next_t = esp_timer_get_time() + (int64_t)d * 10000;
+            } else pic = bmp_read_scaled(path, px, 128, 128);
             shot_names(&s_she[ix[i]], game, sizeof game, when, sizeof when);
+            redraw = true;
+        } else if (gi && esp_timer_get_time() >= next_t) {   /* the GIF's next frame (it loops) */
+            int d = 10, r = gif_in_next(gi, px, &d);
+            if (r == 0) r = gif_in_next(gi, px, &d);
+            if (r != 1) { gif_in_close(gi); gi = NULL; }
+            else {
+                const int64_t now = esp_timer_get_time();
+                next_t += (int64_t)d * 10000;
+                if (next_t < now) next_t = now;    /* (drawing is slower than the GIF: no catching up) */
+                s_present_y0 = 4; s_present_y1 = 132;   /* only the picture's menu rows */
+                vlcd_present();
+                s_present_y0 = 0; s_present_y1 = VL;
+            }
+        }
+        if (redraw) {
             vlcd_clear(0);
             if (pic) ovpic_add(px, 128, 128, 48, 12, 384, 384);
             else { vlcd_text_small_center(56, "THIS PICTURE CANNOT", 2); vlcd_text_small_center(64, "BE READ.", 2); }
@@ -17214,8 +17258,10 @@ static int shot_view(const int16_t *ix, int n, int i)
         if ((dn & 1) && n > 1) i = (i + 1) % n;
         if ((dn & 2) && pic) { send = i; break; }
         if (s_power_req) break;
+        if (gi) s_ui_poke = esp_timer_get_time();  /* (no menu sleep while a GIF plays) */
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+    gif_in_close(gi);
     vlcd_clear(0);                                 /* (the picture's buffer goes now) */
     free(px);
     return send >= 0 ? -1 - send : i;

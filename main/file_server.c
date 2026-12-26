@@ -639,6 +639,7 @@ static esp_err_t h_mkdir(httpd_req_t *r)
  * random token each time, in the QR code); nothing else on the card can be reached. The BMP is sent as a PNG,
  * made row by row while it is sent (png_out.c). */
 static char s_sh_path[160], s_sh_uri[24], s_sh_name[72];
+static bool s_sh_gif;                              /* (a GIF recording is sent as it is) */
 typedef struct { httpd_req_t *r; FILE *f; uint8_t *bgr; int w, h, stride; long off; bool up; long sent; } ShareCtx;
 static bool sh_row(void *c, int y, uint8_t *rgb)
 {
@@ -663,6 +664,35 @@ static esp_err_t h_share(httpd_req_t *r)
     if (!s_sh_uri[0] || strcmp(u, s_sh_uri)) {
         httpd_resp_set_status(r, "404 Not Found");
         return httpd_resp_sendstr(r, "Not here. Scan the QR code on TamaNest again.");
+    }
+    if (s_sh_gif) {
+        FILE *f = fopen(s_sh_path, "rb");
+        char *b = f ? malloc(4096) : NULL;
+        if (!b) {
+            if (f) fclose(f);
+            st_set("FAILED", s_sh_name, 0, 0, 0);
+            httpd_resp_set_status(r, "500 Internal Server Error");
+            return httpd_resp_sendstr(r, "TamaNest could not read this recording.");
+        }
+        char cd[120];
+        snprintf(cd, sizeof cd, "inline; filename=\"%s\"", s_sh_name);
+        httpd_resp_set_type(r, "image/gif");
+        httpd_resp_set_hdr(r, "Content-Disposition", cd);
+        httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+        st_set("SENDING", s_sh_name, 0, 0, 1);
+        long sent = 0;
+        size_t n;
+        bool ok = true;
+        while (ok && (n = fread(b, 1, 4096, f)) > 0) {
+            ok = !s_stopping && httpd_resp_send_chunk(r, b, (ssize_t)n) == ESP_OK;
+            sent += (long)n;
+        }
+        ok = ok && !ferror(f);
+        if (ok) httpd_resp_send_chunk(r, NULL, 0);
+        fclose(f); free(b);
+        st_set(ok ? "SENT" : "FAILED", s_sh_name, sent, sent, 0);
+        ESP_LOGI(TAG, "GIF sent: %s (%ld bytes)", ok ? "ok" : "FAILED", sent);
+        return ok ? ESP_OK : ESP_FAIL;
     }
     ShareCtx x = { .r = r };
     uint8_t hd[54];
@@ -703,7 +733,9 @@ esp_err_t file_server_share_start(const char *path, const char *token, const cha
     if (s_srv) return ESP_ERR_INVALID_STATE;
     memset(&s_st, 0, sizeof s_st);
     snprintf(s_sh_path, sizeof s_sh_path, "%s", path);
-    snprintf(s_sh_uri, sizeof s_sh_uri, "/%.12s.png", token);
+    const size_t nl = strlen(name);
+    s_sh_gif = nl > 4 && !strcasecmp(name + nl - 4, ".gif");
+    snprintf(s_sh_uri, sizeof s_sh_uri, "/%.12s%s", token, s_sh_gif ? ".gif" : ".png");
     snprintf(s_sh_name, sizeof s_sh_name, "%s", name);
     s_stopping = false;
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
