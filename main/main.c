@@ -2129,6 +2129,38 @@ static void bars_draw(void)                        /* display task */
     const bool fx = colour_fx_on() && s_col_lut;
     const uint16_t bg = s_bezel_col, bgp = bg ? bars_px(bg, fx) : 0;   /* no shell: true black, as the border */
     int hunger = s_bar_hunger, happy = s_bar_happy;
+    if (s_bar_game == 6) {                         /* classics (2026-12-27): four hearts each side, like the toy's meter */
+        /* left HUNGRY, right HAPPY: 7 x 6 dot hearts, 3 panel pixels per dot (the game's own dot size), filled or an
+         * outline, in the border text colour; a small mark on top tells the two apart (bowl / smile). Centred like the bowls. */
+        static const char *const FULLH[6] = { ".XX.XX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..." };
+        static const char *const EMPTYH[6] = { ".XX.XX.", "X..X..X", "X.....X", ".X...X.", "..X.X..", "...X..." };
+        static const char *const BOWL[5] = { ".......", "X.....X", "XXXXXXX", ".XXXXX.", "..XXX.." };
+        static const char *const SMILE[5] = { ".X...X.", ".......", "X.....X", ".X...X.", "..XXX.." };
+        const uint16_t ink = bg ? border_ink(bg) : RGB565(232, 226, 210);
+        for (int side = 0; side < 2; side++) {
+            const int X = side ? GAUGE_X : BOWLS_X, W = side ? GAUGE_W : BOWLS_W;
+            for (int i = 0; i < W * BARS_H; i++) s_bars_buf[i] = s_shell_pic ? bars_px(shell_at(X + i % W, BARS_Y + i / W), fx) : bgp;
+            const int v = side ? happy : hunger;
+            if (here && v >= 0) {
+                const int total = 5 * 3 + 9 + 4 * 18 + 3 * 9, y0 = (BARS_H - total) / 2, x0 = (W - 21) / 2;
+                const uint16_t p = bars_px(ink, fx);
+                #define CB_DOT(dx, dy) do { for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) { \
+                    const int xx = x0 + (dx) * 3 + k, yy = (dy) + j; \
+                    if (xx >= 0 && xx < W && yy >= 0 && yy < BARS_H) s_bars_buf[yy * W + xx] = p; } } while (0)
+                const char *const *mk = side ? SMILE : BOWL;
+                for (int r = 0; r < 5; r++) for (int c = 0; c < 7; c++) if (mk[r][c] == 'X') CB_DOT(c, y0 + r * 3);
+                for (int k = 0; k < 4; k++) {
+                    const char *const *hp = k < v ? FULLH : EMPTYH;
+                    const int hy = y0 + 5 * 3 + 9 + k * 27;
+                    for (int r = 0; r < 6; r++) for (int c = 0; c < 7; c++) if (hp[r][c] == 'X') CB_DOT(c, hy + r * 3);
+                }
+                #undef CB_DOT
+            }
+            if (side) bars_blit(GAUGE_X, GAUGE_W); else { if (s_bars_tag) memset(s_bars_tag, 0, BOWLS_W * BARS_H); bars_blit(BOWLS_X, BOWLS_W); }
+        }
+        mistakes_draw(here);
+        return;
+    }
     /* left: bowls */
     for (int i = 0; i < BOWLS_W * BARS_H; i++) s_bars_buf[i] = s_shell_pic ? bars_px(shell_at(BOWLS_X + i % BOWLS_W, BARS_Y + i / BOWLS_W), fx) : bgp;
     if (here && hunger >= 0 && hunger <= 20) {
@@ -9765,6 +9797,21 @@ static void game_loop_run(void)
                     s_bar_hunger = h; s_bar_happy = p; s_bar_loc = loc; s_bars_redraw = true; xSemaphoreGive(s_present_req); }
             }
         }
+        if (s_cls && s_bars_on) {                  /* classic status bars (2026-12-27): hearts + care mistakes (cls_care) */
+            static int64_t last_cc;
+            if (now - last_cc >= 500000) {
+                last_cc = now;
+                int h, p, cm;
+                if (cls_care(&h, &p, &cm)) {
+                    if (s_bar_game != 6) { s_bar_game = 6; s_bar_loc = 0; s_bars_shown_loc = 0; s_bar_hmax = 4; }
+                    if (!s_mistakes_on) cm = -1;
+                    if (h != s_bar_hunger || p != s_bar_happy || cm != s_bar_cm) {
+                        if (h != s_bar_hunger || p != s_bar_happy) ESP_LOGI(TAG, "Status bars: hunger %d, happy %d (hearts)", h, p);
+                        s_bar_hunger = h; s_bar_happy = p; s_bar_cm = cm; s_bars_redraw = true; xSemaphoreGive(s_present_req);
+                    }
+                }
+            }
+        }
         if (s_mistakes_on && s_bars_on && (s_t18 || s_emu) && !s_cls) {   /* MISTAKES: the care mistakes count */
             static int64_t last_cm;
             if (now - last_cm >= 500000) {
@@ -15504,6 +15551,7 @@ static void border_menu(void)
         items[n] = sb; id[n++] = 1;
         if (s_bars_on && !s_cls && s_food.n) { items[n] = fi; id[n++] = 6; }   /* (only when the game's icons were found) */
         if (s_bars_on && !s_cls) { PetNow pn_; if (pet_now(&pn_) && pn_.cm >= 0) { items[n] = mi; id[n++] = 10; } }   /* (games whose count is known) */
+        if (s_bars_on && s_cls && s_bar_game == 6) { items[n] = mi; id[n++] = 10; }   /* (classics with hearts: P1 family) */
         if (s_bars_on && !s_cls && s_size_q == 8) { items[n] = pl; id[n++] = 11; }   /* (only drawn at SIZE SMALL) */
         items[n] = gc; id[n++] = 2; items[n] = bt; id[n++] = 3;
         int r = run_list(IC_SHELL " SHELL", items, n, sel);

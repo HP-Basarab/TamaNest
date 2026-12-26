@@ -1916,6 +1916,18 @@ bool cls_load(const char *path)
     return true;
 }
 
+/* Status bars for the classics (2026-12-27): hunger and happy hearts, care mistakes, live. P1 / P1 Japan / P2 (and their
+ * English patches): RAM 0x040 hunger, 0x041 happy, each in quarters (hearts on the toy's meter = (n + 1) / 4: checked on
+ * the Mac by setting them and opening the HUNGRY / HAPPY pages), 0x042 care mistakes (never reset in the pet's life) -
+ * the RAM names (M40, M41, M42) from SuperCodingBear's TamaKit notes (github.com/SuperCodingBear/tamakit, docs). */
+bool cls_care(int *hun, int *hap, int *cm)
+{
+    if (!s_c || !s_ci || s_ci->age != CLS_AGE(0x054, 0x055) || cls_is_homebrew(s_ci)) return false;
+    const uint8_t *r = s_c->s.ram;
+    *hun = ((r[0x040] & 15) + 1) / 4; *hap = ((r[0x041] & 15) + 1) / 4; *cm = r[0x042] & 15;
+    return true;
+}
+
 /* the pet's age for the game list (2026-12-15): from the copy the last save made, -1 = not known */
 int cls_pet_age(void)
 {

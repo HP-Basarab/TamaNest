@@ -170,6 +170,7 @@ int cls_icon_cells(int16_t (*cell)[4]);
 int cls_dots(uint8_t *out, int max, int *w, int *h);
 uint16_t cls_dot_colour(int v);
 bool cls_icon_px(int k, int x, int y);
+bool cls_care(int *hun, int *hap, int *cm);   /* classic status bars: hearts 0..4 and care mistakes; false = not known for this toy */
 int cls_pet_age(void);              /* the pet's age from the last snapshot (cls_snapshot), -1 = not known */
 /* keyed picture (a screen picture drawn at the panel's full resolution by the caller): background pixels come out
  * as CLS_KEY_BG, segments that are off as CLS_KEY_GH (the caller puts its picture / a darker copy there) */
