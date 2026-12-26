@@ -1240,6 +1240,7 @@ static void dmc_session(const char *filename)
     dc_extra=game_second_strip();
 #endif
     esp_lv_adapter_set_dummy_draw(s_disp,true);
+    MENU_BAND(false);                              /* (2026-12-27: the menu band buffer goes back while the game draws) */
     pm_hold(s_pm_ui,false);                        /* (2026-12-22) only what is busy runs at full speed, as in game_loop */
     int64_t display_at=esp_timer_get_time();
     bool quit = false, force = true;

@@ -1,5 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include "esp_memory_utils.h"
+#include "esp_heap_caps.h"
 #include "sdmmc_cmd.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_io.h"
@@ -462,8 +465,42 @@ static esp_err_t (*s_tx_color0)(esp_lcd_panel_io_t *, int, const void *, size_t)
 static esp_err_t (*s_rx_param0)(esp_lcd_panel_io_t *, int, void *, size_t);
 static esp_err_t io_tx_param_l(esp_lcd_panel_io_t *io, int c, const void *p, size_t n)
 { xSemaphoreTakeRecursive(s_io_mtx, portMAX_DELAY); esp_err_t e = s_tx_param0(io, c, p, n); xSemaphoreGiveRecursive(s_io_mtx); return e; }
+/* TamaNest 2026-12-27: the screen library draws the menus into PSRAM bands, and the SPI driver copied each band into a
+ * NEW internal DMA block before sending it. Once internal RAM was broken up (Pokemon mini, Tama-Go, after Meets/On ...)
+ * that block was not there: "Failed to allocate priv TX buffer", the menu or loading screen did not draw. Now one band
+ * buffer is kept while menus draw (bsp_display_menu_band) and PSRAM bands are copied into it. Reuse is safe: the panel
+ * driver sends the window (tx_param) before every band, and tx_param waits for earlier sends to finish; the extra
+ * tx_param(-1) below only waits, it sends nothing. Without the buffer (or a bigger band) the driver works as before. */
+static uint8_t *s_band;
+static size_t s_band_n;
 static esp_err_t io_tx_color_l(esp_lcd_panel_io_t *io, int c, const void *p, size_t n)
-{ xSemaphoreTakeRecursive(s_io_mtx, portMAX_DELAY); esp_err_t e = s_tx_color0(io, c, p, n); xSemaphoreGiveRecursive(s_io_mtx); return e; }
+{
+    xSemaphoreTakeRecursive(s_io_mtx, portMAX_DELAY);
+    if (s_band && p && n && n <= s_band_n && esp_ptr_external_ram(p)) {
+        s_tx_param0(io, -1, NULL, 0);
+        memcpy(s_band, p, n);
+        p = s_band;
+    }
+    esp_err_t e = s_tx_color0(io, c, p, n);
+    xSemaphoreGiveRecursive(s_io_mtx);
+    return e;
+}
+/* keep = true: hold the band buffer (menus, loading screens; no-op when held; quietly stays without it if internal RAM
+ * has no such block). keep = false: give it back (a game or Wi-Fi draws the panel itself and wants the memory). */
+void bsp_display_menu_band(bool keep)
+{
+    if (!s_io_mtx || keep == (s_band != NULL)) return;
+    xSemaphoreTakeRecursive(s_io_mtx, portMAX_DELAY);
+    if (!keep) {
+        s_tx_param0(io_handle, -1, NULL, 0);             /* (the last band has left) */
+        heap_caps_free(s_band); s_band = NULL;
+    } else if (!s_band) {
+        const size_t n = (size_t)BSP_LCD_H_RES * 8 * 2;  /* = buffer_height rows of RGB565 */
+        s_band = heap_caps_aligned_alloc(4, n, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        s_band_n = s_band ? n : 0;
+    }
+    xSemaphoreGiveRecursive(s_io_mtx);
+}
 static esp_err_t io_rx_param_l(esp_lcd_panel_io_t *io, int c, void *p, size_t n)
 { xSemaphoreTakeRecursive(s_io_mtx, portMAX_DELAY); esp_err_t e = s_rx_param0(io, c, p, n); xSemaphoreGiveRecursive(s_io_mtx); return e; }
 static void io_serialise(esp_lcd_panel_io_handle_t io)
@@ -571,7 +608,9 @@ static lv_display_t *bsp_display_lcd_init(const bsp_display_cfg_t *cfg)
             .rotation = cfg->rotation,
             .hor_res = BSP_LCD_H_RES,
             .ver_res = BSP_LCD_V_RES,
-            .buffer_height = 16,   /* TamaNest: was 50 (48 KB internal bounce per flush; 16 rows = 15 KB) */
+            .buffer_height = 8,    /* TamaNest: was 50 (48 KB internal bounce per flush), then 16 (15 KB); 2026-12-27: 8 rows =
+                                    * 7.5 KB, menus failed to draw ("Failed to allocate priv TX buffer") once the largest
+                                    * internal block fell under 15 KB. (flags.psram_dma_direct was tried: the first send hung.) */
             .use_psram = true,
             .enable_ppa_accel = false,
             .require_double_buffer = true,

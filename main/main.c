@@ -1259,6 +1259,12 @@ static bool s_boot_dark = true;                   /* (2026-12-06) the panel stay
 /* (2026-12-15) the loading screen's frames only redraw the rows with the bar and the egg / walking pet: a whole-screen
  * redraw cost the screen library ~90 ms on the core that reads the game, and loads took noticeably longer */
 static int s_present_y0 = 0, s_present_y1 = VL;   /* menu rows vlcd_present sends (LVGL path) */
+#if CONFIG_TAMANEST_BOARD_LCD154
+#define MENU_BAND(k) ((void)0)
+#else
+extern void bsp_display_menu_band(bool keep);       /* (2026-12-27: the menu band buffer, see the 2.16 BSP) */
+#define MENU_BAND(k) bsp_display_menu_band(k)
+#endif
 static void vlcd_present(void)
 {
     /* with LCD LOOK / COLOUR on, the menu goes through the same colour tables as the games */
@@ -1281,6 +1287,7 @@ static void vlcd_present(void)
 #endif
     if (s_vlcd_direct) { vlcd_panel_present(pal, grid); if (s_boot_dark) { s_boot_dark = false; bsp_display_brightness_set(s_brightness); } return; }
     if (!s_fb_img || TL_T18BENCH) return;          /* (bench builds draw nothing: their ROM load at start-up crashed in LVGL) */
+    MENU_BAND(true);                               /* (the screen library's menu band buffer, kept while menus draw) */
     bsp_display_lock(-1);
     const int py0 = s_present_y0 * 3, py1 = s_present_y1 * 3;   /* panel rows */
     for (int vy = s_present_y0; vy < s_present_y1; vy++) {
@@ -1320,6 +1327,11 @@ static void vlcd_present(void)
  * Only the rectangle that changed since the last frame is sent, scaled 3x, in small strips from an internal
  * DMA buffer. Much less data than letting LVGL redraw the whole 384x384 area through PSRAM. */
 #define STRIP_BYTES 12288
+#if CONFIG_TAMANEST_BOARD_LCD154
+#define MENU_BAND_BYTES 15360u
+#else
+#define MENU_BAND_BYTES (480u * 8u * 2u)   /* the 2.16 BSP's LVGL band: 8 rows (buffer_height), copied to internal DMA RAM per send */
+#endif
 static lv_display_t *s_disp;
 static uint16_t *s_strip;                         /* internal, DMA capable */
 static uint16_t (*s_shown)[GRAM_W];               /* last picture sent to the panel (PSRAM) */
@@ -2439,10 +2451,10 @@ static uint16_t *game_second_strip(void)
     const uint32_t caps=MALLOC_CAP_DMA|MALLOC_CAP_INTERNAL;
     /* Peer startup needs one contiguous 16 KiB block. If possible, keep
      * that block together while using its first 12 KiB for the extra strip.
-     * Always leave room for the 15 KiB menu draw buffer. */
+     * Always leave room for the menu screen's draw band (MENU_BAND_BYTES). */
     if ((s_dmc_active || s_t18 || (s_emu && tc_is_mix(s_emu))) && heap_caps_get_largest_free_block(caps)>=16384u) {
         uint16_t *p=heap_caps_malloc(16384u,caps);
-        if (p && heap_caps_get_largest_free_block(caps)>=15360u) return p;
+        if (p && heap_caps_get_largest_free_block(caps)>=MENU_BAND_BYTES) return p;
         free(p);
     }
     return heap_caps_malloc(STRIP_BYTES,caps);
@@ -2819,6 +2831,7 @@ static void game_display_begin(void)
     if (!s_strip2 && !peer_strip_request) s_strip2 = game_second_strip();   /* (none: one strip, as before) */
 #endif
     esp_lv_adapter_set_dummy_draw(s_disp, true);
+    MENU_BAND(false);                                 /* (the game draws the panel itself: its memory back for the game) */
 #if !CONFIG_TAMANEST_BOARD_LCD154
     memset(&wg_disp,0,sizeof wg_disp);
     wg_disp.active=s_t18 && t18g_wonder();
@@ -16136,6 +16149,7 @@ static void wifi_txt_import(void)                  /* SD:/wifi.txt overrides wha
 static void net_ui_begin(void)
 {
     esp_lv_adapter_set_dummy_draw(s_disp, true);
+    MENU_BAND(false);                              /* (Wi-Fi wants the internal memory) */
     s_vlcd_direct = true;
 }
 /* Wi-Fi as an access point (PHONE SETUP) or with a file server (WI-FI TRANSFER) needs more of the chip's internal
@@ -16240,7 +16254,7 @@ static void net_ui_end(void)
     }
     size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     ESP_LOGI(TAG, "After Wi-Fi: internal RAM free %u, largest DMA block %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)big);
-    if (big < 15360 + 256) {                       /* the menu screen sends 480x16-pixel bands (15360 bytes; 2026-12-22: was 16 KB, restarted at 15872) */
+    if (big < MENU_BAND_BYTES + 256) {             /* the menu screen sends 480x8-pixel bands (2026-12-27; were 16 rows = 15360 bytes) */
         ESP_LOGW(TAG, "Internal memory too fragmented for the menu screen: restarting");
         const char *const R[1] = { "RESTARTING..." };
         update_screen(R, 1, "");
