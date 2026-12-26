@@ -2131,27 +2131,23 @@ static void bars_draw(void)                        /* display task */
     int hunger = s_bar_hunger, happy = s_bar_happy;
     if (s_bar_game == 6) {                         /* classics (2026-12-27): four hearts each side, like the toy's meter */
         /* left HUNGRY, right HAPPY: 7 x 6 dot hearts, 3 panel pixels per dot (the game's own dot size), filled or an
-         * outline, in the border text colour; a small mark on top tells the two apart (bowl / smile). Centred like the bowls. */
+         * outline, in the border text colour, filled from the bottom up like the other games' bars. Centred like the bowls. */
         static const char *const FULLH[6] = { ".XX.XX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..." };
         static const char *const EMPTYH[6] = { ".XX.XX.", "X..X..X", "X.....X", ".X...X.", "..X.X..", "...X..." };
-        static const char *const BOWL[5] = { ".......", "X.....X", "XXXXXXX", ".XXXXX.", "..XXX.." };
-        static const char *const SMILE[5] = { ".X...X.", ".......", "X.....X", ".X...X.", "..XXX.." };
         const uint16_t ink = bg ? border_ink(bg) : RGB565(232, 226, 210);
         for (int side = 0; side < 2; side++) {
             const int X = side ? GAUGE_X : BOWLS_X, W = side ? GAUGE_W : BOWLS_W;
             for (int i = 0; i < W * BARS_H; i++) s_bars_buf[i] = s_shell_pic ? bars_px(shell_at(X + i % W, BARS_Y + i / W), fx) : bgp;
             const int v = side ? happy : hunger;
             if (here && v >= 0) {
-                const int total = 5 * 3 + 9 + 4 * 18 + 3 * 9, y0 = (BARS_H - total) / 2, x0 = (W - 21) / 2;
+                const int total = 4 * 18 + 3 * 9, y0 = (BARS_H - total) / 2, x0 = (W - 21) / 2;
                 const uint16_t p = bars_px(ink, fx);
                 #define CB_DOT(dx, dy) do { for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) { \
                     const int xx = x0 + (dx) * 3 + k, yy = (dy) + j; \
                     if (xx >= 0 && xx < W && yy >= 0 && yy < BARS_H) s_bars_buf[yy * W + xx] = p; } } while (0)
-                const char *const *mk = side ? SMILE : BOWL;
-                for (int r = 0; r < 5; r++) for (int c = 0; c < 7; c++) if (mk[r][c] == 'X') CB_DOT(c, y0 + r * 3);
-                for (int k = 0; k < 4; k++) {
+                for (int k = 0; k < 4; k++) {               /* k = 0: the lowest heart */
                     const char *const *hp = k < v ? FULLH : EMPTYH;
-                    const int hy = y0 + 5 * 3 + 9 + k * 27;
+                    const int hy = y0 + (3 - k) * 27;
                     for (int r = 0; r < 6; r++) for (int c = 0; c < 7; c++) if (hp[r][c] == 'X') CB_DOT(c, hy + r * 3);
                 }
                 #undef CB_DOT
@@ -8073,6 +8069,8 @@ static void r02_t18_worker(void *arg)
     t18_emu_task(arg);
 }
 static void save_flag(const char *key, int v);
+static void game_flag_save(const char *code, int v);
+static void game_flags_load(const char *filename);
 static bool t18_start(const char *filename)
 {
     char path[160];
@@ -10834,16 +10832,48 @@ static void save_flag(const char *key, int v);
 static void game_clock_toggle(void)
 {
     s_clock_redraw = true;
-    if (s_shell_pic) { s_gclock_sk = !s_gclock_sk; save_flag("gclock_sk", s_gclock_sk); return; }
+    if (s_shell_pic) { s_gclock_sk = !s_gclock_sk; game_flag_save("gk", s_gclock_sk); return; }
     s_game_clock = !s_game_clock;
-    nvs_handle_t nvs;
-    if (nvs_open("settings", NVS_READWRITE, &nvs) == ESP_OK) { nvs_set_i32(nvs, "gclock", s_game_clock); nvs_commit(nvs); nvs_close(nvs); }
+    game_flag_save("gc", s_game_clock);
 }
 
 static void save_flag(const char *key, int v)
 {
     nvs_handle_t nvs;
     if (nvs_open("settings", NVS_READWRITE, &nvs) == ESP_OK) { nvs_set_i32(nvs, key, v); nvs_commit(nvs); nvs_close(nvs); }
+}
+/* SHELL options per game (2026-12-27, owner): clock, battery, text colour, status bars, food icons, mistakes, name & age
+ * are kept for each game (NVS settings "g<code><fnv of the file name>"); a game without its own choice uses the value
+ * the setting had before (the old global keys, read at start-up). Loaded with the game's shell (shell_load). */
+static const struct { char code[3]; bool *b; int *i; } GFLAG[] = {
+    { "gc", &s_game_clock, NULL }, { "gk", &s_gclock_sk, NULL }, { "bs", &s_battery_on, NULL }, { "bk", &s_bat_sk, NULL },
+    { "bp", &s_bat_pct_on, NULL }, { "bo", &s_bat_only, NULL }, { "bi", NULL, &s_border_ink }, { "ba", &s_bars_on, NULL },
+    { "fr", &s_food_game, NULL }, { "mi", &s_mistakes_on, NULL }, { "pl", &s_petline_on, NULL },
+};
+static int s_gflag_def[sizeof GFLAG / sizeof GFLAG[0]];
+static bool s_gflag_have_def;
+static uint32_t s_gflag_fnv;
+static void game_flags_load(const char *filename)
+{
+    const size_t N = sizeof GFLAG / sizeof GFLAG[0];
+    if (!s_gflag_have_def) {                       /* (the values from start-up = the default for every game) */
+        for (size_t i = 0; i < N; i++) s_gflag_def[i] = GFLAG[i].b ? *GFLAG[i].b : *GFLAG[i].i;
+        s_gflag_have_def = true;
+    }
+    s_gflag_fnv = rs_fnv((const uint8_t *)filename, strlen(filename));
+    nvs_handle_t nvs; const bool op = nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK;
+    for (size_t i = 0; i < N; i++) {
+        int32_t v = s_gflag_def[i]; char k[16];
+        snprintf(k, sizeof k, "g%s%08lx", GFLAG[i].code, (unsigned long)s_gflag_fnv);
+        if (op) nvs_get_i32(nvs, k, &v);
+        if (GFLAG[i].b) *GFLAG[i].b = v != 0; else *GFLAG[i].i = (int)v;
+    }
+    if (op) nvs_close(nvs);
+}
+static void game_flag_save(const char *code, int v)
+{
+    char k[16]; snprintf(k, sizeof k, "g%s%08lx", code, (unsigned long)s_gflag_fnv);
+    save_flag(k, v);
 }
 /* SHELL colour (issue #12, 2026-12-06): AUTO = the toy's own colour, OFF = black, or one of these. Chosen per game
  * (NVS settings "sh<fnv of the file name>"); a game without its own choice follows the old SHELL ON/OFF ("shell").
@@ -11334,6 +11364,7 @@ static void audio_mode_load(const char *filename)
 static void shell_load(const char *filename)
 {
     audio_mode_load(filename);                    /* (every game start loads the shell: the AUDIO setting comes with it) */
+    game_flags_load(filename);                    /* (clock, battery, text colour, status bars ... of this game) */
     shells_read();
     skin_shell_load(filename);
     s_shell_sel = s_shell_on ? 0 : 1;
@@ -11908,14 +11939,14 @@ static void palette_custom(void)
 static void battery_toggle(void)                   /* OFF -> ICON -> ICON+% -> % -> OFF (the percentage choice is shared) */
 {
     const bool on = battery_shown();
-    if (on && !s_bat_pct_on) { s_bat_pct_on = true; s_bat_only = false; save_flag("batpct", 1); save_flag("batonly", 0); s_bat_redraw = true; return; }
-    if (on && !s_bat_only) { s_bat_only = true; save_flag("batonly", 1); s_bat_redraw = true; return; }
-    if (on) { s_bat_pct_on = s_bat_only = false; save_flag("batpct", 0); save_flag("batonly", 0); }
-    if (s_shell_pic) { s_bat_sk = !s_bat_sk; save_flag("bat_sk", s_bat_sk); }
-    else { s_battery_on = !s_battery_on; save_flag("batshow", s_battery_on); }
+    if (on && !s_bat_pct_on) { s_bat_pct_on = true; s_bat_only = false; game_flag_save("bp", 1); game_flag_save("bo", 0); s_bat_redraw = true; return; }
+    if (on && !s_bat_only) { s_bat_only = true; game_flag_save("bo", 1); s_bat_redraw = true; return; }
+    if (on) { s_bat_pct_on = s_bat_only = false; game_flag_save("bp", 0); game_flag_save("bo", 0); }
+    if (s_shell_pic) { s_bat_sk = !s_bat_sk; game_flag_save("bk", s_bat_sk); }
+    else { s_battery_on = !s_battery_on; game_flag_save("bs", s_battery_on); }
     s_bat_redraw = true;
 }
-static void bars_toggle(void) { s_bars_on = !s_bars_on; s_bars_redraw = true; save_flag("bars", s_bars_on); }
+static void bars_toggle(void) { s_bars_on = !s_bars_on; s_bars_redraw = true; game_flag_save("ba", s_bars_on); }
 /* ROM FOLDERS (2026-12-06, owner): known ROMs lying loose in roms/ can be moved into one folder per toy (the same
  * names as the DLC folders). Asked once; AUTO keeps sorting new ROMs, OFF never moves anything. A move only renames
  * the directory entry (no data copied); a file already in the target folder is never overwritten; unknown files stay. */
@@ -15561,10 +15592,10 @@ static void border_menu(void)
         else if (id[r] == 4) { s_title_right = "THIS GAME"; custom_shell_pick(); s_title_right = NULL; }
         else if (id[r] == 1) bars_toggle();
         else if (id[r] == 2) game_clock_toggle();
-        else if (id[r] == 5) { s_border_ink = (s_border_ink + 1) % 3; save_flag("bordink", s_border_ink); }   /* (redrawn when the menu closes) */
-        else if (id[r] == 6) { s_food_game = !s_food_game; save_flag("foodrom", s_food_game); s_bars_redraw = true; }
-        else if (id[r] == 10) { s_mistakes_on = !s_mistakes_on; save_flag("mistakes", s_mistakes_on); s_bars_redraw = true; }
-        else if (id[r] == 11) { s_petline_on = !s_petline_on; save_flag("petline", s_petline_on); s_petline_name[0] = s_petline_age[0] = 0; s_bars_redraw = true; }
+        else if (id[r] == 5) { s_border_ink = (s_border_ink + 1) % 3; game_flag_save("bi", s_border_ink); }   /* (redrawn when the menu closes) */
+        else if (id[r] == 6) { s_food_game = !s_food_game; game_flag_save("fr", s_food_game); s_bars_redraw = true; }
+        else if (id[r] == 10) { s_mistakes_on = !s_mistakes_on; game_flag_save("mi", s_mistakes_on); s_bars_redraw = true; }
+        else if (id[r] == 11) { s_petline_on = !s_petline_on; game_flag_save("pl", s_petline_on); s_petline_name[0] = s_petline_age[0] = 0; s_bars_redraw = true; }
         else if (id[r] == 7) skin_part_toggle(1);
         else if (id[r] == 8) skin_part_toggle(2);
         else if (id[r] == 9) skin_part_toggle(4);
