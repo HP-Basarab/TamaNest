@@ -1891,7 +1891,7 @@ static void border_text(int x0, int y0, int vrow, int vw, int sc, const char *te
     /* (2026-12-26, owner: hard to read on a busy shell picture) a 1-pixel halo round the letters, the shell under it
      * pushed hard towards the opposite of the ink (dark ink: towards white, light ink: towards black) */
     const int ir = (ink >> 11) & 31, ig = (ink >> 5) & 63, ib = ink & 31;
-    const bool light_ink = ir * 2 + ig + ib * 2 > 31 * 2 + 63 + 31 * 2;
+    const bool light_ink = ir * 2 + ig + ib * 2 > (31 * 2 + 63 + 31 * 2) / 2;   /* (was the full range: never true, light ink got a light halo) */
     #define BT_ON(xx, yy) ((xx) >= 0 && (xx) < vw * sc && (yy) >= 0 && (yy) < 8 * sc && s_vlcd[(vrow + (yy) / sc) * VL + (xx) / sc])
     x0 -= 1; y0 -= 1;                              /* (one pixel more on every side for the halo) */
     const int W = vw * sc + 2, H = 8 * sc + 2, rows = (int)(STRIP_BYTES / 2 / W) < H ? (int)(STRIP_BYTES / 2 / W) : H;
@@ -1929,12 +1929,12 @@ static void mistakes_draw(bool here)               /* display task */
     shown = show;
     char t[16] = "";
     if (show) snprintf(t, sizeof t, "MISTAKES %d", s_bar_cm > 99 ? 99 : s_bar_cm);
-    if (s_size_q == 8) border_text((SCR_W - MIST_VW * 2) / 2, s_ax + s_area + 10, 16, MIST_VW, 2, t, 2);
-    else border_text((SCR_W - MIST_VW * 3) / 2, SCR_H - GCLK_Y - GCLK_VH * 3, 16, MIST_VW, 3, t, 2);
+    if (s_size_q == 8) border_text((SCR_W - MIST_VW * 2) / 2, s_ax + s_area + 10, 40, MIST_VW, 2, t, 2);
+    else border_text((SCR_W - MIST_VW * 3) / 2, SCR_H - GCLK_Y - GCLK_VH * 3, 40, MIST_VW, 3, t, 2);   /* (vlcd rows 40..47: 16..23 met the battery's 10..17) */
 }
 /* SMALL (2026-12-26, owner's layout): the pet's name bottom left, AGE a - GEN g bottom right, 2x, with the status bars */
 static char s_petline_name[20], s_petline_age[20];  /* (ui task writes, display task draws: short strings, a torn read is harmless) */
-#define PETL_VW 100
+#define PETL_VW 120                              /* (AGE 12 - GEN 2 = 14 letters: 100 cut the last one) */
 static void petline_draw(bool here)                /* display task */
 {
     if (s_size_q != 8 || s_shotbar_on) return;
@@ -1942,8 +1942,8 @@ static void petline_draw(bool here)                /* display task */
     const bool show = here && s_bars_on && s_petline_on;
     if (!show && !shown) return;
     shown = show;
-    border_text(GCLK_X, SCR_H - GCLK_Y - 16, 24, PETL_VW, 2, show ? s_petline_name : "", 0);
-    border_text(SCR_W - GCLK_X - PETL_VW * 2, SCR_H - GCLK_Y - 16, 32, PETL_VW, 2, show ? s_petline_age : "", 1);
+    border_text(GCLK_X, SCR_H - GCLK_Y - 16, 48, PETL_VW, 2, show ? s_petline_name : "", 0);
+    border_text(SCR_W - GCLK_X - PETL_VW * 2, SCR_H - GCLK_Y - 16, 56, PETL_VW, 2, show ? s_petline_age : "", 1);
 }
 
 /* Status bars (Plus Color, 2026-11-19). Left border: rice bowls cut from the game's status screen (2x), one
