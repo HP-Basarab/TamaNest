@@ -1924,16 +1924,21 @@ static void border_text(int x0, int y0, int vrow, int vw, int sc, const char *te
     const int ir = (ink >> 11) & 31, ig = (ink >> 5) & 63, ib = ink & 31;
     const bool light_ink = ir * 2 + ig + ib * 2 > (31 * 2 + 63 + 31 * 2) / 2;   /* (was the full range: never true, light ink got a light halo) */
     #define BT_ON(xx, yy) ((xx) >= 0 && (xx) < vw * sc && (yy) >= 0 && (yy) < 8 * sc && s_vlcd[(vrow + (yy) / sc) * VL + (xx) / sc])
-    x0 -= 1; y0 -= 1;                              /* (one pixel more on every side for the halo) */
-    const int W = vw * sc + 2, H = 8 * sc + 2, rows = (int)(STRIP_BYTES / 2 / W) < H ? (int)(STRIP_BYTES / 2 / W) : H;
-    for (int ys = 0; ys < H; ys += rows) {          /* (in pieces that fit the strip) */
+    /* one pixel more on every side for the halo, then out to even panel rows and columns: the panel needs windows
+     * that start and end on even pixels (2026-12-27, owner: an odd row window drew a line through MISTAKES) */
+    const int bx = (x0 - 1) & ~1, by = (y0 - 1) & ~1, ox = x0 - bx, oy = y0 - by;
+    const int W = (ox + vw * sc + 1 + 1) & ~1, H = (oy + 8 * sc + 1 + 1) & ~1;
+    int rows = (int)(STRIP_BYTES / 2 / W) & ~1;
+    if (rows > H) rows = H;
+    x0 = bx; y0 = by;
+    for (int ys = 0; ys < H; ys += rows) {          /* (in pieces that fit the strip, an even number of rows each) */
         const int ye = ys + rows < H ? ys + rows : H;
         uint16_t *o = s_strip;
         for (int y = ys; y < ye; y++)
             for (int x = 0; x < W; x++) {
                 uint16_t c = bg;
                 if (s_shell_pic) c = shell_at(x0 + x, y0 + y);
-                const int tx = x - 1, ty = y - 1;
+                const int tx = x - ox, ty = y - oy;
                 const bool on = BT_ON(tx, ty);
                 bool halo = false;
                 if (!on && bg) for (int dy = -1; dy <= 1 && !halo; dy++) for (int dx = -1; dx <= 1; dx++) if (BT_ON(tx + dx, ty + dy)) { halo = true; break; }
@@ -1954,6 +1959,7 @@ static void mistakes_draw(bool here)               /* display task */
 {
     if (!s_dmc_active && s_size_q > 12) return;
     if (s_shotbar_on) return;                      /* (the screenshot bar sits there; redrawn with the border when it closes) */
+    if (s_in_quick) return;                        /* (2026-12-27, owner: a live picker's box sits there - SHELL COLOURS) */
     static bool shown;
     const bool show = s_mistakes_on && here && s_bar_cm >= 0;
     if (!show && !shown) return;                   /* (nothing there to clear) */
@@ -1968,7 +1974,7 @@ static char s_petline_name[20], s_petline_age[20];  /* (ui task writes, display 
 #define PETL_VW 120                              /* (AGE 12 - GEN 2 = 14 letters: 100 cut the last one) */
 static void petline_draw(bool here)                /* display task */
 {
-    if (s_size_q != 8 || s_shotbar_on) return;
+    if (s_size_q != 8 || s_shotbar_on || s_in_quick) return;
     static bool shown;
     const bool show = here && s_bars_on && s_petline_on;
     if (!show && !shown) return;
@@ -15134,7 +15140,9 @@ static void quick_menu(void)
     s_in_quick = true;
     quick_menu_body();
     s_in_quick = false;
-    if (s_shotbar_on) { s_shotbar_redraw = true; if (s_present_req) xSemaphoreGive(s_present_req); }
+    s_bars_redraw = true;                          /* (MISTAKES / the pet line were kept off under the pickers) */
+    if (s_shotbar_on) s_shotbar_redraw = true;
+    if (s_present_req) xSemaphoreGive(s_present_req);
 }
 static void quick_menu_body(void)
 {
