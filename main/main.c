@@ -2143,25 +2143,27 @@ static void bars_draw(void)                        /* display task */
     const bool fx = colour_fx_on() && s_col_lut;
     const uint16_t bg = s_bezel_col, bgp = bg ? bars_px(bg, fx) : 0;   /* no shell: true black, as the border */
     int hunger = s_bar_hunger, happy = s_bar_happy;
-    if (s_bar_game == 6) {                         /* classics (2026-12-27): four hearts each side, like the toy's meter */
+    if (s_bar_game == 6) {                         /* classics (2026-12-27): hearts each side like the toy's meter (4; Tama-Go / Friends 5) */
         /* left HUNGRY, right HAPPY: 7 x 6 dot hearts, 3 panel pixels per dot (the game's own dot size), filled or an
          * outline, in the border text colour, filled from the bottom up like the other games' bars. Centred like the bowls. */
         static const char *const FULLH[6] = { ".XX.XX.", "XXXXXXX", "XXXXXXX", ".XXXXX.", "..XXX..", "...X..." };
         static const char *const EMPTYH[6] = { ".XX.XX.", "X..X..X", "X.....X", ".X...X.", "..X.X..", "...X..." };
+        static const char *const HALFH[6]  = { ".XX.XX.", "XXXX..X", "XXXX..X", ".XXX.X.", "..XXX..", "...X..." };   /* (left half: Devilgotchi) */
+        const int nh = s_bar_hmax >= 1 && s_bar_hmax <= 5 ? s_bar_hmax : 4;   /* hearts (Tama-Go / Friends: 5) */
         const uint16_t ink = bg ? border_ink(bg) : RGB565(232, 226, 210);
         for (int side = 0; side < 2; side++) {
             const int X = side ? GAUGE_X : BOWLS_X, W = side ? GAUGE_W : BOWLS_W;
             for (int i = 0; i < W * BARS_H; i++) s_bars_buf[i] = s_shell_pic ? bars_px(shell_at(X + i % W, BARS_Y + i / W), fx) : bgp;
             const int v = side ? happy : hunger;
             if (here && v >= 0) {
-                const int total = 4 * 18 + 3 * 9, y0 = (BARS_H - total) / 2, x0 = (W - 21) / 2;
+                const int total = nh * 18 + (nh - 1) * 9, y0 = (BARS_H - total) / 2, x0 = (W - 21) / 2;
                 const uint16_t p = bars_px(ink, fx);
                 #define CB_DOT(dx, dy) do { for (int j = 0; j < 3; j++) for (int k = 0; k < 3; k++) { \
                     const int xx = x0 + (dx) * 3 + k, yy = (dy) + j; \
                     if (xx >= 0 && xx < W && yy >= 0 && yy < BARS_H) s_bars_buf[yy * W + xx] = p; } } while (0)
-                for (int k = 0; k < 4; k++) {               /* k = 0: the lowest heart */
-                    const char *const *hp = k < v ? FULLH : EMPTYH;
-                    const int hy = y0 + (3 - k) * 27;
+                for (int k = 0; k < nh; k++) {              /* k = 0: the lowest heart; v in half hearts */
+                    const char *const *hp = v >= 2 * k + 2 ? FULLH : v == 2 * k + 1 ? HALFH : EMPTYH;
+                    const int hy = y0 + (nh - 1 - k) * 27;
                     for (int r = 0; r < 6; r++) for (int c = 0; c < 7; c++) if (hp[r][c] == 'X') CB_DOT(c, hy + r * 3);
                 }
                 #undef CB_DOT
@@ -2810,6 +2812,8 @@ static void shotbar_draw(void)                     /* display task */
     if (!s_shotbar_on || !shotbar_render()) {      /* closed: the shell back */
         if (s_bezel_col) bezel_rect(SB_X0, y0, SB_X0 + SB_W, y0 + SB_H * 3);
         else panel_fill_black(SB_X0, y0, SB_X0 + SB_W, y0 + SB_H * 3);
+        s_bars_redraw = true; if (s_present_req) xSemaphoreGive(s_present_req);   /* (2026-12-27, owner: MISTAKES / the pet line under the game share this
+                                                     * place - drawn again with the bars, else they stayed away) */
         return;
     }
     const int rows = (STRIP_BYTES / 2 / SB_W) & ~1;
@@ -9840,13 +9844,13 @@ static void game_loop_run(void)
             static int64_t last_cc;
             if (now - last_cc >= 500000) {
                 last_cc = now;
-                int h, p, cm;
-                if (cls_care(&h, &p, &cm)) {
-                    if (s_bar_game != 6) { s_bar_game = 6; s_bar_loc = 0; s_bars_shown_loc = 0; s_bar_hmax = 4; }
+                int h, p, cm, nh;
+                if (cls_care(&h, &p, &cm, &nh)) {    /* (h, p in half hearts; s_bar_hmax = the number of hearts) */
+                    if (s_bar_game != 6) { s_bar_game = 6; s_bar_loc = 0; s_bars_shown_loc = 0; }
                     if (!s_mistakes_on) cm = -1;
-                    if (h != s_bar_hunger || p != s_bar_happy || cm != s_bar_cm) {
-                        if (h != s_bar_hunger || p != s_bar_happy) ESP_LOGI(TAG, "Status bars: hunger %d, happy %d (hearts)", h, p);
-                        s_bar_hunger = h; s_bar_happy = p; s_bar_cm = cm; s_bars_redraw = true; xSemaphoreGive(s_present_req);
+                    if (h != s_bar_hunger || p != s_bar_happy || cm != s_bar_cm || nh != s_bar_hmax) {
+                        if (h != s_bar_hunger || p != s_bar_happy) ESP_LOGI(TAG, "Status bars: hunger %d.%d, happy %d.%d of %d hearts", h / 2, (h & 1) * 5, p / 2, (p & 1) * 5, nh);
+                        s_bar_hmax = nh; s_bar_hunger = h; s_bar_happy = p; s_bar_cm = cm; s_bars_redraw = true; xSemaphoreGive(s_present_req);
                     }
                 }
             }
@@ -14696,8 +14700,8 @@ static bool pet_tools_menu(void)
     bool done = false;
     if (s_cls && cls_is_devil()) {                 /* Devilgotchi */
         while (1) {
-            const char *items[2] = { done ? IC_HEART " EZCARE: DONE" : IC_HEART " EZCARE", IC_GROW " EZGROW" };
-            const int r = run_list(IC_TOOLS " EZTOOLS", items, 2, sel);
+            const char *items[3] = { done ? IC_HEART " EZCARE: DONE" : IC_HEART " EZCARE", IC_GROW " EZGROW", IC_HEART " HALF CARE (DEV)" };
+            const int r = run_list(IC_TOOLS " EZTOOLS", items, (TL_DEVLOG || TL_RAMDUMP == 3) ? 3 : 2, sel);   /* (HALF CARE: developer builds) */
             if (r < 0) return false;
             sel = r;
             s_dvez_ok = false;
@@ -14707,6 +14711,7 @@ static bool pet_tools_menu(void)
                 continue;
             }
             if (r == 1) { ESP_LOGI(TAG, "Devilgotchi EZGROW: its next evolution at the next minute"); return true; }
+            if (r == 2) { ESP_LOGI(TAG, "Devilgotchi HALF CARE (developer)"); return true; }
             ESP_LOGI(TAG, "Devilgotchi EZCARE"); done = true;
         }
     }
@@ -16189,9 +16194,30 @@ static void lent_trace_dump(void)
 static void lent_trace_start(void) {}
 static void lent_trace_dump(void) {}
 #endif
+static uintptr_t s_lent_base;                     /* (every build: where the lent block was, for lent_space_log) */
+static bool lent_walk(walker_heap_into_t h, walker_block_info_t b, void *u)
+{
+    (void)h; int *n = u;
+    const uintptr_t a = (uintptr_t)b.ptr;
+    if (b.used && a + b.size > s_lent_base && a < s_lent_base + sizeof(Emu) && *n < 24) {
+        const uint8_t *d = b.ptr;
+        ESP_LOGW(TAG, "  in the lent space: +%u, %u bytes (%02x %02x %02x %02x %02x %02x %02x %02x)", (unsigned)(a - s_lent_base),
+                 (unsigned)b.size, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+        ++*n;
+    }
+    return true;
+}
+static void lent_space_log(void)                   /* what still sits in the emulator's lent 65 KB */
+{
+    int n = 0;
+    ESP_LOGW(TAG, "Emulator memory not back yet: internal RAM free %u, largest %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    if (s_lent_base) heap_caps_walk(MALLOC_CAP_INTERNAL, lent_walk, &n);
+}
 static void emu_lend(void)
 {
     portal_prepare();
+    if (s_emu_buf && !s_emu_lent) s_lent_base = (uintptr_t)s_emu_buf;
     if (!s_emu && !s_t18 && !s_cls && !s_emu_running && !s_emu_task_alive &&
         !s_bt_lent && s_emu_buf && esp_ptr_internal(s_emu_buf) && !s_emu_lent) {
 #if CONFIG_HEAP_TRACING_STANDALONE
@@ -16243,7 +16269,14 @@ static void net_ui_end(void)
     if (s_emu_lent) lent_trace_dump();
     if (s_emu_lent) {                              /* take the emulator's fast memory back in one piece */
         s_emu_buf = heap_caps_calloc(1, sizeof(Emu), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        for (int t = 0; !s_emu_buf && t < 12; t++) {   /* (2026-12-27: things that end a moment later - closing
+                                                        * connections, tasks still being deleted - get 3 s) */
+            if (t == 0) lent_space_log();
+            vTaskDelay(pdMS_TO_TICKS(250));
+            s_emu_buf = heap_caps_calloc(1, sizeof(Emu), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
         ESP_LOGI(TAG, "Emulator memory back from Wi-Fi: %s", s_emu_buf ? "yes" : "no (restarting)");
+        if (!s_emu_buf) lent_space_log();
         if (!s_emu_buf) {
             const char *const R[1] = { "RESTARTING..." };
             update_screen(R, 1, "");
@@ -17234,7 +17267,11 @@ static void shot_share(const ShotEnt *e)
         s_msg_title = IC_UPDATE " UPDATE";
         return;
     }
-    emu_lend();                                       /* (after connecting: see xfer_run) */
+    /* (2026-12-27: lent only when internal memory is short - after sending a GIF the 65 KB did not come back in one
+     * piece and TamaNest restarted when the screen closed; a phone download needs little internal memory) */
+    const size_t sh_big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    if (sh_big < 20000) emu_lend();
+    ESP_LOGI(TAG, "Screenshot sharing: internal RAM largest block %u%s", (unsigned)sh_big, s_emu_lent ? " - emulator memory lent" : "");
     static const char AL[] = "abcdefghjkmnpqrstuvwxyz23456789";
     char tok[11], url[64];
     for (int i = 0; i < 10; i++) tok[i] = AL[esp_random() % (sizeof AL - 1)];
@@ -17242,7 +17279,9 @@ static void shot_share(const ShotEnt *e)
     snprintf(url, sizeof url, "http://%s/%s%s", ip, tok, gif ? ".gif" : ".png");
     static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(4)], tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(4)];
     const bool qok = qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 4, qrcodegen_Mask_AUTO, true);
-    if (file_server_share_start(path, tok, name) != ESP_OK) {
+    esp_err_t sh_e = file_server_share_start(path, tok, name);
+    if (sh_e != ESP_OK && !s_emu_lent) { emu_lend(); if (s_emu_lent) sh_e = file_server_share_start(path, tok, name); }
+    if (sh_e != ESP_OK) {
         wifi_off();
         const char *const E[2] = { "SHARING DID NOT START.", "PLEASE TRY AGAIN." };
         update_screen(E, 2, "C:BACK");
@@ -17284,6 +17323,7 @@ static int shot_view(const int16_t *ix, int n, int i)
 {
     uint16_t *px = heap_caps_malloc(128 * 128 * 2, MALLOC_CAP_SPIRAM);
     if (!px) return i;
+    uint16_t *prev = heap_caps_malloc(128 * 128 * 2, MALLOC_CAP_SPIRAM);   /* (the GIF frame on screen; NULL = whole redraws) */
     int shown = -1, send = -1;
     bool pic = false;
     GifIn *gi = NULL;                              /* (a GIF plays: its next frame is due at next_t) */
@@ -17305,6 +17345,7 @@ static int shot_view(const int16_t *ix, int n, int i)
                 if (!pic) { gif_in_close(gi); gi = NULL; }
                 next_t = esp_timer_get_time() + (int64_t)d * 10000;
             } else pic = bmp_read_scaled(path, px, 128, 128);
+            if (prev) memcpy(prev, px, 128 * 128 * 2);
             shot_names(&s_she[ix[i]], game, sizeof game, when, sizeof when);
             redraw = true;
         } else if (gi && esp_timer_get_time() >= next_t) {   /* the GIF's next frame (it loops) */
@@ -17321,9 +17362,19 @@ static int shot_view(const int16_t *ix, int n, int i)
             if (r != 1) { gif_in_close(gi); gi = NULL; }
             else {
                 if (next_t < now - 1000000) next_t = now;   /* (far behind, e.g. after LOADING: start the timing again) */
-                s_present_y0 = 4; s_present_y1 = 132;   /* only the picture's menu rows */
-                vlcd_present();
-                s_present_y0 = 0; s_present_y1 = VL;
+                /* only the rows that changed since the picture shown last (2026-12-27, owner: playback was choppy -
+                 * redrawing all 128 rows took ~38 ms, longer than most frames; a falling apple changes a few rows) */
+                int y0 = 128, y1 = -1;
+                if (prev) {
+                    for (int y = 0; y < 128; y++)
+                        if (memcmp(px + y * 128, prev + y * 128, 256)) { if (y < y0) y0 = y; y1 = y; }
+                    memcpy(prev, px, 128 * 128 * 2);
+                } else { y0 = 0; y1 = 127; }
+                if (y1 >= y0) {
+                    s_present_y0 = 4 + y0; s_present_y1 = 4 + y1 + 1;   /* (the picture starts at menu row 4) */
+                    vlcd_present();
+                    s_present_y0 = 0; s_present_y1 = VL;
+                }
             }
         }
         if (redraw) {
@@ -17346,7 +17397,7 @@ static int shot_view(const int16_t *ix, int n, int i)
     }
     gif_in_close(gi);
     vlcd_clear(0);                                 /* (the picture's buffer goes now) */
-    free(px);
+    free(px); free(prev);
     return send >= 0 ? -1 - send : i;
 }
 /* one list of rows: ix[k] >= 0 a screenshot, or -1 - g for game group g (its newest screenshot's picture); returns

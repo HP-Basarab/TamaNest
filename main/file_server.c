@@ -667,7 +667,7 @@ static esp_err_t h_share(httpd_req_t *r)
     }
     if (s_sh_gif) {
         FILE *f = fopen(s_sh_path, "rb");
-        char *b = f ? malloc(4096) : NULL;
+        char *b = f ? heap_caps_malloc(4096, MALLOC_CAP_SPIRAM) : NULL;   /* (PSRAM: keeps internal memory free) */
         if (!b) {
             if (f) fclose(f);
             st_set("FAILED", s_sh_name, 0, 0, 0);

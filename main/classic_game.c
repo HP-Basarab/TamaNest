@@ -875,7 +875,19 @@ int cls_ez(unsigned cmd, uint32_t *value)
     }
     return 0;
 }
-bool cls_devil_ez(unsigned cmd) { return s_dv && devil_eztools(s_dv, cmd); }
+bool cls_devil_ez(unsigned cmd)
+{
+    if (!s_dv) return false;
+    if (cmd != 3) return devil_eztools(s_dv, cmd);
+    /* 3 = HALF CARE (developer builds, 2026-12-27: to see the half hearts): with the same checks as EZCARE (it runs
+     * EZCARE first), hunger halves and the second meter drops 3 half hearts - from full: 2 hearts and 2.5 hearts */
+    uint8_t *r = devil_ram(s_dv);
+    if (!r) return false;
+    const unsigned h = r[3] & 15, m = r[2] & 15;
+    if (!devil_eztools(s_dv, 1)) return false;
+    r[3] = (uint8_t)(h > 4 ? 2 : h / 2); r[2] = (uint8_t)(m > 8 ? 5 : m > 3 ? m - 3 : 0);
+    return true;
+}
 bool cls_is_devil(void) { return s_dv != NULL; }
 const uint8_t *cls_devil_ram(void) { return s_dv ? devil_ram(s_dv) : NULL; }
 uint32_t cls_dp_card_window(void) { return s_dp ? s_dp_window : 0; }
@@ -1924,33 +1936,43 @@ bool cls_load(const char *path)
  *  - Genjintchi, Mothra, Digimon V1-V4: 0x03E hunger (0x03F above it), 0x03D happy (Digimon: STRENGTH), hearts as is.
  *  - Umino: 0x07E hunger, 0x07F happy. Yasashii: 0x031 / 0x032. Tamaotch: 0x1E0 / 0x1E1. Santaclautchi: 0x008 / 0x009.
  *  - Connection V3: 0xA2 hunger, 0xA1 happy; Uratama 0xA1 / 0xA0 (counts up to 6, the toy shows 4).
- *  - Tama-Go / Friends: 0x327 hunger (up to 6), 0x326 happy (up to 7), shown as 4 hearts (rounded).
+ *  - Tama-Go / Friends: 0x327 hunger (up to 6), 0x326 happy (up to 7); their meters have FIVE hearts, the value is the
+ *    number of full hearts (owner 2026-12-27: all five full at 6 / 5 - higher values are extra, not shown).
  *  - Devilgotchi: RAM 3 hunger (0..4), RAM 2 the second meter (0..8, half hearts).
+ * Values come out in HALF hearts (0 .. 2 x hearts; only Devilgotchi's second meter uses the odd ones), *nh = hearts.
  * Each page checked on the Mac (tools/classic/gpl/hsrch.c: the toy's own meter screens, values set one by one); the
  * Yasashii, Tamaotch, Santa, V3, Uratama and T7 places come from Rurounik's classic EZTOOLS (classic_eztools.h,
  * classic_ez_splb.h), which write exactly these to fill the hearts. */
 static int care_q(int v) { return ((v & 15) + 1) / 4; }
 static int care_4(int v) { return v < 0 ? 0 : v > 4 ? 4 : v; }
-static int care_scale(int v, int max) { if (v < 0) v = 0; if (v > max) v = max; return (v * 4 + max / 2) / max; }
-bool cls_care(int *hun, int *hap, int *cm)
+static bool care_hearts(int *hun, int *hap, int *cm);
+bool cls_care(int *hun, int *hap, int *cm, int *nh)
 {
-    if (!s_ci || cls_is_homebrew(s_ci)) return false;
-    *cm = -1;
-    if (s_dv) {
+    *nh = 4;
+    if (s_ci && !cls_is_homebrew(s_ci) && s_dv) {   /* Devilgotchi: its second meter counts half hearts */
         const uint8_t *r = devil_ram(s_dv);
         if (!r) return false;
-        *hun = care_4(r[3] & 15); *hap = ((r[2] & 15) > 8 ? 8 : (r[2] & 15) + 1) / 2;
+        *cm = -1; *hun = 2 * care_4(r[3] & 15); *hap = (r[2] & 15) > 8 ? 8 : (r[2] & 15);
         return true;
     }
+    if (s_ci && !cls_is_homebrew(s_ci) && s_t7) {   /* Tama-Go / Friends: five hearts */
+        const int h = g_wram[0x327], p = g_wram[0x326];
+        *cm = -1; *nh = 5; *hun = 2 * (h > 5 ? 5 : h); *hap = 2 * (p > 5 ? 5 : p);
+        return true;
+    }
+    if (!care_hearts(hun, hap, cm)) return false;
+    *hun *= 2; *hap *= 2;
+    return true;
+}
+static bool care_hearts(int *hun, int *hap, int *cm)
+{
+    if (!s_ci || cls_is_homebrew(s_ci) || s_dv || s_t7) return false;
+    *cm = -1;
     if (s_v3) {
         const uint8_t *r = s_ci->kind == CLS_URA ? vintage_ura_ram() : v3_ram();   /* (from guest address 0x40) */
         if (!r) return false;
         const int h = s_ci->kind == CLS_URA ? 0xA1 : 0xA2, p = h - 1;
         *hun = care_4(r[h - 0x40]); *hap = care_4(r[p - 0x40]);
-        return true;
-    }
-    if (s_t7) {
-        *hun = care_scale(g_wram[0x327], 6); *hap = care_scale(g_wram[0x326], 7);
         return true;
     }
     if (!s_c) return false;

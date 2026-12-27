@@ -170,7 +170,7 @@ int cls_icon_cells(int16_t (*cell)[4]);
 int cls_dots(uint8_t *out, int max, int *w, int *h);
 uint16_t cls_dot_colour(int v);
 bool cls_icon_px(int k, int x, int y);
-bool cls_care(int *hun, int *hap, int *cm);   /* classic status bars: hearts 0..4 and care mistakes; false = not known for this toy */
+bool cls_care(int *hun, int *hap, int *cm, int *nh);   /* classic status bars: HALF hearts 0..2*nh (nh hearts: 4, Tama-Go/Friends 5) and care mistakes; false = not known */
 int cls_pet_age(void);              /* the pet's age from the last snapshot (cls_snapshot), -1 = not known */
 /* keyed picture (a screen picture drawn at the panel's full resolution by the caller): background pixels come out
  * as CLS_KEY_BG, segments that are off as CLS_KEY_GH (the caller puts its picture / a darker copy there) */
@@ -199,7 +199,7 @@ enum { CLS_EZC_CARE = 1, CLS_EZC_GROW, CLS_EZC_READ, CLS_EZC_WRITE };
 int cls_ez_tools(void);           /* classic EZTOOLS (Rurounik R45, exact dumps): 0 = none */
 uint32_t cls_ez_points_max(void);
 int cls_ez(unsigned cmd, uint32_t *value);   /* emulator task: 1 done, 0 not now, -1 wait (Uratama animation) */
-bool cls_devil_ez(unsigned cmd);  /* Devilgotchi EZTOOLS: 1 care, 2 grow (emulator task) */
+bool cls_devil_ez(unsigned cmd);  /* Devilgotchi EZTOOLS: 1 care, 2 grow, 3 half care (developer builds) (emulator task) */
 bool cls_is_devil(void);
 const uint8_t *cls_devil_ram(void);   /* (tests) */
 void cls_clock_date(int month, int day, int year);    /* board date for clocks that keep one (V3, T7, Santaclautchi); 0 = unknown */
