@@ -31,8 +31,7 @@
 - **SEND TO PHONE** sometimes restarted TamaNest.
 - **Wake after a long sleep:** the shell now lights at once when you press a key.
 - **Meets/On/Some:** a little less battery use while the game's screen is off.
-- The Angel's halo is part of its pet picture, the Tama-Go and Friends show five hearts, and the Devilgotchi half
-  hearts.
+- **Classic pet pictures:** the Angel's halo is now part of its picture in the game list and on the loading screen.
 
 # TamaNest 1.17.1
 
