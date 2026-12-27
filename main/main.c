@@ -1328,7 +1328,7 @@ static void vlcd_present(void)
  * DMA buffer. Much less data than letting LVGL redraw the whole 384x384 area through PSRAM. */
 #define STRIP_BYTES 12288
 #if CONFIG_TAMANEST_BOARD_LCD154
-#define MENU_BAND_BYTES 15360u
+#define MENU_BAND_BYTES 4096u          /* (2026-12-27) the 1.54 draws menus from strip buffers it keeps from start-up: a small reserve only (15360 made SEND TO PHONE restart) */
 #else
 #define MENU_BAND_BYTES (480u * 4u * 2u)   /* the 2.16 BSP keeps a menu band buffer of 16, 8 or 4 rows (whatever internal RAM has); 4 rows is the least it needs */
 #endif
