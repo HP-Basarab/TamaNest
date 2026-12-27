@@ -41,6 +41,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
+#include "esp_phy_init.h"
 #include "esp_memory_utils.h"
 #if CONFIG_ESP_SYSTEM_MEMPROT || CONFIG_ESP_SYSTEM_MEMPROT_FEATURE
 #include "esp_memprot.h"
@@ -18764,6 +18765,13 @@ void app_main(void)
     esp_log_level_set("I2S_IF", ESP_LOG_WARN);
     esp_log_level_set("Adev_Codec", ESP_LOG_WARN);
     nvs_flash_init();
+    /* (2026-12-28) The radio power code keeps two locks it makes the first time Wi-Fi or Bluetooth starts. Made in
+     * the middle of a game they split the largest free internal block for good (LCD 1.54: the 4U app link worked
+     * once, then every later start was refused for want of a 14 KB block). Made here, at start-up, they sit low. */
+    esp_wifi_bt_power_domain_on();
+    esp_wifi_bt_power_domain_off();
+    esp_phy_modem_init();
+    esp_phy_modem_deinit();
 #if CONFIG_ESP_SYSTEM_MEMPROT || CONFIG_ESP_SYSTEM_MEMPROT_FEATURE
     {   /* (2026-12-05) memory protection on; the Meets/On translator opens "code from RAM" only while it runs */
         uint32_t f = 0; bool mon = false, lk = false;
