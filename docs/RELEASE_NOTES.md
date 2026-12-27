@@ -1,3 +1,39 @@
+# TamaNest 1.18.0
+
+## New
+
+- **RECORD GIF:** record a short clip of the game (3, 5 or 10 seconds) as an animated GIF in `screenshots/`. On the
+  LCD 2.16 the screenshot bar has a GIF button next to the camera; otherwise use quick menu > RECORD GIF. Clips play
+  in the main menu's SCREENSHOTS, and SEND TO PHONE sends them as a GIF.
+- **Status bars for the classic toys:** hunger and happy hearts beside the game for the P1, P2, Angel, Morino, Umino,
+  Genjintchi, Mothra, Digimon V1-V4, Yasashii, Tamaotch, Santaclautchi, Connection V3, Uratama, Tama-Go, Friends
+  and Devilgotchi. The places of the P1 values come from SuperCodingBear's TamaKit notes.
+- **Care mistakes:** SHELL > STATUS BARS > MISTAKES shows the care mistakes under the status bars, and quick menu >
+  GAME INFO shows them too. Colour games count them for the current growth stage; the P1, P2 and Angel count them
+  for the whole life; Meets/On/Some show the game's own count.
+- **SIZE SMALL (LCD 2.16):** a smaller picture with the status bars next to it, and (SHELL > STATUS BARS > NAME & AGE)
+  the pet's name and age underneath.
+- **Shell settings for each game:** the clock, battery, text colour, status bars, food icons and mistakes in quick
+  menu > SHELL are now kept for each game. Games keep your old setting until you change it there.
+- **GAME SPEED > REMEMBER:** turn it off and every game starts at x1 again.
+
+## Faster
+
+- **Meets/On/Some:** busy scenes (menus, switching rooms) need less work, so they fall behind less often. More work
+  on this is coming.
+
+## Fixes
+
+- **4U/4U+ app link on the LCD 1.54:** it worked once, then the app could not find TamaNest until the next restart.
+- **LCD 1.54:** no more restart after SEND TO PHONE and other Wi-Fi screens.
+- **LCD 2.16:** a menu or the loading screen sometimes did not appear after certain games (Pokémon mini, Tama-Go,
+  Friends, Digimon, Meets/On).
+- **SEND TO PHONE** sometimes restarted TamaNest.
+- **Wake after a long sleep:** the shell now lights at once when you press a key.
+- **Meets/On/Some:** a little less battery use while the game's screen is off.
+- The Angel's halo is part of its pet picture, the Tama-Go and Friends show five hearts, and the Devilgotchi half
+  hearts.
+
 # TamaNest 1.17.1
 
 **Thank you, Rurounik,** for the Pendulum Color and wake-up work in this update.
