@@ -695,6 +695,7 @@ HLE_COLD void t18_hle_find_others(void)
     { void t18_sx_find(void); t18_sx_find(); }       /* TamaNest: the flash send-and-receive loop (t18cpu.c) */
     { void t18_mc_find(void); t18_mc_find(); }       /* TamaNest: the byte copy (t18cpu.c) */
     { void t18_dl_find(void); t18_dl_find(); }       /* TamaNest: the Bluetooth module's delay loops (t18cpu.c) */
+    { void t18_tw_find(void); t18_tw_find(); }       /* TamaNest: the game's timed wait (t18cpu.c, 2026-12-27) */
 #endif
 #ifdef T18_THUMB_FAST
     { void t18_fp_find(void); t18_fp_find(); }       /* TamaNest: the flash driver's program call (t18cpu.c) */

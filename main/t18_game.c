@@ -782,10 +782,10 @@ static void natives_log(void)
     find_home_tick();
     if (s_tick_timer) ESP_LOGI(TAG, "T18: home tick timer at %08lx, flag at %08lx (FAST MENUS shortcut)", (unsigned long)s_tick_timer, (unsigned long)s_tick_flag);
     else ESP_LOGW(TAG, "T18: home tick timer not found (FAST MENUS: no shortcut back to the home screen)");
-    extern uint32_t t18_hle_pc, t18_memo_pc, t18_fp_pc, t18_lf_gb, t18_lf_c4, t18_spi_pc, t18_sx_pc, t18_mc_pc;   /* (t18_core: T18_XJIT, T18_LEAF) */
-    ESP_LOGI(TAG, "T18 natives: fill %s | polling memo %s | flash program %s, byte loop %s, send/receive %s, copy %s | leaves %s %s",
+    extern uint32_t t18_hle_pc, t18_memo_pc, t18_fp_pc, t18_lf_gb, t18_lf_c4, t18_spi_pc, t18_sx_pc, t18_mc_pc, t18_tw_pc;   /* (t18_core: T18_XJIT, T18_LEAF) */
+    ESP_LOGI(TAG, "T18 natives: fill %s | polling memo %s | flash program %s, byte loop %s, send/receive %s, copy %s | leaves %s %s | timed wait %s",
              t18_hle_pc != 1u ? "yes" : "NO", t18_memo_pc ? "yes" : "no", t18_fp_pc ? "yes" : "NO", t18_spi_pc ? "yes" : "no",
-             t18_sx_pc ? "yes" : "no", t18_mc_pc ? "yes" : "no", t18_lf_gb ? "yes" : "-", t18_lf_c4 ? "yes" : "-");
+             t18_sx_pc ? "yes" : "no", t18_mc_pc ? "yes" : "no", t18_lf_gb ? "yes" : "-", t18_lf_c4 ? "yes" : "-", t18_tw_pc ? "yes" : "no");
 }
 
 void t18g_run_us(uint32_t us, int mask)

@@ -18496,7 +18496,16 @@ static bool t18_session_bench(void)
                              (unsigned long)(t18_xj_aslot[0] - sl0[0]), (unsigned long)(t18_xj_aslot[1] - sl0[1]), (unsigned long)(t18_xj_aslot[2] - sl0[2]), (unsigned long)(t18_xj_aslot[3] - sl0[3]), (unsigned long)(t18_xj_aslot[4] - sl0[4]), (unsigned long)(t18_xj_aslot[5] - sl0[5]));
                     a0 = tfs_afast; s0 = tfs_aslow; f0 = tfs_fast; e0 = tfs_enter; memcpy(sl0, t18_xj_aslot, sizeof sl0); }
                 {   extern uint64_t t18_natcyc[4]; static uint64_t n0[4];
-                    ESP_LOGI(TAG, "T18SESS        native loops (ms): copy %lu, send+receive %lu, write %lu", (unsigned long)((t18_natcyc[0] - n0[0]) / 240000u), (unsigned long)((t18_natcyc[1] - n0[1]) / 240000u), (unsigned long)((t18_natcyc[2] - n0[2]) / 240000u));
+                    extern uint32_t t18_tw_passes; static uint32_t tw0;
+                    ESP_LOGI(TAG, "T18SESS        native loops (ms): copy %lu, send+receive %lu, write %lu, timed wait %lu (%lu passes)", (unsigned long)((t18_natcyc[0] - n0[0]) / 240000u), (unsigned long)((t18_natcyc[1] - n0[1]) / 240000u), (unsigned long)((t18_natcyc[2] - n0[2]) / 240000u),
+                             (unsigned long)((t18_natcyc[3] - n0[3]) / 240000u), (unsigned long)(t18_tw_passes - tw0)); tw0 = t18_tw_passes;
+                    {   extern uint32_t t18_tw_why[9]; static uint32_t w0_[9];
+                        ESP_LOGI(TAG, "T18SESS        timed wait: other %lu attn %lu budget %lu code %lu stops %lu %lu %lu last %lu done %lu", (unsigned long)(t18_tw_why[0] - w0_[0]), (unsigned long)(t18_tw_why[1] - w0_[1]), (unsigned long)(t18_tw_why[2] - w0_[2]), (unsigned long)(t18_tw_why[3] - w0_[3]),
+                                 (unsigned long)(t18_tw_why[4] - w0_[4]), (unsigned long)(t18_tw_why[5] - w0_[5]), (unsigned long)(t18_tw_why[6] - w0_[6]), (unsigned long)(t18_tw_why[7] - w0_[7]), (unsigned long)(t18_tw_why[8] - w0_[8]));
+                        memcpy(w0_, t18_tw_why, sizeof w0_);
+                        extern uint32_t t18_tw_lastipc, t18_tw_it[4]; static uint32_t i0_[4];
+                        ESP_LOGI(TAG, "T18SESS        idle tries: at idle pc ok %lu failed %lu, elsewhere ok %lu failed %lu | idle pc %08lx", (unsigned long)(t18_tw_it[0] - i0_[0]), (unsigned long)(t18_tw_it[1] - i0_[1]), (unsigned long)(t18_tw_it[2] - i0_[2]), (unsigned long)(t18_tw_it[3] - i0_[3]), (unsigned long)t18_tw_lastipc);
+                        memcpy(i0_, t18_tw_it, sizeof i0_); }
                     memcpy(n0, t18_natcyc, sizeof n0); }
 #endif
                 ex0 = t18_xj_excyc; ge0 = t18_xj_getcyc; memcpy(q0, pc_tot, sizeof q0); }

@@ -18,6 +18,9 @@ unsigned long long tfs_enter, tfs_slow[32], tfs_slowalu[16], tfs_fast, tfs_arm, 
 /* where interpreted instructions are: pc histogram (4096 slots, pc | 1 = ARM) */
 static uint32_t *tfs_hpc, *tfs_hn;   /* (PSRAM: t18_tfs_reset) */
 static inline int tfs_pc(uint32_t pc) { if (!tfs_hpc) return 0; uint32_t h = (pc * 2654435761u) >> 20; for (int k = 0; k < 8; k++, h = (h + 1) & 4095) { if (tfs_hpc[h] == pc) { tfs_hn[h]++; return 0; } if (!tfs_hpc[h]) { tfs_hpc[h] = pc; tfs_hn[h] = 1; return 0; } } return 0; }
+/* (2026-12-27 study) entries: 0 blocks run from C, 1 arm_run starts, 2 thumb_run starts, 3 ARM block exits back in C (npc) */
+static uint32_t *tfs_ehpc[4], *tfs_ehn[4];
+static inline int tfs_epc(int t, uint32_t pc) { if (!tfs_ehpc[t]) return 0; uint32_t *hp = tfs_ehpc[t], *hn = tfs_ehn[t]; uint32_t h = (pc * 2654435761u) >> 20; for (int k = 0; k < 8; k++, h = (h + 1) & 4095) { if (hp[h] == pc) { hn[h]++; return 0; } if (!hp[h]) { hp[h] = pc; hn[h] = 1; return 0; } } return 0; }
 #else
 #define TFS(x) do { } while (0)
 #endif
@@ -1317,6 +1320,7 @@ static void thumb_run(arm7_t *c, uint64_t lim, uint32_t hpc, uint32_t ipc, uint3
     TFS(tfs_enter++);
     st.lim = lim; st.hpc = hpc; st.ipc = ipc; st.ppc = ppc;
     uint32_t pc = R[15], fnz, fc, fv, fpage = 0xFFFFFFFFu, seq, op, p2 = pc + 2, n, npc;
+    TFS(tfs_epc(2, pc));
 #ifdef T18_XJIT
     xj_ctx xc;
     uint32_t xjr = 0;                                 /* after a block left at an instruction it does not do: look again here */
@@ -1398,7 +1402,21 @@ static void thumb_run(arm7_t *c, uint64_t lim, uint32_t hpc, uint32_t ipc, uint3
                 case 13: r = a * b; R[rd] = r; fnz = r; n = 3; break;
                 case 14: r = a & ~b; R[rd] = r; fnz = r; break;
                 case 15: r = ~b; R[rd] = r; fnz = r; break;
-                default: goto slow;                  /* shifts by register, adc, sbc */
+                /* (2026-12-27) shifts by register, adc, sbc: as exec_thumb (shift_reg / add_flags / sub_flags) */
+                case 2: { uint32_t s_ = b & 0xFFu; r = a;
+                          if (s_) { if (s_ < 32u) { fc = (a >> (32u - s_)) & 1u; r = a << s_; } else { fc = s_ == 32u ? (a & 1u) : 0u; r = 0; } }
+                          R[rd] = r; fnz = r; n = 2; break; }
+                case 3: { uint32_t s_ = b & 0xFFu; r = a;
+                          if (s_) { if (s_ < 32u) { fc = (a >> (s_ - 1u)) & 1u; r = a >> s_; } else { fc = s_ == 32u ? (a >> 31) : 0u; r = 0; } }
+                          R[rd] = r; fnz = r; n = 2; break; }
+                case 4: { uint32_t s_ = b & 0xFFu; r = a;
+                          if (s_) { if (s_ < 32u) { fc = (a >> (s_ - 1u)) & 1u; r = (uint32_t)((int32_t)a >> s_); } else { fc = a >> 31; r = (uint32_t)((int32_t)a >> 31); } }
+                          R[rd] = r; fnz = r; n = 2; break; }
+                case 7: { uint32_t s_ = b & 0xFFu; r = a;
+                          if (s_) { s_ &= 31u; if (!s_) fc = a >> 31; else { fc = (a >> (s_ - 1u)) & 1u; r = (a >> s_) | (a << (32u - s_)); } }
+                          R[rd] = r; fnz = r; n = 2; break; }
+                case 5: { r = a + b + fc; uint32_t cy = fc ? r <= a : r < a; fv = ((~(a ^ b)) & (a ^ r)) >> 31; fc = cy; R[rd] = r; fnz = r; break; }
+                case 6: { r = a + ~b + fc; uint32_t cy = fc ? r <= a : r < a; fv = ((a ^ b) & (a ^ r)) >> 31; fc = cy; R[rd] = r; fnz = r; break; }
                 }
                 break;
             }
@@ -1596,6 +1614,7 @@ static void thumb_run(arm7_t *c, uint64_t lim, uint32_t hpc, uint32_t ipc, uint3
                 memcpy(vram, t18_sram, T18_SRAM_SIZE); memcpy(vr, R, sizeof vr);
                 uint32_t vf = tf_nib(fnz, fc, fv), vcpsr = c->cpsr;
 #endif
+                TFS(tfs_epc(0, pc));
                 {
                 #ifdef T18_PROF_CC
                 uint32_t xc0_ = t18_ccount();
@@ -1901,6 +1920,77 @@ static inline int dl_native(arm7_t *c, uint32_t *pc, int32_t *left, uint32_t *fn
     }
     return 0;
 }
+/* 2026-12-27: the game's timed wait (ARM in RAM; On Magic EN f800463c): "mov lr,pc; bx r6; sub r0,r0,r4; cmp r0,r5; blo"
+ * with r6 = a ROM routine that reads the 1 ms tick counter with interrupts masked ("push {r4,lr}; bl mask; ldr r3,=counter;
+ * ldr r4,[r3]; bl restore; mov r0,r4; pop {r4,lr}; bx lr", mask = "mrs r0,cpsr; orr r1,r0,#0xc0; msr cpsr_c,r1; mrs r1,cpsr;
+ * and r1,r1,#0xc0; cmp r1,#0xc0; bne mask; bx lr", restore = "msr cpsr_c,r0; bx lr"). The counter only changes in the timer
+ * interrupt, so until an interrupt line rises every pass leaves the same registers, flags, stack words and cpsr: whole
+ * passes (47 cycles, exec_arm's counts) while the budget lasts, the state of one pass. Busy On scenes (menus, room changes)
+ * spent a large share of their time here, bouncing between translated blocks and C several times a pass. */
+uint32_t t18_tw_pc, t18_tw_fn, t18_tw_cnt, t18_tw_passes, t18_tw_why[9], t18_tw_lastipc;
+extern uint64_t t18_run_target;   /* (arm7_run's target: idle_due's "once per run") */   /* (why: 0 other, 1 attn, 2 budget, 3 code, 4-6 stop hpc/ipc/ppc, 7 last pass, 8 done) */
+static uint32_t tw_mask, tw_rest;
+static const uint32_t TW_LOOP[5] = { 0xe1a0e00fu, 0xe12fff16u, 0xe0400004u, 0xe1500005u, 0x3afffffau };
+static const uint32_t TW_MASK[8] = { 0xe10f0000u, 0xe38010c0u, 0xe121f001u, 0xe10f1000u, 0xe20110c0u, 0xe35100c0u, 0x1afffff8u, 0xe12fff1eu };
+static const uint32_t TW_REST[2] = { 0xe121f000u, 0xe12fff1eu };
+#define TW_CYC 47u
+static int tw_rom(uint32_t a, const uint32_t *w, uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) { const uint8_t *m = tf_rd(a + 4u * i, 4); if (!m || ld32(m) != w[i]) return 0; }
+    return 1;
+}
+void t18_tw_find(void)
+{
+    t18_tw_pc = t18_tw_fn = t18_tw_cnt = 0;
+    uint32_t fn = 0, cnt = 0, mk = 0, rs = 0; int nf = 0;
+    for (uint32_t b = 0; b < 128 && nf < 2; b++) {
+        const uint8_t *k = t18_fblk[b];
+        if (!k) continue;
+        for (uint32_t o = 0; o + 0x24u <= 0x10000u && nf < 2; o += 4) {
+            if (ld32(k + o) != 0xe92d4010u || ld32(k + o + 8) != 0xe59f3010u || ld32(k + o + 12) != 0xe5934000u || ld32(k + o + 20) != 0xe1a00004u
+                || ld32(k + o + 24) != 0xe8bd4010u || ld32(k + o + 28) != 0xe12fff1eu || (ld32(k + o + 4) >> 24) != 0xebu || (ld32(k + o + 16) >> 24) != 0xebu) continue;
+            uint32_t a = 0x20000000u + (b << 16) + o;
+            uint32_t m = a + 4u + 8u + (uint32_t)((int32_t)(ld32(k + o + 4) << 8) >> 6), r = a + 16u + 8u + (uint32_t)((int32_t)(ld32(k + o + 16) << 8) >> 6);
+            uint32_t ct = ld32(k + o + 0x20);
+            if (!tw_rom(m, TW_MASK, 8) || !tw_rom(r, TW_REST, 2) || ct - 0xF8000000u > T18_SRAM_SIZE - 4u || (ct & 3u)) continue;
+            fn = a; cnt = ct; mk = m; rs = r; nf++;
+        }
+    }
+    if (nf != 1) return;
+    uint32_t L = 0; int nl = 0;
+    for (uint32_t o = 0; o + sizeof TW_LOOP <= T18_SRAM_SIZE && nl < 2; o += 4)
+        if (ld32(t18_sram + o) == TW_LOOP[0] && !memcmp(t18_sram + o, TW_LOOP, sizeof TW_LOOP)) { L = 0xF8000000u + o; nl++; }
+    if (nl != 1) return;
+    t18_tw_fn = fn; t18_tw_cnt = cnt; tw_mask = mk; tw_rest = rs; t18_tw_pc = L;
+}
+/* at the loop top (*pc == t18_tw_pc): 1 = whole passes done (*left, registers, flags as after them), 0 = not here */
+static inline int tw_native(arm7_t *c, uint32_t pc, int32_t *left, uint32_t *fnz, uint32_t *fc, uint32_t *fv, uint32_t hpc, uint32_t ipc, uint32_t ppc)
+{
+    uint32_t *R = c->r, sp = R[13];
+    if (c->watch || c->attn || R[6] != t18_tw_fn || (c->cpsr & 0x1Fu) == M_USR || (sp & 3u) || sp - 8u - 0xF8000000u > T18_SRAM_SIZE - 8u) { t18_tw_why[0 + !!c->attn]++; return 0; }
+    if (*left < (int32_t)TW_CYC) { t18_tw_why[2]++; return 0; }
+    if (memcmp(t18_sram + (pc - 0xF8000000u), TW_LOOP, sizeof TW_LOOP)) { t18_tw_why[3]++; return 0; }
+    {   /* no stop address on the way (loop, counter routine, mask, restore) */
+        /* (the idle detector's loop address may lie in here: it only stops to try an idle skip, which this does exactly) */
+        /* the idle detector's loop address may lie in here (it wanders over the loop): it stops there once per run to try an
+         * idle skip; once this run's try is used (idle_win == the run's target) the later arrivals do nothing, and passes
+         * may go past it */
+        const uint32_t st_[3] = { hpc, c->idle_win == t18_run_target ? 0xFFFFFFFFu : ipc, ppc }; t18_tw_lastipc = ipc;
+        for (int i = 0; i < 3; i++)
+            if (st_[i] - pc < 0x14u || st_[i] - t18_tw_fn < 0x20u || st_[i] - tw_mask < 0x20u || st_[i] - tw_rest < 0x08u) { t18_tw_why[4 + i]++; return 0; }
+    }
+    uint32_t v = ld32(t18_sram + (t18_tw_cnt - 0xF8000000u)), r0 = v - R[4], r5 = R[5];
+    if (r0 >= r5) { t18_tw_why[7]++; return 0; }     /* (this pass ends the wait: run it) */
+    t18_tw_why[8]++;
+    uint32_t k = (uint32_t)*left / TW_CYC;
+    st32(t18_sram + (sp - 8u - 0xF8000000u), R[4]);  /* (push {r4, lr} of the counter routine) */
+    st32(t18_sram + (sp - 4u - 0xF8000000u), pc + 8u);
+    R[0] = r0; R[1] = 0xC0u; R[3] = t18_tw_cnt; R[14] = pc + 8u;
+    { uint32_t res = r0 - r5; *fnz = res; *fc = 0; *fv = ((r0 ^ r5) & (r0 ^ res)) >> 31; }
+    *left -= (int32_t)(TW_CYC * k);
+    t18_tw_passes += k;
+    return 1;
+}
 void t18_spi_find(void)
 {
     t18_spi_pc = 0;
@@ -2032,6 +2122,7 @@ static void arm_run(arm7_t *c, uint64_t lim, uint32_t hpc, uint32_t ipc, uint32_
     tf_st st;
     st.lim = lim; st.hpc = hpc; st.ipc = ipc; st.ppc = ppc;
     uint32_t pc = R[15], fnz, fc, fv, fpage = 0xFFFFFFFFu, seq, op, p4 = pc + 4, n, npc;
+    TFS(tfs_epc(1, pc | 1u));
 #ifdef T18_XJIT
     xj_ctx xc;
     uint32_t xjr = 0;
@@ -2223,6 +2314,12 @@ static void arm_run(arm7_t *c, uint64_t lim, uint32_t hpc, uint32_t ipc, uint32_
                 seq = tf_next_stop(pc, st.hpc, st.ipc, st.ppc);
                 continue;
             }
+            if (__builtin_expect(pc == t18_tw_pc, 0) && pc && NATT(3, tw_native(c, pc, &left, &fnz, &fc, &fv, st.hpc, st.ipc, st.ppc))) {
+                p4 = pc + 4;                              /* (the game's timed wait natively) */
+                if (pc == st.hpc || pc == st.ipc || pc == st.ppc || left <= 0) goto af_out;
+                seq = tf_next_stop(pc, st.hpc, st.ipc, st.ppc);
+                continue;
+            }
             if (__builtin_expect(pc == t18_dl_a || pc == t18_dl_b, 0) && pc
                 && st.hpc - pc >= 0x40u && st.ipc - pc >= 0x40u && st.ppc - pc >= 0x40u && dl_native(c, &pc, &left, &fnz, &fc, &fv)) {
                 p4 = pc + 4;                              /* (the Bluetooth module's delay loops natively) */
@@ -2269,7 +2366,8 @@ static void arm_run(arm7_t *c, uint64_t lim, uint32_t hpc, uint32_t ipc, uint32_
             if (!xb || left < (int32_t)xb->maxcyc || st.hpc - pc - 1u < xb->len - 1u || st.ipc - pc - 1u < xb->len - 1u || st.ppc - pc - 1u < xb->len - 1u) break;
             xc.fnz = fnz; xc.fc = fc; xc.fv = fv; xc.cyc = 0; xc.left = left;
             xc.base = st.base; xc.left0 = st.left0; xc.mult = st.mult; xc.stop = 0;
-            if (pc != t18_spi_pc && !sx_in(pc) && pc != t18_mc_pc && pc != t18_fp_pc && pc != t18_dl_a && pc != t18_dl_b && pc != st.hpc && pc != st.ipc && pc != st.ppc) xj_dispadd(pc | 1u, xb);
+            if (pc != t18_spi_pc && !sx_in(pc) && pc != t18_mc_pc && pc != t18_fp_pc && pc != t18_dl_a && pc != t18_dl_b && pc != t18_tw_pc && pc != st.hpc && pc != st.ipc && pc != st.ppc) xj_dispadd(pc | 1u, xb);
+            TFS(tfs_epc(0, pc | 1u));
             {
             #ifdef T18_PROF_CC
             uint32_t xc0_ = t18_ccount();
@@ -2292,6 +2390,7 @@ static void arm_run(arm7_t *c, uint64_t lim, uint32_t hpc, uint32_t ipc, uint32_
             }
 #ifdef T18_PROF_CC
             {   extern uint32_t t18_xj_why[8]; t18_xj_why[7]++; extern uint32_t t18_xj_aslot[8]; t18_xj_aslot[xc.slot > 3u ? (xc.cyc == 0 && xc.npc == pc ? 5 : 4) : xc.slot]++; }
+            TFS(tfs_epc(3, xc.npc));
 #endif
             if (xc.slot == 1u) { xj_stale(xc.npc | 1u); xc.slot = 0; }
             if (xc.slot == 2u) { xc.slot = 0; xjr = xc.npc + 4u; xj_setio(xc.npc | 1u); }
@@ -2306,7 +2405,7 @@ static void arm_run(arm7_t *c, uint64_t lim, uint32_t hpc, uint32_t ipc, uint32_
             pc = xc.npc; p4 = pc + 4;
             if (xc.slot) {
                 xj_ent *tb = xj_find(pc | 1u);
-                if (tb && tb->fn && pc != t18_spi_pc && !sx_in(pc) && pc != t18_mc_pc && pc != t18_fp_pc && pc != t18_dl_a && pc != t18_dl_b && pc != st.hpc && pc != st.ipc && pc != st.ppc
+                if (tb && tb->fn && pc != t18_spi_pc && !sx_in(pc) && pc != t18_mc_pc && pc != t18_fp_pc && pc != t18_dl_a && pc != t18_dl_b && pc != t18_tw_pc && pc != st.hpc && pc != st.ipc && pc != st.ppc
                     && st.hpc - pc - 1u >= tb->len - 1u && st.ipc - pc - 1u >= tb->len - 1u && st.ppc - pc - 1u >= tb->len - 1u)
                     xj_link(xc.slot, tb);
                 else xj_dynmark(xc.slot);
@@ -2428,6 +2527,7 @@ static void w_rlog(uint32_t a, uint32_t n, const uint8_t *m) {
 void t18_jit_idle_pc(arm7_t *c, uint32_t pc);
 #endif
 uint32_t t18_ipc_skip, t18_ipc_fail;   /* (reset with t18_idle_reset at a game start) */
+uint32_t t18_tw_it[4];   /* (diagnostics, 2026-12-27) idle tries: at the known idle pc ok / failed, elsewhere ok / failed */
 void t18_idle_reset(void) {
     t18_ipc_skip = t18_ipc_fail = 0;
 #ifdef T18_IDLE_MEMO
@@ -2522,6 +2622,7 @@ static void idle_try(arm7_t *c, uint64_t target) {
     if (ok && !rm_over && c->cycles - start < 0x7FFFFFFFu) { rm_ok = 1; rm_pc = p0; rm_cpsr = cpsr0; memcpy(rm_r, r0, sizeof r0); rm_round = (uint32_t)(c->cycles - start);
         rm_mult = c->cyc_mult; rm_fgen = t18_flash_gen; }
 #endif
+    t18_tw_it[(at_pc ? 0 : 2) + (ok ? 0 : 1)]++;
     if (ok) {
         uint64_t round = c->cycles - start, k = c->cycles < target ? (target - c->cycles) / round : 0;
         c->cycles += k * round; c->idle_cycles += k * round; c->idle_skipped += k * round;
@@ -2580,8 +2681,10 @@ static inline int idle_due(arm7_t *c, uint64_t target) {
 #include "t18hle.c"
 #endif
 /* Run until cycles >= target. Interrupts are taken before each instruction. */
+uint64_t t18_run_target;
 int64_t arm7_run(arm7_t *c, uint64_t target) {
     uint64_t start = c->cycles;
+    t18_run_target = target;
     /* the clock (cyc_mult) may change inside the run: read it per instruction */
     c->attn = c->irq_line | c->fiq_line | c->halted;
 #ifdef T18_JIT
@@ -2815,6 +2918,10 @@ void t18_tfs_reset(void)
     memset(tfs_slow, 0, sizeof tfs_slow); memset(tfs_slowalu, 0, sizeof tfs_slowalu); memset(tfs_aslowk, 0, sizeof tfs_aslowk);
     if (!tfs_hpc) { tfs_hpc = heap_caps_calloc(4096, 4, MALLOC_CAP_SPIRAM); tfs_hn = heap_caps_calloc(4096, 4, MALLOC_CAP_SPIRAM); }
     if (tfs_hpc) { memset(tfs_hpc, 0, 4096 * 4); memset(tfs_hn, 0, 4096 * 4); }
+    for (int t = 0; t < 4; t++) {
+        if (!tfs_ehpc[t]) { tfs_ehpc[t] = heap_caps_calloc(4096, 4, MALLOC_CAP_SPIRAM); tfs_ehn[t] = heap_caps_calloc(4096, 4, MALLOC_CAP_SPIRAM); }
+        if (tfs_ehpc[t] && tfs_ehn[t]) { memset(tfs_ehpc[t], 0, 4096 * 4); memset(tfs_ehn[t], 0, 4096 * 4); }
+    }
 }
 void t18_tfs_print(void)
 {
@@ -2829,6 +2936,17 @@ void t18_tfs_print(void)
         if (m) op = (tfs_hpc[b] & 1u) ? ld32(m) : (uint32_t)m[0] | (uint32_t)m[1] << 8;
         printf("TFSPC %08lx %s %lu op %08lx\n", (unsigned long)pc, (tfs_hpc[b] & 1u) ? "ARM  " : "THUMB", (unsigned long)tfs_hn[b], (unsigned long)op);
         tfs_hn[b] = 0;
+    }
+    static const char *EN[4] = { "block run from C", "arm_run start", "thumb_run start", "ARM block back in C (npc)" };
+    for (int t = 0; t < 4; t++) {
+        if (!tfs_ehn[t]) continue;
+        unsigned long long tot = 0; for (int i = 0; i < 4096; i++) tot += tfs_ehn[t][i];
+        printf("TFSE %s: %llu in all\n", EN[t], tot);
+        for (int n = 0; n < 24; n++) {
+            int b = -1; for (int i = 0; i < 4096; i++) if (tfs_ehn[t][i] && (b < 0 || tfs_ehn[t][i] > tfs_ehn[t][b])) b = i;
+            if (b < 0) break;
+            printf("TFSE%d %08lx %lu\n", t, (unsigned long)tfs_ehpc[t][b], (unsigned long)tfs_ehn[t][b]); tfs_ehn[t][b] = 0;
+        }
     }
     printf("TFS arm slow by kind:"); for (int i = 0; i < 8; i++) if (tfs_aslowk[i]) printf(" %d:%llu", i, tfs_aslowk[i]); printf("\n");
 }
