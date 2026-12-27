@@ -16195,24 +16195,31 @@ static void lent_trace_start(void) {}
 static void lent_trace_dump(void) {}
 #endif
 static uintptr_t s_lent_base;                     /* (every build: where the lent block was, for lent_space_log) */
+typedef struct { uint32_t off, size; uint8_t b[8]; } LentBlk;
+static struct { int n; LentBlk k[24]; } s_lw;          /* (filled during the walk, printed after: no logging while the heap is locked) */
 static bool lent_walk(walker_heap_into_t h, walker_block_info_t b, void *u)
 {
-    (void)h; int *n = u;
+    (void)h; (void)u;
     const uintptr_t a = (uintptr_t)b.ptr;
-    if (b.used && a + b.size > s_lent_base && a < s_lent_base + sizeof(Emu) && *n < 24) {
-        const uint8_t *d = b.ptr;
-        ESP_LOGW(TAG, "  in the lent space: +%u, %u bytes (%02x %02x %02x %02x %02x %02x %02x %02x)", (unsigned)(a - s_lent_base),
-                 (unsigned)b.size, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
-        ++*n;
+    if (b.used && a + b.size > s_lent_base && a < s_lent_base + sizeof(Emu) && s_lw.n < 24) {
+        LentBlk *k = &s_lw.k[s_lw.n++];
+        k->off = (uint32_t)(a - s_lent_base); k->size = (uint32_t)b.size;
+        memcpy(k->b, b.ptr, b.size < 8 ? b.size : 8);
     }
     return true;
 }
 static void lent_space_log(void)                   /* what still sits in the emulator's lent 65 KB */
 {
-    int n = 0;
     ESP_LOGW(TAG, "Emulator memory not back yet: internal RAM free %u, largest %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-    if (s_lent_base) heap_caps_walk(MALLOC_CAP_INTERNAL, lent_walk, &n);
+    if (!s_lent_base) return;
+    memset(&s_lw, 0, sizeof s_lw);
+    heap_caps_walk(MALLOC_CAP_INTERNAL, lent_walk, NULL);
+    for (int i = 0; i < s_lw.n; i++) {
+        const uint8_t *d = s_lw.k[i].b;
+        ESP_LOGW(TAG, "  in the lent space: +%u, %u bytes (%02x %02x %02x %02x %02x %02x %02x %02x)", (unsigned)s_lw.k[i].off,
+                 (unsigned)s_lw.k[i].size, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+    }
 }
 static void emu_lend(void)
 {
