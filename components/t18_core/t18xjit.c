@@ -1454,8 +1454,21 @@ static int xj_translate_arm1(uint32_t pc, xj_ent *ent)
             if (sx) { atstop = 1; break; } }
         uint32_t op = ld32(k + (a & 0xFFFFu)), p4 = a + 4, cond = op >> 28;
         int kind = xj_arm_kind(op);
-        if (!kind) break;
         if (ni && xj_isio(a | 1u)) break;
+        if (!kind) {
+            /* (2026-12-28) an instruction the translator cannot do, but conditional: leave before it only when its
+             * condition holds (the interpreter then runs it); otherwise it is a 1-cycle no-op and the block goes on. The
+             * On's timer interrupt (~1150 a second) has two such early returns (ldmne / ldmeq ... pc}^) that are almost
+             * never taken; each used to end the block. A const exit (not "one"), so the pc is not marked for the
+             * interpreter. */
+            if (!ni || cond >= 14u) break;
+            xj_cond(&t, cond);
+            uint8_t *sk = e->p; xe_beqz(e, T2, 0);
+            xj_exit_const(&t, a, cyc);
+            xj_patch_bz(sk, e->p, e);
+            cyc += 1; maxc += 1; ni++; a = p4;
+            continue;
+        }
         { uint8_t W, R, K; xj_aclass(op, &W, &R, &K); xj_fl = W ? xj_need_a(k, a, pc, ni, W) : 0; }
         uint8_t *skip = 0;
         if (cond != 14u) { xj_cond(&t, cond); skip = e->p; xe_beqz(e, T2, 0); }
