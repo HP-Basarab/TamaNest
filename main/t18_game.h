@@ -19,7 +19,7 @@ void t18g_close(void);
 void t18g_reset(void);                    /* RESTART ROM: the toy's reset, its flash (save) is kept */
 
 /* Picture cost, in sixteenths. Native timing stays at 16. */
-#define T18G_MENU_Q 1u
+#define T18G_MENU_Q 4u   /* (2026-12-28) FAST MENUS: the fill counts 4/16 of its game time (R26 had 1/16: up to 16x the drawing work per press, the On fell behind and was slowed to 25%) */
 #define T18G_ROOM_Q 8u
 /* True only for the verified ON Wonder Garden cartridge. */
 bool t18g_wonder(void);

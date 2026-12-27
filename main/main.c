@@ -7728,7 +7728,8 @@ static void t18_emu_task(void *arg)
                 if (!s_fast_menus || !s_t18_scr_on || t18link_on() || s_vlcd_direct) {
                     home_end = 0;
                     t18_hle_q = 16; boost_t0 = 0;
-                } else if ((gmask & ~previous_mask) && t18g_away() != 1 && esp_timer_get_time() - s_t18_lit_t > 3000000) {
+                } else if ((gmask & ~previous_mask) && t18g_away() != 1 && esp_timer_get_time() - s_t18_lit_t > 3000000 && owed <= 12000000LL) {
+                    /* (2026-12-28) only while keeping up: a boost while behind made it fall further behind (then the game CPU was cut) */
                     /* (2026-12-26, owner: the press that wakes the On is heard distorted - it started a boost while the
                      *  On was still starting up and the emulator fell ~0.8 s behind: no boost in the first 3 s) */
                     if (!boost_t0) boosts++;
@@ -7820,7 +7821,7 @@ static void t18_emu_task(void *arg)
                      * before the ROM even reads this button. Give it 180 ms of
                      * guest time to react, retaining both 300 ms ceilings. */
                     const bool drawn = changed && gns + 120000000ULL >= boost_end;
-                    if (drawn || gns >= boost_end || bt >= 300000 || (bt > 80000 && idle_avg > 160u) || away) {
+                    if (drawn || gns >= boost_end || bt >= 300000 || (bt > 80000 && idle_avg > 160u) || away || owed > 20000000LL) {   /* (2026-12-28: also ends when 20 ms behind) */
                         boost_t0 = 0; boost_us += bt;
                         t18_hle_q = 16;
                         if (cpu_k < 4) { cpu_k = 4; t18g_set_cpu_k(cpu_k); cpu_ok = 0; }
