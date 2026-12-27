@@ -1455,6 +1455,18 @@ static int xj_translate_arm1(uint32_t pc, xj_ent *ent)
         uint32_t op = ld32(k + (a & 0xFFFFu)), p4 = a + 4, cond = op >> 28;
         int kind = xj_arm_kind(op);
         if (ni && xj_isio(a | 1u)) break;
+        if (!kind && cond == 14u && (op & 0x0F7FF000u) == 0x051FF000u) {
+            /* (2026-12-28) LDR pc, [pc, #imm] with the word in the ROM (the On's interrupt vector at 20000024, ~1150 a
+             * second): a constant jump, as exec_arm (5 cycles, bit 0 and 1 cleared, stays ARM). Flash writes to that
+             * block empty the cache (xj_codemark). */
+            uint32_t la = (op & (1u << 23)) ? p4 + 4 + (op & 0xFFF) : p4 + 4 - (op & 0xFFF);
+            const uint8_t *m = (la & 3u) ? 0 : tf_rd(la, 4);
+            if (m && la - 0x20000000u < 0x800000u) {
+                xj_codemark(la);
+                xj_exit_const(&t, ld32(m) & ~3u, cyc + 5);
+                maxc += 5; ni++; a = p4; end = 1; break;
+            }
+        }
         if (!kind) {
             /* (2026-12-28) an instruction the translator cannot do, but conditional: leave before it only when its
              * condition holds (the interpreter then runs it); otherwise it is a 1-cycle no-op and the block goes on. The
@@ -1866,11 +1878,14 @@ int t18_xjit_selftest(int count, int multi)
 }
 
 /* ---- ARM self-test: random ARM instructions of the kinds the translator does, against exec_arm ---- */
-static uint32_t xj_arop(void)
+static uint32_t xj_arop(int first)
 {
     for (;;) {
         uint32_t r = xj_rand(), cond = (r & 1) ? 14u : xj_rand() % 15u, op;
-        switch ((r >> 1) % 12) {
+        switch ((r >> 1) % 14) {
+        case 11: if (first) continue;   /* (2026-12-28) a conditional instruction the translator cannot do (swi): leave only if it holds */
+            return 0x0F000000u | (xj_rand() & 0x00FFFFFFu) | ((xj_rand() % 14u) << 28);
+        case 12: return 0xE59FF000u | (xj_rand() & 0xFFCu);   /* (up: the word stays in the test page) */   /* (2026-12-28) ldr pc, [pc, #x]: a constant jump */
         case 9: op = 0x00000090u | (xj_rand() & 0x003FFF0Fu) | (cond << 28); break;              /* mul / mla (2026-12-27) */
         case 10: op = 0x00800090u | (xj_rand() & 0x006FFF0Fu) | (cond << 28); break;             /* long multiplies, no S */
         case 0: case 1: op = (xj_rand() & 0x03FFFF6Fu) | (cond << 28); op &= ~(1u << 4); break;     /* dp, reg imm-shift or imm */
@@ -1901,7 +1916,7 @@ int t18_xjit_selftest_arm(int count, int multi)
         uint32_t pc = 0x20100000u + ((xj_rand() & 0x3FF) << 2), o = pc & 0xFFFFu;
         int len = multi ? 1 + (int)(xj_rand() % 12) : 1, w = 0;
         uint32_t op0 = 0;
-        for (int q = 0; q < len; q++) { uint32_t m = xj_arop(); if (!q) op0 = m; st32(page + o + w, m); w += 4; }
+        for (int q = 0; q < len; q++) { uint32_t m = xj_arop(!q); if (!q) op0 = m; st32(page + o + w, m); w += 4; }
         for (int q = 0; q < 4; q++) { st32(page + o + w, 0xEF000000u); w += 4; }          /* swi: not translated */
         memset(&A, 0, sizeof A); arm7_init(&A); A.cyc_mult = 1; A.rd = xj_trd; A.wr = xj_twr;
         for (int r = 0; r < 15; r++) A.r[r] = xj_rval();
