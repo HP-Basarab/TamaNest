@@ -1682,13 +1682,24 @@ static inline xj_ent *xj_find(uint32_t key)
     if (e[1].pc == key && e[1].gen == xj_tgen) return e + 1;
     return 0;
 }
+#define XJ_WARM_MAX 200u
+uint32_t t18_xj_warm;                                /* (diagnostics) entries re-translated early after a reset */
 static inline xj_ent *xj_claim(uint32_t key)          /* a new entry for key: an untranslated one is given up first */
 {
     xj_ent *e = &xj_tab[((key * 2654435761u) >> 19) & (XJ_HASH - 2)];
     int f0 = e[0].gen == xj_tgen && e[0].fn, f1 = e[1].gen == xj_tgen && e[1].fn;
     int h0 = e[0].gen == xj_tgen ? e[0].hits : 0, h1 = e[1].gen == xj_tgen ? e[1].hits : 0;
+    /* (2026-12-28) translated in the round before the last cache reset: proven hot, translate again on its 2nd visit
+     * instead of the xj_hot-th (a room switch on the On emptied the cache and ran all its code slowly again: warm-up) */
+    int warm = 0;
+    static uint16_t wgen; static uint32_t wn;                 /* at most XJ_WARM_MAX per round (more made the cache refill and reset sooner) */
+    if (wgen != xj_tgen) { wgen = xj_tgen; wn = 0; }
+    for (int k = 0; k < 2; k++)
+        if (wn < XJ_WARM_MAX && e[k].pc == key && e[k].fn && !e[k].none && (uint16_t)(xj_tgen - e[k].gen) == 1u) warm = 1;
+    if (warm) wn++;
     xj_ent *v = !f0 ? (!f1 && h1 < h0 ? e + 1 : e) : e + 1;
-    v->pc = key; v->fn = 0; v->none = 0; v->hits = 0; v->gen = xj_tgen;
+    v->pc = key; v->fn = 0; v->none = 0; v->hits = warm && xj_hot > 2u ? (uint16_t)(xj_hot - 2u) : 0; v->gen = xj_tgen;
+    if (warm) t18_xj_warm++;
     return v;
 }
 /* a RAM block found its code changed: translate again later; links to it go (they would keep landing in the old one) */
