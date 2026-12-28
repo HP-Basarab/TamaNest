@@ -5764,6 +5764,11 @@ static void pet_grab_classic(int64_t t)
     EXT_RAM_BSS_ATTR static uint8_t dots[48 * 32];
     EXT_RAM_BSS_ATTR static ClpCut cut;
     int w, h;
+    /* (2026-12-28, owner: an attack from a Digimon V4 battle became the menu's pet) no looks while a Digimon battle is
+     * being set up or played (both Digimon and their attacks move about); what was seen meanwhile is forgotten after */
+    static bool battle;
+    if (cls_dm_status()) { battle = true; return; }
+    if (battle) { battle = false; clp_reset(); }
     if (!pet_bufs() || !cls_dots(dots, sizeof dots, &w, &h)) return;
     if (!clp_feed(dots, w, h, t, &cut)) return;
     PetPic *p = s_pet_tmp;
@@ -15207,7 +15212,10 @@ static void gif_game_end(void)                     /* ui task, the game is stopp
 static bool gif_begin(int64_t delay_us)          /* start recording s_gif_sec seconds after delay_us; false = no room */
 {
     /* room: keep 1 MB of PSRAM free for the game (and 2 whole pictures for writing); at least 10 whole frames' worth */
-    const size_t fr = GRAM_W * GRAM_H * sizeof(uint16_t), keep = 1024 * 1024 + 2 * fr, freep = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    /* (2026-12-28, owner: Pendulum Color said FAILED - its cartridge left 724 KB free) Digimon Color / Pendulum Color have
+     * loaded their cartridge already and draw 96x96: 384 KB kept back there */
+    const size_t fr = (s_dmc_active ? DMC_WIDTH * DMC_HEIGHT : GRAM_W * GRAM_H) * sizeof(uint16_t);
+    const size_t keep = (s_dmc_active ? 384 * 1024 : 1024 * 1024) + 2 * GRAM_W * GRAM_H * sizeof(uint16_t), freep = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     const size_t room = freep > keep ? freep - keep : 0;
     const int max = GIF_MAX;
     if (room < 10 * (fr + 64)) { ESP_LOGW(TAG, "RECORD GIF: not enough PSRAM (%u free)", (unsigned)freep); return false; }
