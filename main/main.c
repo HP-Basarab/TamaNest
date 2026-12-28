@@ -301,6 +301,7 @@ static void cpal_load(const char *filename);        /* (2026-12-08) classic PALE
 static void skin_classic_free(void);
 static bool s_touch_game;                          /* a game uses the touch screen (Yasashii's buttons) */
 static void touch_enable(bool on);
+static bool s_touch_fresh;                         /* touch just switched on: no press counts until a release is read */
 static bool touch_panel(int *px, int *py);
 static void pad_reset(void);
 static volatile bool s_pad_redraw;                /* Yasashii's buttons must be drawn again (display task) */
@@ -16333,6 +16334,7 @@ static void touch_enable(bool on)
                                                     * with on-screen buttons, Yasashii, owner 2026-12-07) */
 #endif
     if (on) { gpio_set_level(BSP_LCD_TOUCH_RST, 1); vTaskDelay(pdMS_TO_TICKS(120)); }   /* chip starts up */
+    s_touch_fresh = on;                            /* (2026-12-28) the last reading may be a stale press: wait for a release */
     bsp_display_lock(-1);
     s_touch = bsp_display_get_input_dev();
     if (s_touch) lv_indev_enable(s_touch, on);
@@ -16353,7 +16355,10 @@ static bool touch_panel(int *px, int *py)          /* pressed? and where, in pan
     bool down = lv_indev_get_state(s_touch) == LV_INDEV_STATE_PRESSED;
     lv_indev_get_point(s_touch, &p);
     bsp_display_unlock();
-    if (!down) return false;
+    if (!down) { s_touch_fresh = false; return false; }
+    if (s_touch_fresh) return false;               /* (2026-12-28, Digimon Color screenshot bar closed itself: touch had been
+                                                    * switched off under the finger that tapped X, so the next time it was
+                                                    * switched on the old press at X was read at once) */
     int x = p.x, y = p.y;
     int tx = x, ty = y;                            /* the touch chip reports positions with the buttons on top */
     if (s_flip == OR_BOTTOM) { x = SCR_W - 1 - tx; y = SCR_H - 1 - ty; }
