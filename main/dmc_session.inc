@@ -1469,6 +1469,7 @@ static void dmc_session(const char *filename)
     s_btn_mask = 0; tone_reset();
     s_dmc_active=false;
     pic_game_end();                                /* (2026-12-28: the SETTINGS > PICTURE look again) */
+    mem_watch_end();
     dc_has_frame=dc_show_sample=false;
     esp_lv_adapter_set_dummy_draw(s_disp,false);
     free(dc_extra); dc_extra=NULL;

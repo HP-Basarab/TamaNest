@@ -276,6 +276,8 @@ static void shell_load(const char *filename);     /* (2026-12-06, issue #12) per
 static void pic_save(const char *key, int v);     /* (2026-12-28) PICTURE settings per game */
 static void pic_game_end(void);
 static void pic_game_load(const char *filename);
+static void mem_watch_begin(const char *rom);
+static void mem_watch_end(void);
 static void clock_sync_load(const char *filename);   /* (2026-12-16) per-game CLOCK SYNC */
 #include "classic/classic_audio.h"
 #include "dmc_piezo.h"            /* (Rurounik R26) Digimon Color / Pendulum Color buzzer */
@@ -2922,6 +2924,7 @@ static void game_display_end(void)
     s_present_on = false;
     while (s_presenting) vTaskDelay(pdMS_TO_TICKS(2));
     pic_game_end();                                /* (the menus get the SETTINGS > PICTURE look back) */
+    mem_watch_end();
     if (s_lcd_off_shown) { low_power(false); s_lcd_off_shown = false; panel_wake_now(); bsp_display_brightness_set(s_brightness); }   /* left while asleep */
     esp_lv_adapter_set_dummy_draw(s_disp, false);     /* LVGL takes over again and redraws the menu */
 #if !CONFIG_TAMANEST_BOARD_LCD154
@@ -3760,8 +3763,81 @@ static void menushot_poll(void)
     s_ov_text = ot; s_ov_x = ox; s_ov_y = oy;
 }
 #endif
+/* MEMORY WATCH (2026-12-28, owner: "these memory issues happen a lot and cause the bugs we fix after release").
+ * (1) Every failed memory request is noted (ESP-IDF's failed-allocation hook: size, kind of memory, the function, the
+ *     task) and printed with the free memory at the time - most failures used to show only as a symptom ("FAILED",
+ *     a blank screen, a skipped save).
+ * (2) While a game runs: the lowest free memory (exact, ESP-IDF's local minimum from the game's start) and the smallest
+ *     "largest free block" (sampled each second) of PSRAM and internal RAM; printed when the game ends, and in
+ *     developer builds added to SD:/logs/memory.txt (one line per game) for the pre-release memory audit. */
+typedef struct { uint32_t size, caps; const char *fn; char task[12]; } AllocFail;
+static AllocFail s_af[8];
+static volatile uint32_t s_af_n;                   /* failures so far (the ring keeps the last 8) */
+static uint32_t s_af_shown;
+static void alloc_failed_hook(size_t size, uint32_t caps, const char *fn)
+{
+    AllocFail *a = &s_af[s_af_n % 8];
+    a->size = (uint32_t)size; a->caps = caps; a->fn = fn;
+    const char *tn = xPortInIsrContext() ? "isr" : pcTaskGetName(NULL);
+    snprintf(a->task, sizeof a->task, "%s", tn ? tn : "?");
+    s_af_n++;                                      /* (no logging here: it may itself need memory) */
+}
+static struct { bool on; char rom[48]; uint32_t ps_big, in_big, af0; int64_t t0, next; } s_mw;
+static void mem_now(uint32_t *pf, uint32_t *pl, uint32_t *inf, uint32_t *inl)
+{
+    *pf = heap_caps_get_free_size(MALLOC_CAP_SPIRAM); *pl = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    *inf = heap_caps_get_free_size(MALLOC_CAP_INTERNAL); *inl = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+}
+static void mem_watch_tick(void)                   /* from keys_poll: at most once a second */
+{
+    const int64_t now = esp_timer_get_time();
+    if (now < s_mw.next) return;
+    s_mw.next = now + 1000000;
+    uint32_t pf, pl, inf, inl; mem_now(&pf, &pl, &inf, &inl);
+    if (s_mw.on) { if (pl < s_mw.ps_big) s_mw.ps_big = pl; if (inl < s_mw.in_big) s_mw.in_big = inl; }
+    const uint32_t n = s_af_n;
+    if (n - s_af_shown > 8) s_af_shown = n - 8;
+    for (; s_af_shown != n; s_af_shown++) {
+        const AllocFail *a = &s_af[s_af_shown % 8];
+        ESP_LOGW(TAG, "MEMORY: a request for %lu bytes of %s memory failed (%s, task %s) | free now: PSRAM %lu KB (largest %lu KB), internal %lu KB (largest %lu KB)",
+                 (unsigned long)a->size, (a->caps & MALLOC_CAP_SPIRAM) ? "PSRAM" : (a->caps & MALLOC_CAP_DMA) ? "internal DMA" :
+                 (a->caps & MALLOC_CAP_INTERNAL) ? "internal" : "any", a->fn ? a->fn : "?", a->task,
+                 (unsigned long)(pf / 1024), (unsigned long)(pl / 1024), (unsigned long)(inf / 1024), (unsigned long)(inl / 1024));
+    }
+}
+static void mem_watch_begin(const char *rom)       /* a game starts (shell_load) */
+{
+    if (s_mw.on) heap_caps_monitor_local_minimum_free_size_stop();
+    snprintf(s_mw.rom, sizeof s_mw.rom, "%s", rom);
+    s_mw.ps_big = s_mw.in_big = UINT32_MAX; s_mw.af0 = s_af_n; s_mw.t0 = esp_timer_get_time();
+    s_mw.on = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
+}
+static void mem_watch_end(void)                    /* the game has ended */
+{
+    if (!s_mw.on) return;
+    const uint32_t pmin = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM), imin = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+    heap_caps_monitor_local_minimum_free_size_stop();
+    s_mw.on = false;
+    const uint32_t fails = s_af_n - s_mw.af0;
+    ESP_LOGI(TAG, "MEMORY in %s (%lld s): PSRAM lowest free %lu KB, smallest largest block %lu KB | internal lowest free %lu KB, smallest largest block %lu KB | failed requests %lu",
+             s_mw.rom, (long long)((esp_timer_get_time() - s_mw.t0) / 1000000), (unsigned long)(pmin / 1024),
+             (unsigned long)(s_mw.ps_big == UINT32_MAX ? 0 : s_mw.ps_big / 1024), (unsigned long)(imin / 1024),
+             (unsigned long)(s_mw.in_big == UINT32_MAX ? 0 : s_mw.in_big / 1024), (unsigned long)fails);
+#if TL_DEVLOG
+    FILE *f = fopen("/sdcard/logs/memory.txt", "a");
+    if (f) {
+        rtc_time_t t; bool lost = true; rtc_read(&t, &lost);
+        if (!lost) fprintf(f, "%04d-%02d-%02d %02d:%02d,", t.year, t.month, t.day, t.hour, t.minute); else fprintf(f, "-,");
+        fprintf(f, "%s,psram_min_free_kb=%lu,psram_min_largest_kb=%lu,internal_min_free_kb=%lu,internal_min_largest_kb=%lu,failed=%lu\n",
+                s_mw.rom, (unsigned long)(pmin / 1024), (unsigned long)(s_mw.ps_big == UINT32_MAX ? 0 : s_mw.ps_big / 1024),
+                (unsigned long)(imin / 1024), (unsigned long)(s_mw.in_big == UINT32_MAX ? 0 : s_mw.in_big / 1024), (unsigned long)fails);
+        fclose(f);
+    }
+#endif
+}
 static uint8_t keys_poll(void)
 {
+    mem_watch_tick();
 #if TL_MENUSHOT
     menushot_poll();
 #endif
@@ -11463,6 +11539,7 @@ static void audio_mode_load(const char *filename)
 static void shell_load(const char *filename)
 {
     pic_game_load(filename);                      /* (PICTURE settings of this game, 2026-12-28) */
+    mem_watch_begin(filename);                    /* (MEMORY WATCH: lowest memory during this game) */
     game_flags_load(filename);                    /* (clock, battery, text colour, status bars, GAME options ... of this game;
                                                    * before audio_mode_load: its game_speed_load reads REMEMBER) */
     audio_mode_load(filename);                    /* (every game start loads the shell: the AUDIO setting comes with it) */
@@ -18896,6 +18973,7 @@ void app_main(void)
     esp_log_level_set("i2s_common", ESP_LOG_NONE);
     esp_log_level_set("I2S_IF", ESP_LOG_WARN);
     esp_log_level_set("Adev_Codec", ESP_LOG_WARN);
+    heap_caps_register_failed_alloc_callback(alloc_failed_hook);   /* (MEMORY WATCH) */
     nvs_flash_init();
     /* (2026-12-28) The radio power code keeps two locks it makes the first time Wi-Fi or Bluetooth starts. Made in
      * the middle of a game they split the largest free internal block for good (LCD 1.54: the 4U app link worked
