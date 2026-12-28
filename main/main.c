@@ -1729,13 +1729,13 @@ static uint16_t border_ink(uint16_t bg)
 /* (2026-12-28, player: at SIZE SMALL the clock and battery sat in the screen's top corners, far from the game and
  * under some cases' bezels) SIZE SMALL: both come down to just above the picture, in line with the status bars. */
 static bool small_lay(void) { return !s_dmc_active && s_size_q == 8; }
-/* (2026-12-28, owner's pick, layout C) SIZE SMALL: clock and battery at 2x in one row above the picture, inside the
- * status bars' span (left edge of the food column .. right edge of the gauge column) */
+/* (2026-12-28, owner's pick, layout C; then moved in) SIZE SMALL: clock and battery at 2x in one row above the picture,
+ * clock in line with its left edge, battery with its right edge */
 static int gclk_sc(void) { return small_lay() ? 2 : 3; }
-static int gclk_gx(void) { return small_lay() ? s_ax - 52 : GCLK_X; }            /* (= BOWLS_X at SIZE SMALL) */
+static int gclk_gx(void) { return small_lay() ? s_ax - 2 : GCLK_X; }             /* (text starts 1 clock pixel in: in line with the picture's left edge) */
 static int gclk_gy(void) { return small_lay() ? ((s_ax - 8 - GCLK_VH * 2) & ~1) : GCLK_Y; }
 static int bat_gy(void) { return small_lay() ? gclk_gy() - 4 : BAT_Y; }
-static int bat_gright(void) { return s_ax + s_area + 34; }                     /* (= GAUGE_X + GAUGE_W at SIZE SMALL) */
+static int bat_gright(void) { return s_ax + s_area + 2; }                      /* (the icon ends 1 pixel in: in line with the picture's right edge) */
 static void battery_draw(void)                    /* in game, from the display task */
 {
     if (s_bat_pct == -2 || !battery_shown() || (!s_dmc_active && s_size_q > 12)) return;
