@@ -12887,6 +12887,9 @@ static void pic_game_load(const char *filename)    /* at every game start (shell
     if (s_pic_game) pic_put(&s_pic_glob); else pic_take(&s_pic_glob);
     s_pic_fnv = rs_fnv((const uint8_t *)filename, strlen(filename));
     s_pic_game = true;
+    /* (owner 2026-12-28) a game without its own SIZE opens at PERFECT (1.54: NORMAL) - never at a size picked for
+     * another game or before sizes were kept per game */
+    s_size_q = 12; s_sharp = false;
     nvs_handle_t nvs; int32_t v;
     if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) {
         if (pic_get(nvs, "size", s_pic_fnv, &v)) {
@@ -15677,7 +15680,7 @@ static void pixel_strength_step(void)
 static void screen_menu(bool in_game)
 {
     /* PICTURE (2026-12-21, owner: regrouped; was SCREEN in SETTINGS and DISPLAY in the quick menu): how the game's picture
-     * looks. SIZE (in SETTINGS: the default for games); in a game, for classics, PALETTE. The launcher's own looks are in SETTINGS > MENUS. */
+     * looks. In a game also SIZE and, for classics, PALETTE. The launcher's own looks are in SETTINGS > MENUS. */
     int sel = 0;
     while (1) {
         char sa[24], sz[24], pf[24], pi[24], pl[24], pc[24], lc[24], bf[24], v[12];
@@ -15692,7 +15695,7 @@ static void screen_menu(bool in_game)
         if (cls) list_item(pc, sizeof pc, IC_PALETTE " CUSTOM COLOURS", ">");
         enum { S_SIZE, S_SAT, S_FILTER, S_INTENSITY, S_SHELLFX, S_PAL, S_PALCUST, S_LCDCOL };
         const char *items[10]; int ids[10], n = 0;
-        items[n] = sz; ids[n++] = S_SIZE;              /* (2026-12-28: in SETTINGS = the size of every game without its own) */
+        if (in_game) { items[n] = sz; ids[n++] = S_SIZE; }   /* (per game only: a game without its own opens at PERFECT) */
         items[n] = lc; ids[n++] = S_LCDCOL;           /* (everything: games, classics, menus) */
         if (!cls) {                                   /* (classic toys draw their own LCD dots: no LCD EFFECT there) */
             items[n] = pf; ids[n++] = S_FILTER;
