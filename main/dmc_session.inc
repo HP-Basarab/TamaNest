@@ -1171,7 +1171,7 @@ static bool dc_menu(Dmc *d, const char *save)
         snprintf(value, sizeof value, "%d%%", s_sound);
         list_item(volume, sizeof volume, IC_SOUND " SOUND", s_sound ? value : "OFF");
         list_item(pic, sizeof pic, IC_SCREEN " PICTURE", ">");
-        list_item(shell, sizeof shell, IC_SHELL " SHELL", dc_zoom == 5 ? "1X-4X >" : ">");   /* (no shell at 5X) */
+        list_item(shell, sizeof shell, IC_SHELL " SHELL", ">");   /* (2026-12-28: as the other games; at FULL the shell is hidden) */
         list_item(game, sizeof game, IC_EXTRAS " GAME", ">");
         const char *items[] = { light, volume, pic, shell, game, dc_sb_possible() ? IC_CAMERA " SCREENSHOT" : IC_CAMERA " SCREENSHOT IN 3S",
             IC_QUIT " SAVE & QUIT",

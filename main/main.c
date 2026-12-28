@@ -8708,6 +8708,7 @@ static bool cls_start(const char *path, const char *filename, const ClsInfo *ci)
     bool ok = f && fread(s_cls_rom, 1, ci->size, f) == ci->size;
     if (f) fclose(f);
     if (ok) ok = cls_crc32(s_cls_rom, ci->size) == ci->crc;
+    game_flags_load(filename);                    /* (2026-12-28: this game's BUMP LIMIT, before the core starts) */
     cls_friends_unlimited(s_bump_free);           /* (Friends: before the core starts) */
     cls_pm_bios(NULL);
     if (ok && ci->kind == CLS_PMINI) {             /* Pokemon mini: its BIOS, else PokeMini's free BIOS */
@@ -9367,8 +9368,7 @@ static void cls_off_step(void)
     while (i < ns - 1 && STEPS[i] != s_cls_off_s) i++;
     s_cls_off_s = STEPS[(i + 1) % ns];
     s_cls_act = esp_timer_get_time();
-    nvs_handle_t nvs;   /* (2026-12-21) "clsoffs" in seconds; the old "clsoff" (minutes) is still read if there is no new one */
-    if (nvs_open("settings", NVS_READWRITE, &nvs) == ESP_OK) { nvs_set_i32(nvs, "clsoffs", s_cls_off_s); nvs_commit(nvs); nvs_close(nvs); }
+    game_flag_save("so", s_cls_off_s);            /* (2026-12-28: per game; the old global "clsoffs" is the default) */
 }
 /* BUMP LIMIT (Friends, Rurounik's Friends V8): ON = the game's own daily limit on bumps, OFF = no limit (a byte
  * in the core's working copy of the game's code; never the ROM file or a save). Settings key "bumpfree". */
@@ -9380,22 +9380,17 @@ static void bump_limit_toggle(void)
     s_bump_free = !s_bump_free;
     emu_call(bump_free_job, NULL);
     ESP_LOGI(TAG, "Friends: daily bump limit %s", s_bump_free ? "off" : "on");
-    nvs_handle_t nvs;
-    if (nvs_open("settings", NVS_READWRITE, &nvs) == ESP_OK) { nvs_set_i32(nvs, "bumpfree", s_bump_free); nvs_commit(nvs); nvs_close(nvs); }
+    game_flag_save("bl", s_bump_free);
 }
 static void fast_menus_toggle(void)
 {
     if (s_mix_audio) {
         mix_fast=!mix_fast;
-        nvs_handle_t h;
-        if (nvs_open("settings",NVS_READWRITE,&h)==ESP_OK) {
-            nvs_set_i32(h,"fastmix",mix_fast); nvs_commit(h); nvs_close(h);
-        }
+        game_flag_save("fx", mix_fast);
         return;
     }
     s_fast_menus = !s_fast_menus;
-    nvs_handle_t nvs;
-    if (nvs_open("settings", NVS_READWRITE, &nvs) == ESP_OK) { nvs_set_i32(nvs, "fastmenu", s_fast_menus); nvs_commit(nvs); nvs_close(nvs); }
+    game_flag_save("fm", s_fast_menus);
 }
 
 static void save_flag(const char *key, int v);
@@ -10944,6 +10939,10 @@ static const struct { char code[3]; bool *b; int *i; } GFLAG[] = {
     { "gc", &s_game_clock, NULL }, { "gk", &s_gclock_sk, NULL }, { "bs", &s_battery_on, NULL }, { "bk", &s_bat_sk, NULL },
     { "bp", &s_bat_pct_on, NULL }, { "bo", &s_bat_only, NULL }, { "bi", NULL, &s_border_ink }, { "ba", &s_bars_on, NULL },
     { "fr", &s_food_game, NULL }, { "mi", &s_mistakes_on, NULL }, { "pl", &s_petline_on, NULL },
+    /* GAME options per game too (2026-12-28, owner): FAST MENUS (Meets/On, M!X), SCREEN OFF (classics), BUMP LIMIT
+     * (Friends), GAME SPEED > REMEMBER */
+    { "fm", (bool *)&s_fast_menus, NULL }, { "fx", (bool *)&mix_fast, NULL }, { "so", NULL, &s_cls_off_s }, { "bl", &s_bump_free, NULL },
+    { "sr", &s_speed_remember, NULL },
 };
 static int s_gflag_def[sizeof GFLAG / sizeof GFLAG[0]];
 static bool s_gflag_have_def;
@@ -11420,27 +11419,11 @@ static void game_speed_save(void)
         nvs_commit(nvs); nvs_close(nvs);
     }
 }
-static void speed_remember_toggle(void)
+static void speed_remember_toggle(void)            /* (2026-12-28: per game; OFF forgets this game's stored speed) */
 {
     s_speed_remember = !s_speed_remember;
-    save_flag("speedmem", s_speed_remember);
-    if (!s_speed_remember) {                      /* forget every stored speed ("gs" + 8 hex digits) */
-        char keys[64][16]; int n = 0;
-        nvs_iterator_t it = NULL;
-        esp_err_t er = nvs_entry_find(NVS_DEFAULT_PART_NAME, "settings", NVS_TYPE_I32, &it);
-        while (er == ESP_OK && n < 64) {
-            nvs_entry_info_t info; nvs_entry_info(it, &info);
-            if (info.key[0] == 'g' && info.key[1] == 's' && strlen(info.key) == 10) snprintf(keys[n++], 16, "%s", info.key);
-            er = nvs_entry_next(&it);
-        }
-        nvs_release_iterator(it);
-        nvs_handle_t nvs;
-        if (n && nvs_open("settings", NVS_READWRITE, &nvs) == ESP_OK) {
-            for (int i = 0; i < n; i++) nvs_erase_key(nvs, keys[i]);
-            nvs_commit(nvs); nvs_close(nvs);
-        }
-        ESP_LOGI(TAG, "REMEMBER GAME SPEED off: %d stored speed(s) forgotten", n);
-    } else game_speed_save();                     /* (the speed in use now is kept for this game) */
+    game_flag_save("sr", s_speed_remember);
+    if (!s_speed_remember) game_speed_save();     /* (OFF: erases this game's key) */
 }
 static void audio_mode_load(const char *filename)
 {
@@ -11459,8 +11442,9 @@ static void audio_mode_load(const char *filename)
 static void shell_load(const char *filename)
 {
     pic_game_load(filename);                      /* (PICTURE settings of this game, 2026-12-28) */
+    game_flags_load(filename);                    /* (clock, battery, text colour, status bars, GAME options ... of this game;
+                                                   * before audio_mode_load: its game_speed_load reads REMEMBER) */
     audio_mode_load(filename);                    /* (every game start loads the shell: the AUDIO setting comes with it) */
-    game_flags_load(filename);                    /* (clock, battery, text colour, status bars ... of this game) */
     shells_read();
     skin_shell_load(filename);
     s_shell_sel = s_shell_on ? 0 : 1;
@@ -15693,7 +15677,7 @@ static void pixel_strength_step(void)
 static void screen_menu(bool in_game)
 {
     /* PICTURE (2026-12-21, owner: regrouped; was SCREEN in SETTINGS and DISPLAY in the quick menu): how the game's picture
-     * looks. In a game also SIZE and, for classics, PALETTE. The launcher's own looks are in SETTINGS > MENUS. */
+     * looks. SIZE (in SETTINGS: the default for games); in a game, for classics, PALETTE. The launcher's own looks are in SETTINGS > MENUS. */
     int sel = 0;
     while (1) {
         char sa[24], sz[24], pf[24], pi[24], pl[24], pc[24], lc[24], bf[24], v[12];
@@ -15708,7 +15692,7 @@ static void screen_menu(bool in_game)
         if (cls) list_item(pc, sizeof pc, IC_PALETTE " CUSTOM COLOURS", ">");
         enum { S_SIZE, S_SAT, S_FILTER, S_INTENSITY, S_SHELLFX, S_PAL, S_PALCUST, S_LCDCOL };
         const char *items[10]; int ids[10], n = 0;
-        if (in_game) { items[n] = sz; ids[n++] = S_SIZE; }
+        items[n] = sz; ids[n++] = S_SIZE;              /* (2026-12-28: in SETTINGS = the size of every game without its own) */
         items[n] = lc; ids[n++] = S_LCDCOL;           /* (everything: games, classics, menus) */
         if (!cls) {                                   /* (classic toys draw their own LCD dots: no LCD EFFECT there) */
             items[n] = pf; ids[n++] = S_FILTER;
@@ -15860,7 +15844,9 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         if (s_t18 || s_cls || s_mix_audio) { items[n] = fm; ids[n++] = G_FAST; }   /* (FAST MENUS: Meets/On, M!X; SCREEN OFF: classics) */
         if (s_cls && cls_friends_link()) { items[n] = bl; ids[n++] = G_BUMP; }
         items[n] = bu; ids[n++] = G_BUTTONS;
+        s_title_right = "THIS GAME";              /* (2026-12-28: every GAME option is kept per game) */
         int r = run_list(IC_EXTRAS " GAME", items, n, sel);
+        s_title_right = NULL;
         if (r < 0) return false;
         sel = r;
         switch (ids[r]) {
