@@ -265,6 +265,7 @@ static void wg_reset_gate(void)
     wg_gate=(r02_colour_gate_t){0};
     wg_area=0; wg_scan=0; wg_key.deadline=0;
 }
+#define T18G_STILL_MAX_MS 40u   /* longest wait for a still picture (frame_probe) */
 static void frame_probe_reset(void) { s_probe_valid = false; s_probe_due = 0; }
 void t18g_set_native_rate(unsigned hz)
 {
@@ -345,6 +346,12 @@ static void frame_probe(void)
         frame_probe_reset(); return;
     }
     const uint8_t *g = t18_sram + off;
+    /* (2026-12-28) a scene that never holds still for the settle time (the On's room change: small direct writes every
+     * 2-6 ms for 2-3 s) showed no picture at all until it ended - the screen froze ~1 s after each press. Show the
+     * latest picture once T18G_STILL_MAX_MS has passed without one, as before the stable-frame probe (1.6.x). */
+    if (age >= (uint64_t)T18G_HZ * T18G_STILL_MAX_MS / 1000u && memcmp(s_pic, g, len) != 0) {
+        capture(s_lcd_src, s_lcd_len); frame_probe_reset(); return;
+    }
     if (!s_probe_valid && !t18_raw_n && len == max && memcmp(s_pic, g, len) == 0) {
         const uint64_t heartbeat = period ? period : (uint64_t)T18G_HZ / 60u;
         if (age < heartbeat) {
