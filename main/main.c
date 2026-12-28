@@ -304,6 +304,7 @@ static void skin_classic_load(const char *filename);
 static void cpal_load(const char *filename);        /* (2026-12-08) classic PALETTE, per game */
 static void skin_classic_free(void);
 static bool s_touch_game;                          /* a game uses the touch screen (Yasashii's buttons) */
+static bool s_touch_bar_ok;                         /* (2026-12-28) a touch classic that may still have the screenshot bar (Digimon V-pets) */
 static void touch_enable(bool on);
 static bool s_touch_fresh;                         /* touch just switched on: no press counts until a release is read */
 static bool touch_panel(int *px, int *py);
@@ -2789,8 +2790,10 @@ static bool shotbar_possible(void)
 #if CONFIG_TAMANEST_BOARD_LCD154
     return false;                                  /* (1.54: keys only, the touch chip stays off) */
 #else
-    return !(s_cls && cls_pad_count());          /* (2026-12-28: touch classics too - the bar takes the touches on it, touch_game;
-                                                    * Yasashii's own buttons sit where the bar would) */
+    /* (2026-12-28, owner) classics too, but of the toys that use touch only the Digimon V-pets (the bar keeps its
+     * touches from their battle touch, touch_game); Pokemon Breeder, Pocket Pikachu, D-Tector, D-Power, Yasashii (its
+     * own buttons sit where the bar would) and Friends' tap keep the 3 s countdown */
+    return !(s_cls && (cls_pad_count() || (s_touch_game && !s_touch_bar_ok)));
 #endif
 }
 static void shotbar_box(int bx, int w, bool pressed, const char *icon, const char *text)   /* into s_sb_buf at bx */
@@ -8730,7 +8733,7 @@ static bool cls_start(const char *path, const char *filename, const ClsInfo *ci)
     pad_reset();
     s_dt_touch = 0;
     s_fig_name[0] = 0;                            /* (a new game starts without a figure) */
-    if (cls_pad_count() || ci->motion == CLS_MOT_DTECT || ci->motion == CLS_MOT_DPOW || ci->kind == CLS_PMINI || ci->kind == CLS_PIKA || ci->kind == CLS_DIGI || (ci->kind == CLS_T7 && ci->size == 786432 && !cls_friends_link())) { s_touch_game = true; touch_enable(true); }   /* Yasashii: its
+    if (cls_pad_count() || ci->motion == CLS_MOT_DTECT || ci->motion == CLS_MOT_DPOW || ci->kind == CLS_PMINI || ci->kind == CLS_PIKA || ci->kind == CLS_DIGI || (ci->kind == CLS_T7 && ci->size == 786432 && !cls_friends_link())) { s_touch_game = true; touch_enable(true);  s_touch_bar_ok = ci->kind == CLS_DIGI; }   /* Yasashii: its
                                                   * buttons can be tapped; D-Tector: light sensor / trigger */
     cpal_load(filename);                          /* PALETTE (before the skin pictures: they use its paper / ink) */
     skin_shell_prepare(filename, 1);              /* (first: reading it needs ~1.2 MB for a moment, which the 1.54 only
@@ -9507,10 +9510,14 @@ static void shotbar_update(int64_t now)            /* game loop: touches on the 
 /* a touch for the game (classics): false while the finger is on the open screenshot bar (with the bar's extra room) */
 static bool touch_game(int *px, int *py)
 {
-    if (!touch_panel(px, py)) return false;
+    static bool on_bar;                            /* a touch that began on the bar stays the bar's until the finger lifts
+                                                    * (sliding off it must not start a Digimon battle) */
+    if (!touch_panel(px, py)) { on_bar = false; return false; }
+    if (on_bar) return false;
     if (!s_shotbar_on) return true;
     const int y0 = sb_y();
-    return !(*py >= y0 - 24 && *py < y0 + SB_H * 3 + 24 && *px >= SB_X0 - 12 && *px < SB_X0 + SB_W + 16);
+    on_bar = *py >= y0 - 24 && *py < y0 + SB_H * 3 + 24 && *px >= SB_X0 - 12 && *px < SB_X0 + SB_W + 16;
+    return !on_bar;
 }
 static void pad_update(int64_t now, uint8_t keys)
 {
