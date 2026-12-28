@@ -7,6 +7,7 @@
 #else
 void *memcpy(void *d, const void *s, unsigned int n); void *memset(void *d, int c, unsigned int n); void *memmove(void *d, const void *s, unsigned int n);
 #endif
+static uint8_t ura_dp_written = 1;   /* TamaNest 2026-12-28: the game wrote to the LCD RAM (see ura_video_sample) */
 
 #define SUB_DIV 15625u                  /* 4 MHz / 32768 Hz in ticks */
 #define T1K_DIV 500000u                 /* SUB_DIV * 32 */
@@ -277,7 +278,7 @@ static inline int RD(int addr)
 static inline void WR(int addr, int v)
 {
   if (addr >= RAM_OFF && addr < RAM_OFF + RAM_SIZE) S.ram[addr - RAM_OFF] = (uint8_t)v;
-  else if (addr >= DP_OFF && addr < DP_OFF + (int)URA_DPRAM) S.dpram[addr - DP_OFF] = (uint8_t)v;
+  else if (addr >= DP_OFF && addr < DP_OFF + (int)URA_DPRAM) { S.dpram[addr - DP_OFF] = (uint8_t)v; ura_dp_written = 1; }   /* TamaNest 2026-12-28 */
   else sfr_write(addr, v);
 }
 static void irq_enter(void)
@@ -469,6 +470,7 @@ static uint8_t ura_present_ram[URA_DPRAM], ura_candidate_ram[URA_DPRAM];
 static int ura_present_mode, ura_candidate_mode, ura_video_pending;
 static uint64_t ura_video_age, ura_video_quiet;
 static void ura_latch_reset(void){
+  ura_dp_written=0;
   int mode; const uint8_t *v=vintage_ura_vram(&mode);
   memcpy(ura_present_ram,v,URA_DPRAM);
   memcpy(ura_candidate_ram,v,URA_DPRAM);
@@ -478,8 +480,11 @@ static void ura_latch_reset(void){
 static void ura_video_sample(uint64_t elapsed){
   int mode; const uint8_t *v=vintage_ura_vram(&mode);
   int changed=mode!=ura_candidate_mode;
-  for(unsigned i=0; !changed && i<URA_DPRAM; ++i)
+  /* TamaNest 2026-12-28: compare the LCD RAM only when the game wrote to it since the last sample (this ran every
+   * 125 us piece: ~70% of the core's time, also with the screen off); the result is the same */
+  for(unsigned i=0; !changed && ura_dp_written && i<URA_DPRAM; ++i)
     changed=v[i]!=ura_candidate_ram[i];
+  ura_dp_written=0;
   if(ura_video_pending) ura_video_age+=elapsed;
   if(changed){
     memcpy(ura_candidate_ram,v,URA_DPRAM); ura_candidate_mode=mode;
