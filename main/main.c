@@ -70,6 +70,7 @@
 #include "esp_app_desc.h"
 #include "wifi_update.h"
 #include "file_server.h"
+#include "report.h"
 #include "esp_random.h"
 #include "psa/crypto.h"
 #include "update_key.h"
@@ -141,6 +142,9 @@ static const char *TAG = "TamaNest";
 static volatile bool s_autotest, s_autotest_noscreen;   /* (TL_AUTOTEST) */
 #ifndef TL_T18BENCH             /* T18 (Meets/On) speed test at start-up: idf.py -DTAMANEST_T18BENCH=1 (ROM in SD:/t18/) */
 #define TL_T18BENCH 0
+#endif
+#ifndef TL_CRASHTEST            /* one-time crash report test: idf.py -DTAMANEST_CRASHTEST=1 (crashes on purpose once) */
+#define TL_CRASHTEST 0
 #endif
 #ifndef TL_MPTEST               /* one-time memory protection test: idf.py -DTAMANEST_MPTEST=1 (main/CMakeLists.txt) */
 #define TL_MPTEST 0
@@ -278,6 +282,9 @@ static void pic_game_end(void);
 static void pic_game_load(const char *filename);
 static void mem_watch_begin(const char *rom);
 static void mem_watch_end(void);
+#if TL_AUTOTEST == 10
+static void memory_tour(void);
+#endif
 static void clock_sync_load(const char *filename);   /* (2026-12-16) per-game CLOCK SYNC */
 #include "classic/classic_audio.h"
 #include "dmc_piezo.h"            /* (Rurounik R26) Digimon Color / Pendulum Color buzzer */
@@ -3764,12 +3771,14 @@ static void menushot_poll(void)
 }
 #endif
 /* MEMORY WATCH (2026-12-28, owner: "these memory issues happen a lot and cause the bugs we fix after release").
- * (1) Every failed memory request is noted (ESP-IDF's failed-allocation hook: size, kind of memory, the function, the
- *     task) and printed with the free memory at the time - most failures used to show only as a symptom ("FAILED",
- *     a blank screen, a skipped save).
- * (2) While a game runs: the lowest free memory (exact, ESP-IDF's local minimum from the game's start) and the smallest
- *     "largest free block" (sampled each second) of PSRAM and internal RAM; printed when the game ends, and in
- *     developer builds added to SD:/logs/memory.txt (one line per game) for the pre-release memory audit. */
+ * Costs nothing while all is well: no timer, no walking the memory lists.
+ * (1) Every failed memory request is noted by ESP-IDF's failed-allocation hook (size, kind of memory, the function,
+ *     the task); keys_poll only compares a counter, and when it moved prints the failure with the free memory then and
+ *     adds it to SD:/logs/memory.txt (at most 20 lines per start), so most failures show up as more than a symptom
+ *     ("FAILED", a blank screen, a skipped save). The first failure in a game also writes SD:/logs/last_log.txt.
+ * (2) Per game: the lowest free memory (exact, kept by ESP-IDF itself from the game's start) and the largest free
+ *     block, looked up only when the quick menu opens and when the game ends; one line per game in memory.txt.
+ * (3) A REPORT for bug reports: players attach SD:/logs/ (crash.txt, memory.txt, last_log.txt; main/report.c). */
 typedef struct { uint32_t size, caps; const char *fn; char task[12]; } AllocFail;
 static AllocFail s_af[8];
 static volatile uint32_t s_af_n;                   /* failures so far (the ring keeps the last 8) */
@@ -3782,58 +3791,103 @@ static void alloc_failed_hook(size_t size, uint32_t caps, const char *fn)
     snprintf(a->task, sizeof a->task, "%s", tn ? tn : "?");
     s_af_n++;                                      /* (no logging here: it may itself need memory) */
 }
-static struct { bool on; char rom[48]; uint32_t ps_big, in_big, af0; int64_t t0, next; } s_mw;
+static struct { bool on, dumped; char rom[48]; uint32_t ps_big, in_big, af0; int64_t t0; } s_mw;
+static int s_mw_lines;                             /* memory.txt lines this start (failures) */
+static struct { bool valid; uint32_t pmin, pb, imin, ib, fails; long long secs; } s_mw_last;   /* (the MEMORY TOUR reads it) */
+#if TL_AUTOTEST == 10
+static bool s_tour, s_tour_norestart, s_tour_wouldrestart;
+static char s_tour_shell[112];                      /* a custom shell picture put on every game in the tour */
+#endif
+static void report_head(char *h, size_t n)          /* "2026-12-28 21:05" (or "time not set") for the report files */
+{
+    rtc_time_t t; bool lost = true; rtc_read(&t, &lost);
+    if (!lost) snprintf(h, n, "%04d-%02d-%02d %02d:%02d", t.year, t.month, t.day, t.hour, t.minute);
+    else snprintf(h, n, "time not set");
+}
+#if TL_CRASHTEST
+void __attribute__((noinline)) crashtest_inner(volatile int *p) { *p = 1; }
+void crashtest_task(void *a) { (void)a; crashtest_inner((volatile int *)0); vTaskDelete(NULL); }
+#endif
+static void report_problem(const char *why)        /* something went wrong without a crash: keep the recent log lines */
+{
+    static int64_t last;
+    const int64_t now = esp_timer_get_time();
+    if (last && now - last < 60000000LL) return;   /* at most once a minute */
+    if (!s_sd_ok) return;
+    last = now;
+    char h[48]; report_head(h, sizeof h); report_dump_log(why, h);
+}
 static void mem_now(uint32_t *pf, uint32_t *pl, uint32_t *inf, uint32_t *inl)
 {
     *pf = heap_caps_get_free_size(MALLOC_CAP_SPIRAM); *pl = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
     *inf = heap_caps_get_free_size(MALLOC_CAP_INTERNAL); *inl = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
 }
-static void mem_watch_tick(void)                   /* from keys_poll: at most once a second */
+static void mem_watch_sample(void)                 /* the quick menu opens / the game ends: the largest free blocks now */
 {
-    const int64_t now = esp_timer_get_time();
-    if (now < s_mw.next) return;
-    s_mw.next = now + 1000000;
+    if (!s_mw.on) return;
+    const uint32_t pl = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM), inl = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    if (pl < s_mw.ps_big) s_mw.ps_big = pl;
+    if (inl < s_mw.in_big) s_mw.in_big = inl;
+}
+static void mem_watch_tick(void)                   /* from keys_poll: only a counter compare unless a request failed */
+{
+    const uint32_t n = s_af_n;
+    if (n == s_af_shown) return;
+    if (n - s_af_shown > 8) s_af_shown = n - 8;
     uint32_t pf, pl, inf, inl; mem_now(&pf, &pl, &inf, &inl);
     if (s_mw.on) { if (pl < s_mw.ps_big) s_mw.ps_big = pl; if (inl < s_mw.in_big) s_mw.in_big = inl; }
-    const uint32_t n = s_af_n;
-    if (n - s_af_shown > 8) s_af_shown = n - 8;
+    FILE *f = (s_sd_ok && s_mw_lines < 20) ? fopen("/sdcard/logs/memory.txt", "a") : NULL;
+    char h[48]; if (f) report_head(h, sizeof h);
     for (; s_af_shown != n; s_af_shown++) {
         const AllocFail *a = &s_af[s_af_shown % 8];
+        const char *kind = (a->caps & MALLOC_CAP_SPIRAM) ? "PSRAM" : (a->caps & MALLOC_CAP_DMA) ? "internal DMA" :
+                           (a->caps & MALLOC_CAP_INTERNAL) ? "internal" : "any";
         ESP_LOGW(TAG, "MEMORY: a request for %lu bytes of %s memory failed (%s, task %s) | free now: PSRAM %lu KB (largest %lu KB), internal %lu KB (largest %lu KB)",
-                 (unsigned long)a->size, (a->caps & MALLOC_CAP_SPIRAM) ? "PSRAM" : (a->caps & MALLOC_CAP_DMA) ? "internal DMA" :
-                 (a->caps & MALLOC_CAP_INTERNAL) ? "internal" : "any", a->fn ? a->fn : "?", a->task,
+                 (unsigned long)a->size, kind, a->fn ? a->fn : "?", a->task,
                  (unsigned long)(pf / 1024), (unsigned long)(pl / 1024), (unsigned long)(inf / 1024), (unsigned long)(inl / 1024));
+        if (f && s_mw_lines < 20) {
+            fprintf(f, "%s,FAILED,%s,bytes=%lu,kind=%s,fn=%s,task=%s,psram_free_kb=%lu,psram_largest_kb=%lu,internal_free_kb=%lu,internal_largest_kb=%lu\n",
+                    h, s_mw.on ? s_mw.rom : (s_game_file[0] && s_emu_running ? s_game_file : "menus"), (unsigned long)a->size, kind,
+                    a->fn ? a->fn : "?", a->task, (unsigned long)(pf / 1024), (unsigned long)(pl / 1024), (unsigned long)(inf / 1024), (unsigned long)(inl / 1024));
+            s_mw_lines++;
+        }
     }
+    if (f) fclose(f);
+    if (s_mw.on && !s_mw.dumped) { s_mw.dumped = true; report_problem("a memory request failed (see memory.txt)"); }
 }
 static void mem_watch_begin(const char *rom)       /* a game starts (shell_load) */
 {
     if (s_mw.on) heap_caps_monitor_local_minimum_free_size_stop();
     snprintf(s_mw.rom, sizeof s_mw.rom, "%s", rom);
-    s_mw.ps_big = s_mw.in_big = UINT32_MAX; s_mw.af0 = s_af_n; s_mw.t0 = esp_timer_get_time();
+    report_set_game(rom);
+    s_mw.ps_big = s_mw.in_big = UINT32_MAX; s_mw.af0 = s_af_n; s_mw.t0 = esp_timer_get_time(); s_mw.dumped = false;
     s_mw.on = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
 }
 static void mem_watch_end(void)                    /* the game has ended */
 {
+    report_set_game(NULL);
     if (!s_mw.on) return;
+    mem_watch_sample();
     const uint32_t pmin = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM), imin = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     heap_caps_monitor_local_minimum_free_size_stop();
     s_mw.on = false;
     const uint32_t fails = s_af_n - s_mw.af0;
+    const unsigned long pb = s_mw.ps_big == UINT32_MAX ? 0 : s_mw.ps_big / 1024, ib = s_mw.in_big == UINT32_MAX ? 0 : s_mw.in_big / 1024;
+    const long long secs = (esp_timer_get_time() - s_mw.t0) / 1000000;
+    s_mw_last.valid = true; s_mw_last.pmin = pmin; s_mw_last.pb = pb; s_mw_last.imin = imin; s_mw_last.ib = ib;
+    s_mw_last.fails = fails; s_mw_last.secs = secs;
     ESP_LOGI(TAG, "MEMORY in %s (%lld s): PSRAM lowest free %lu KB, smallest largest block %lu KB | internal lowest free %lu KB, smallest largest block %lu KB | failed requests %lu",
-             s_mw.rom, (long long)((esp_timer_get_time() - s_mw.t0) / 1000000), (unsigned long)(pmin / 1024),
-             (unsigned long)(s_mw.ps_big == UINT32_MAX ? 0 : s_mw.ps_big / 1024), (unsigned long)(imin / 1024),
-             (unsigned long)(s_mw.in_big == UINT32_MAX ? 0 : s_mw.in_big / 1024), (unsigned long)fails);
-#if TL_DEVLOG
+             s_mw.rom, secs, (unsigned long)(pmin / 1024), pb, (unsigned long)(imin / 1024), ib, (unsigned long)fails);
+    if (!s_sd_ok) return;
     FILE *f = fopen("/sdcard/logs/memory.txt", "a");
     if (f) {
-        rtc_time_t t; bool lost = true; rtc_read(&t, &lost);
-        if (!lost) fprintf(f, "%04d-%02d-%02d %02d:%02d,", t.year, t.month, t.day, t.hour, t.minute); else fprintf(f, "-,");
-        fprintf(f, "%s,psram_min_free_kb=%lu,psram_min_largest_kb=%lu,internal_min_free_kb=%lu,internal_min_largest_kb=%lu,failed=%lu\n",
-                s_mw.rom, (unsigned long)(pmin / 1024), (unsigned long)(s_mw.ps_big == UINT32_MAX ? 0 : s_mw.ps_big / 1024),
-                (unsigned long)(imin / 1024), (unsigned long)(s_mw.in_big == UINT32_MAX ? 0 : s_mw.in_big / 1024), (unsigned long)fails);
-        fclose(f);
+        char h[48]; report_head(h, sizeof h);
+        fprintf(f, "%s,GAME,%s,seconds=%lld,psram_min_free_kb=%lu,psram_min_largest_kb=%lu,internal_min_free_kb=%lu,internal_min_largest_kb=%lu,failed=%lu\n",
+                h, s_mw.rom, secs, (unsigned long)(pmin / 1024), pb, (unsigned long)(imin / 1024), ib, (unsigned long)fails);
+        /* (the file is for bug reports: when it passes 64 KB it starts again, the old one kept as memory_old.txt) */
+        if (ftell(f) > 64 * 1024) { fclose(f); f = NULL; remove("/sdcard/logs/memory_old.txt"); rename("/sdcard/logs/memory.txt", "/sdcard/logs/memory_old.txt"); }
+        if (f) fclose(f);
     }
-#endif
 }
 static uint8_t keys_poll(void)
 {
@@ -6177,9 +6231,7 @@ static void sd_organise(void)
     mkdir("/sdcard/roms/COLOUR TMGC", 0777); mkdir("/sdcard/roms/CLASSIC TMGC", 0777); mkdir("/sdcard/roms/COLOUR DIGIMON", 0777);
     mkdir("/sdcard/roms/CLASSIC DIGIMON", 0777); mkdir("/sdcard/roms/CLASSIC OTHER", 0777); mkdir(SAVE_BACKUP_DIR, 0777); mkdir("/sdcard/update", 0777); mkdir("/sdcard/dlc", 0777);
     mkdir("/sdcard/exports", 0777); mkdir("/sdcard/screenshots", 0777); mkdir("/sdcard/skins", 0777); shells_folders_prepare();
-#if TL_DEVLOG
-    mkdir("/sdcard/logs", 0777);
-#endif
+    mkdir("/sdcard/logs", 0777);                    /* (2026-12-28: all builds - crash.txt, memory.txt, last_log.txt) */
     { static const char *const G[] = { "ID", "IDL", "PS", "4U", "4UPLUS", "ON", "TAMAGO" };   /* DLC folder per game */
       char d[32]; for (int i = 0; i < 7; i++) { snprintf(d, sizeof d, "/sdcard/dlc/%s", G[i]); mkdir(d, 0777); } }
     int moved = 0;
@@ -6487,6 +6539,7 @@ static bool save_write_snap_(const char *romfile)
     }
     if (s_emu && s_pg_live && s_emu_task_alive && !s_save_hold) {   /* (the game's own pages while it runs: never) */
         ESP_LOGE(TAG, "Save skipped: no memory to copy the game's flash pages (the last save is kept)");
+        report_problem("a save was skipped (no memory for the flash pages)");
         return false;
     }
     if (s_emu && s_pg_live) ESP_LOGI(TAG, "Save: no memory to copy the game's flash pages - the game waits while they are written");
@@ -6495,7 +6548,7 @@ static bool save_write_snap_(const char *romfile)
     save_path(tmp, sizeof tmp, romfile, ".tmp");
     if (s_save_alt) snprintf(path, sizeof path, "%s", s_save_alt);
     FILE *f = fopen(tmp, "wb");
-    if (!f) { ESP_LOGE(TAG, "Save: cannot create %s", tmp); return false; }
+    if (!f) { ESP_LOGE(TAG, "Save: cannot create %s", tmp); report_problem("a save could not be written"); return false; }
     SaveHdr h = { SAVE_MAGIC, sizeof(Emu), OVL_SLOTS, OVL_SIZE, SAVE_GRAM_BYTES };
     size_t total = sizeof(Emu) + SAVE_POOL_BYTES + SAVE_GRAM_BYTES;
     bool ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(s_snap, 1, total, f) == total;
@@ -6509,10 +6562,10 @@ static bool save_write_snap_(const char *romfile)
     for (uint32_t k = 0; k < PG_PARTS; k++) if (s_pg_snap[k]) { heap_caps_free(s_pg_snap[k]); s_pg_snap[k] = NULL; }
     if (ok && s_rom_sig) { uint32_t sg[2] = { RSIG_MAGIC, s_rom_sig }; ok = fwrite(sg, sizeof sg, 1, f) == 1; }
     ok = (fclose(f) == 0) && ok;
-    if (!ok) { ESP_LOGE(TAG, "Save: write failed"); unlink(tmp); return false; }
+    if (!ok) { ESP_LOGE(TAG, "Save: write failed"); unlink(tmp); report_problem("a save could not be written"); return false; }
     if (!s_save_alt) save_daily_backup(romfile, path);   /* first save of the day: the old one becomes a backup */
     unlink(path);
-    if (rename(tmp, path) != 0) { ESP_LOGE(TAG, "Save: rename failed"); return false; }
+    if (rename(tmp, path) != 0) { ESP_LOGE(TAG, "Save: rename failed"); report_problem("a save could not be written"); return false; }
     ESP_LOGI(TAG, "Saved progress to %s", path);
     if (!s_save_alt) pet_write(romfile);
     return true;
@@ -9517,6 +9570,7 @@ static void game_broken_screen(void)               /* after a game that crashed:
 {
     if (!s_game_broken) return;
     s_game_broken = false;
+    report_problem(s_broken_link ? "NOT SAVED (Friends link)" : s_broken_room ? "NOT SAVED (out of room)" : "NOT SAVED (the game stopped working)");
     vlcd_clear(0);
     vlcd_title(IC_ABOUT " NOT SAVED");
     static const char *const L[] = { "THE GAME STOPPED WORKING", "PROPERLY, SO THIS SESSION", "WAS NOT SAVED.", "", "YOUR LAST SAVE IS KEPT." };
@@ -9782,6 +9836,18 @@ static void game_loop_run(void)
                 if (ms < 1000) rec = false;
                 if (ms >= 3000 && !rec) { rec = true; s_gif_sec = 5; if (!gif_begin(0)) ESP_LOGE(TAG, "GIFTEST: no room"); }
                 if (ms > 10000) { at0 = 0; break; }
+            }
+#elif TL_AUTOTEST == 10
+            {   /* (2026-12-28) MEMORY TOUR: no keys; quick menu memory look at 4 s, a 3 s GIF at 5 s, a screenshot at 12 s, out at 20 s */
+                static int step;
+                s_btn_mask = 0;
+                if (ms < 1000) step = 0;
+                if (step == 0 && ms >= 4000) { step = 1; mem_watch_sample(); }
+                if (step == 1 && ms >= 5000) { step = 2; s_gif_sec = 3; if (!gif_begin(0)) ESP_LOGW(TAG, "MEMTOUR: RECORD GIF could not start"); }
+                if (step == 2 && ms >= 12000 && !s_gif_rec && !s_gif_busy) { step = 3; s_shot_at = now + 1; }
+                if (step == 3 && ms >= 16000) { step = 4; mem_watch_sample(); }
+                if (ms > 20000 && !s_gif_busy && !s_shot_at) { at0 = 0; break; }
+                if (ms > 40000) { at0 = 0; break; }
             }
 #elif TL_AUTOTEST == 9
             s_btn_mask = 0;                                  /* (classic status bars: no keys, 6 s each) */
@@ -10125,7 +10191,7 @@ static void game_loop_run(void)
             for (int i = 0; i < 200 && !s_snap_done; i++) { if (s_emu_task_h) xTaskNotifyGive(s_emu_task_h); vTaskDelay(pdMS_TO_TICKS(5)); }
             s_snap_req = false;
             if (s_snap_done) save_write_snap(s_game_file);
-            else { last_save = now - (((s_pet_asleep && s_time_warp == 1) ? SAVE_ASLEEP_S : SAVE_EVERY_S) - 10) * 1000000LL; ESP_LOGW(TAG, "Periodic save: the emulator did not answer - trying again in 10 s"); }
+            else { last_save = now - (((s_pet_asleep && s_time_warp == 1) ? SAVE_ASLEEP_S : SAVE_EVERY_S) - 10) * 1000000LL; ESP_LOGW(TAG, "Periodic save: the emulator did not answer - trying again in 10 s"); report_problem("a periodic save got no answer from the emulator"); }
         }
         if (mix_pet && !s_autotest && !wake_check && mix_sleep_ui(esp_timer_get_time())) continue;
         {   /* asleep: look at the keys once a second, but a key interrupt wakes us at once; after a key, 10 ms
@@ -10156,9 +10222,14 @@ static void game_loop_run(void)
     while (s_presenting) vTaskDelay(pdMS_TO_TICKS(2));
     s_emu_running = false;
     while (s_emu_task_alive) vTaskDelay(pdMS_TO_TICKS(5));
-    if (s_emu && !s_autotest) { snap_capture(); save_write_snap(s_game_file); }
-    else if (s_t18 && !s_autotest && t18g_snapshot()) { pet_grab_t18(true); save_write_snap(s_game_file); }
-    else if (s_cls && !s_autotest && cls_snapshot()) save_write_snap(s_game_file);
+#if TL_AUTOTEST == 10
+    const bool at_nosave = s_autotest && !s_tour;   /* (the MEMORY TOUR saves as a player would: saving needs memory too) */
+#else
+    const bool at_nosave = s_autotest;
+#endif
+    if (s_emu && !at_nosave) { snap_capture(); save_write_snap(s_game_file); }
+    else if (s_t18 && !at_nosave && t18g_snapshot()) { pet_grab_t18(true); save_write_snap(s_game_file); }
+    else if (s_cls && !at_nosave && cls_snapshot()) save_write_snap(s_game_file);
     if (s_emu && s_export_req && !s_game_broken) { force_game_save(s_emu); rom_export(); }   /* .sav above keeps the state from before */
     s_export_req = false; s_quit_req = false;
     s_shot_at = 0; s_shot_show = 0; s_shot_req_grab = false; s_shot_grabbed = false;   /* no screenshot countdown left over */
@@ -11218,6 +11289,9 @@ static void skin_shell_prepare(const char *filename, int mode)
             if (nvs_get_str(nvs, k, s_shell_file, &len) != ESP_OK) s_shell_file[0] = 0;
             nvs_close(nvs);
         }
+#if TL_AUTOTEST == 10
+        if (s_tour && s_tour_shell[0]) snprintf(s_shell_file, sizeof s_shell_file, "%s", s_tour_shell);
+#endif
         if (s_shell_file[0] && !strchr(s_shell_file, '/')) {   /* (chosen before 2026-12-24: the COLOUR TMGC folder) */
             char t[112]; snprintf(t, sizeof t, "%s/%s", SHELL_FOLDERS[0], s_shell_file); snprintf(s_shell_file, sizeof s_shell_file, "%s", t);
         }
@@ -15338,6 +15412,7 @@ static void quick_menu_body(void);
 static void quick_menu(void)
 {
     s_in_quick = true;
+    mem_watch_sample();                            /* (MEMORY WATCH: largest free blocks, only here and at game end) */
     quick_menu_body();
     s_in_quick = false;
     s_bars_redraw = true;                          /* (MISTAKES / the pet line were kept off under the pickers) */
@@ -16498,6 +16573,9 @@ static void net_ui_end(void)
         }
         ESP_LOGI(TAG, "Emulator memory back from Wi-Fi: %s", s_emu_buf ? "yes" : "no (restarting)");
         if (!s_emu_buf) lent_space_log();
+#if TL_AUTOTEST == 10
+        if (!s_emu_buf && s_tour_norestart) { s_tour_wouldrestart = true; ESP_LOGE(TAG, "MEMTOUR: would RESTART here (emulator memory not back)"); return; }
+#endif
         if (!s_emu_buf) {
             const char *const R[1] = { "RESTARTING..." };
             update_screen(R, 1, "");
@@ -16510,6 +16588,9 @@ static void net_ui_end(void)
     ESP_LOGI(TAG, "After Wi-Fi: internal RAM free %u, largest DMA block %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)big);
     if (big < MENU_BAND_BYTES + 256) {             /* the menu screen sends 480x8-pixel bands (2026-12-27; were 16 rows = 15360 bytes) */
         ESP_LOGW(TAG, "Internal memory too fragmented for the menu screen: restarting");
+#if TL_AUTOTEST == 10
+        if (s_tour_norestart) { s_tour_wouldrestart = true; ESP_LOGE(TAG, "MEMTOUR: would RESTART here (menu band)"); s_vlcd_direct = false; esp_lv_adapter_set_dummy_draw(s_disp, false); return; }
+#endif
         const char *const R[1] = { "RESTARTING..." };
         update_screen(R, 1, "");
         vTaskDelay(pdMS_TO_TICKS(600));
@@ -18118,6 +18199,8 @@ static void ui_task(void *arg)
         }
         ESP_LOGW(TAG, "GIFTEST end");
     }
+#elif TL_AUTOTEST == 10
+    memory_tour();
 #elif TL_AUTOTEST == 9
     {   /* (2026-12-27) classic status bars: start every classic on the card for 6 s (no keys, no saves); the game loop logs
          * "Status bars: hunger N, happy N (hearts)" */
@@ -18963,6 +19046,155 @@ static void dev_log_tail(const char *path, const char *tag, int keep)   /* the l
     fclose(f);
 }
 #endif
+#if TL_AUTOTEST == 10
+/* MEMORY TOUR (2026-12-28, pre-release audit): every game on the card in turn - colour games, Digimon Color, classics -
+ * with status bars on, a custom shell picture on each, a 3 s GIF, a screenshot, a quick menu look and the exit save; after
+ * each Meets/On/Some game a CHECK ONLINE (the Wi-Fi memory problem). Ends with a table in the log (MEMTOUR lines) and in
+ * SD:/logs/memtour.txt, low margins marked. Build: idf.py -B build-tour -DTAMANEST_DEV=1 -DTAMANEST_AUTOTEST=10 */
+typedef struct { char name[40]; char kind; bool started; uint32_t pmin, pb, imin, ib, fails; long long secs; char wifi[40]; } TourRes;
+#define TOUR_PSRAM_LOW (512u * 1024u)       /* lowest free PSRAM below this: LOW */
+#define TOUR_INT_LOW (24u * 1024u)          /* lowest free internal RAM below this: LOW */
+#define TOUR_BLK_LOW (16u * 1024u)          /* largest internal block below this: LOW */
+static void tour_find_shell(void)
+{
+    s_tour_shell[0] = 0;
+    for (int f = 0; f < (int)(sizeof SHELL_FOLDERS / sizeof SHELL_FOLDERS[0]) && !s_tour_shell[0]; f++) {
+        char d[160]; snprintf(d, sizeof d, SHELLS_ROOT "/%s", SHELL_FOLDERS[f]);
+        DIR *dir = opendir(d); struct dirent *e;
+        while (dir && (e = readdir(dir)) != NULL) {
+            if (e->d_name[0] == '.' || e->d_name[0] == '_' || !(ends_with_ci(e->d_name, ".png") || ends_with_ci(e->d_name, ".bmp"))) continue;
+            snprintf(s_tour_shell, sizeof s_tour_shell, "%s/%s", SHELL_FOLDERS[f], e->d_name);
+            break;
+        }
+        if (dir) closedir(dir);
+    }
+    ESP_LOGW(TAG, "MEMTOUR: shell picture for every game: %s", s_tour_shell[0] ? s_tour_shell : "(none found)");
+}
+static void tour_wifi_check(TourRes *r)
+{
+    wifi_creds_load();
+    if (!s_wifi_ssid[0] || !s_upd_url[0]) { snprintf(r->wifi, sizeof r->wifi, "skipped (no Wi-Fi saved)"); return; }
+    net_ui_begin();
+    ESP_LOGW(TAG, "MEMTOUR: CHECK ONLINE after %s | internal free %u largest %u", r->name,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    const char *why = NULL; bool lent = false;
+    esp_err_t e = r03_wifi_connect(s_wifi_ssid, s_wifi_pass, 15000, &why);
+    if (e == ESP_OK) {
+        char url[200], *txt = heap_caps_malloc(2048, MALLOC_CAP_SPIRAM);
+        snprintf(url, sizeof url, "%s/manifest.json", s_upd_url);
+        e = txt ? net_get_text(url, txt, 2048) : ESP_ERR_NO_MEM;
+        if (e != ESP_OK && txt && !s_emu_lent) { emu_lend(); lent = true; e = net_get_text(url, txt, 2048); }
+        free(txt);
+        snprintf(r->wifi, sizeof r->wifi, "%s%s", e == ESP_OK ? "check ok" : "check FAILED", lent ? " (lent)" : "");
+    } else snprintf(r->wifi, sizeof r->wifi, "no connect (%s)", why ? why : "?");
+    s_tour_norestart = true; s_tour_wouldrestart = false;
+    net_ui_end();
+    s_tour_norestart = false;
+    if (s_tour_wouldrestart) snprintf(r->wifi + strlen(r->wifi), sizeof r->wifi - strlen(r->wifi), ", RESTART");
+    ESP_LOGW(TAG, "MEMTOUR: CHECK ONLINE: %s", r->wifi);
+}
+/* the tour's own screenshots and GIFs are deleted again: files in SD:/screenshots that were not there at the start */
+static char *s_tour_had; static int s_tour_had_n;
+static void tour_shots(bool start)
+{
+    DIR *d = opendir("/sdcard/screenshots"); struct dirent *e; int del = 0;
+    if (start) { s_tour_had = heap_caps_calloc(400, 64, MALLOC_CAP_SPIRAM); s_tour_had_n = 0; }
+    while (d && s_tour_had && (e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        if (start) { if (s_tour_had_n < 400) snprintf(s_tour_had + 64 * s_tour_had_n++, 64, "%s", e->d_name); continue; }
+        bool had = false;
+        for (int i = 0; i < s_tour_had_n && !had; i++) had = !strncmp(s_tour_had + 64 * i, e->d_name, 63);
+        if (!had) { char p[160]; snprintf(p, sizeof p, "/sdcard/screenshots/%s", e->d_name); if (unlink(p) == 0) del++; }
+    }
+    if (d) closedir(d);
+    if (!start) { ESP_LOGW(TAG, "MEMTOUR: %d test screenshots/GIFs deleted", del); heap_caps_free(s_tour_had); s_tour_had = NULL; }
+}
+static void tour_take(TourRes *r)
+{
+    r->started = s_mw_last.valid;
+    r->pmin = s_mw_last.pmin; r->pb = s_mw_last.pb; r->imin = s_mw_last.imin; r->ib = s_mw_last.ib;
+    r->fails = s_mw_last.fails; r->secs = s_mw_last.secs;
+    s_mw_last.valid = false;
+}
+static void memory_tour(void)
+{
+    const int MAXR = 160 + 64;
+    TourRes *res = heap_caps_calloc(MAXR, sizeof(TourRes), MALLOC_CAP_SPIRAM);
+    if (!res) { ESP_LOGE(TAG, "MEMTOUR: no memory for the table"); return; }
+    int n = 0;
+    s_bars_on = true; s_tour = true;
+    tour_find_shell();
+    tour_shots(true);
+    ESP_LOGW(TAG, "MEMTOUR start | menus: PSRAM free %u largest %u | internal free %u largest %u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    scan_roms();
+    static EXT_RAM_BSS_ATTR char files[MAX_ROMS][64]; const int nr = s_rom_count;   /* (game_start may rescan) */
+    for (int i = 0; i < nr; i++) snprintf(files[i], sizeof files[i], "%s", s_rom_file[i]);
+    for (int i = 0; i < nr && n < MAXR && !s_tour_wouldrestart; i++) {
+        const RomInfo *ri = rom_info(files[i]);
+        if (ri->unsupported || ri->family == 0) continue;
+        TourRes *r = &res[n++];
+        snprintf(r->name, sizeof r->name, "%s", files[i]); r->kind = ri->family == 4 ? 'D' : ri->family == 3 ? 'T' : 'C';
+        ESP_LOGW(TAG, "MEMTOUR %d: %s", n, files[i]);
+        s_mw_last.valid = false; s_load_err = NULL;
+        s_autotest = true;
+        if (ri->family == 4) dmc_session(files[i]);
+        else if (game_start(files[i])) game_loop();
+        else ESP_LOGE(TAG, "MEMTOUR %s did not start: %s", files[i], s_load_err ? s_load_err : "?");
+        s_autotest = false;
+        for (int w = 0; w < 300 && s_gif_busy; w++) vTaskDelay(pdMS_TO_TICKS(100));
+        tour_take(r);
+        if (r->kind == 'T' && r->started) tour_wifi_check(r);
+    }
+    const int nc = cls_scan_cached(true);
+    for (int i = 0; i < nc && n < MAXR && !s_tour_wouldrestart; i++) {
+        const ClsRom *c = &s_cls_cache[i];
+        char path[160];
+        if (c->dir[0]) snprintf(path, sizeof path, "/sdcard/roms/%s/%s", c->dir, c->file);
+        else snprintf(path, sizeof path, "/sdcard/roms/%s", c->file);
+        TourRes *r = &res[n++];
+        snprintf(r->name, sizeof r->name, "%s", c->file); r->kind = 'K';
+        ESP_LOGW(TAG, "MEMTOUR %d: %s (%s)", n, c->file, c->ci->name);
+        s_mw_last.valid = false;
+        s_autotest = true;
+        if (cls_start(path, c->file, c->ci)) game_loop();
+        s_autotest = false;
+        for (int w = 0; w < 300 && s_gif_busy; w++) vTaskDelay(pdMS_TO_TICKS(100));
+        tour_take(r);
+    }
+    s_tour = false;
+    tour_shots(false);
+    /* the table */
+    FILE *f = s_sd_ok ? fopen("/sdcard/logs/memtour.txt", "w") : NULL;
+    char h[48]; report_head(h, sizeof h);
+    int low = 0;
+    if (f) fprintf(f, "TamaNest %s memory tour %s\nkind,game,seconds,psram_min_free_kb,psram_min_largest_kb,internal_min_free_kb,internal_min_largest_kb,failed,wifi,flags\n",
+                   esp_app_get_description()->version, h);
+    ESP_LOGW(TAG, "MEMTOUR table (KB): kind game | PSRAM lowest free / smallest largest | internal lowest free / smallest largest | failed | flags");
+    for (int i = 0; i < n; i++) {
+        const TourRes *r = &res[i];
+        char fl[64] = "";
+        if (!r->started) strcat(fl, "DID-NOT-START ");
+        else {
+            if (r->pmin < TOUR_PSRAM_LOW) strcat(fl, "PSRAM-LOW ");
+            if (r->imin < TOUR_INT_LOW) strcat(fl, "INTERNAL-LOW ");
+            if (r->ib < TOUR_BLK_LOW / 1024) strcat(fl, "BLOCK-LOW ");
+            if (r->fails) strcat(fl, "FAILED-REQUESTS ");
+            if (strstr(r->wifi, "FAILED") || strstr(r->wifi, "RESTART")) strcat(fl, "WIFI ");
+        }
+        if (fl[0]) low++;
+        ESP_LOGW(TAG, "MEMTOUR %c %-28s | %5lu / %5lu | %4lu / %4lu | %lu | %s %s", r->kind, r->name, (unsigned long)(r->pmin / 1024), (unsigned long)r->pb,
+                 (unsigned long)(r->imin / 1024), (unsigned long)r->ib, (unsigned long)r->fails, fl[0] ? fl : "ok", r->wifi);
+        if (f) fprintf(f, "%c,%s,%lld,%lu,%lu,%lu,%lu,%lu,%s,%s\n", r->kind, r->name, r->secs, (unsigned long)(r->pmin / 1024), (unsigned long)r->pb,
+                       (unsigned long)(r->imin / 1024), (unsigned long)r->ib, (unsigned long)r->fails, r->wifi, fl);
+    }
+    ESP_LOGW(TAG, "MEMTOUR end: %d games, %d marked%s", n, low, s_tour_wouldrestart ? " (stopped early: a restart would have happened)" : "");
+    if (f) { fprintf(f, "%d games, %d marked\n", n, low); fclose(f); }
+    heap_caps_free(res);
+    if (s_tour_wouldrestart) esp_restart();
+}
+#endif
 void app_main(void)
 {
 #if CONFIG_TAMANEST_BOARD_LCD154
@@ -18970,6 +19202,7 @@ void app_main(void)
 #endif
     /* the audio library logs every speaker wake (info) and a harmless "channel not enabled yet" error when it
      * stops an already stopped I2S channel before starting it */
+    report_boot();                                 /* (2026-12-28 reports) crash left by the last run? keep log lines */
     esp_log_level_set("i2s_common", ESP_LOG_NONE);
     esp_log_level_set("I2S_IF", ESP_LOG_WARN);
     esp_log_level_set("Adev_Codec", ESP_LOG_WARN);
@@ -19088,7 +19321,27 @@ void app_main(void)
 
     sys_time_from_rtc();                           /* before the first SD writes: real file dates */
     esp_err_t sd_err = bsp_sdcard_mount();
-    if (sd_err == ESP_OK) sd_organise();
+    if (sd_err == ESP_OK) { sd_organise(); char h[48]; report_head(h, sizeof h); report_write_crash(h); }
+#if TL_CRASHTEST
+    {   /* ONE-TIME TEST of the crash report: print SD:/logs/crash.txt, then (first time only) crash in a task on purpose */
+        FILE *cf = fopen("/sdcard/logs/crash.txt", "r");
+        if (cf) { char ln[200]; while (fgets(ln, sizeof ln, cf)) printf("CRASHTXT %s", ln); fclose(cf); }
+        nvs_handle_t h; uint8_t done = 0;
+        if (nvs_open("dev", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_get_u8(h, "crashtest", &done);
+            if (!done) {
+                nvs_set_u8(h, "crashtest", 1); nvs_commit(h);
+                report_set_game("crashtest_game.bin");
+                ESP_LOGW(TAG, "CRASHTEST: crashing on purpose in 1 s (task crashtest)");
+                vTaskDelay(pdMS_TO_TICKS(1000));
+                extern void crashtest_task(void *);
+                xTaskCreate(crashtest_task, "crashtest", 3072, NULL, 5, NULL);
+                vTaskDelay(pdMS_TO_TICKS(2000));
+            } else ESP_LOGI(TAG, "CRASHTEST: already done");
+            nvs_close(h);
+        }
+    }
+#endif
     s_sd_ok = sd_err == ESP_OK;
     s_sd_err = sd_err;
     if (sd_err != ESP_OK) ESP_LOGW(TAG, "SD card mount returned %s", esp_err_to_name(sd_err));

@@ -1168,6 +1168,7 @@ static bool dc_menu(Dmc *d, const char *save)
 {
     int sel = 0;
     bool restart_armed = false, export_armed = false, off_armed = false;
+    mem_watch_sample();                            /* (MEMORY WATCH) */
     for (;;) {
         char light[24], volume[24], pic[24], shell[24], game[24], value[12];
         snprintf(value, sizeof value, "%d%%", s_brightness);
@@ -1229,7 +1230,7 @@ static bool dc_menu(Dmc *d, const char *save)
                 if (r == D_OFF) { ESP_LOGI(TAG, "Quick menu SAVE & POWER OFF"); s_power_req = true; }
                 return true;
             }
-            show_error("SAVE FAILED", "CHECK SD CARD");
+            { report_problem("a Digimon save failed"); show_error("SAVE FAILED", "CHECK SD CARD"); }
             const char *ask[] = { "GO BACK", "EXIT WITHOUT SAVE" };
             if (run_list("SAVE FAILED", ask, 2, 0) == 1) return true;
             dc_set(DC_RUN);
@@ -1380,8 +1381,10 @@ static void dmc_session(const char *filename)
         } else low = 0;
         bool menu = host.held && !host.combo && now - host.start >= MENU_HOLD_MS*1000LL;
         bool at_quit = false;
-#if TL_AUTOTEST == 6
-        { static int64_t t0; if (!t0) t0 = now; if (now - t0 > 15000000) { t0 = 0; at_quit = true; } }   /* (switching test: leave after 15 s, like C tap + hold) */
+#if TL_AUTOTEST == 6 || TL_AUTOTEST == 10
+        { static int64_t t0; static bool smp; if (!t0) { t0 = now; smp = false; }
+          if (!smp && now - t0 > 5000000) { smp = true; mem_watch_sample(); }   /* (MEMORY TOUR: the quick menu look) */
+          if (now - t0 > 15000000) { t0 = 0; at_quit = true; } }   /* (switching test: leave after 15 s, like C tap + hold) */
 #endif
         const bool quit_hold = (menu && host.second) || at_quit;   /* (owner 2026-12-22) C tap, then C held = save and quit, as the other games */
         if (menu && !quit_hold) {                  /* (owner 2026-12-22) the quick menu does not pause the game, as the other games */
@@ -1422,7 +1425,7 @@ static void dmc_session(const char *filename)
                 s_ui_poke = esp_timer_get_time();
                 if (quit_hold) ESP_LOGI(TAG, "[DMC] C tap + hold: save and quit");
                 save_daily_backup(filename, save);
-                if (dmc_save(d, save) != DMC_OK) show_error("SAVE FAILED", "CHECK SD CARD");
+                if (dmc_save(d, save) != DMC_OK) { report_problem("a Digimon save failed"); show_error("SAVE FAILED", "CHECK SD CARD"); }
                 else dc_saved(d,filename);
                 quit = true;
                 pm_hold(s_pm_ui,false);
