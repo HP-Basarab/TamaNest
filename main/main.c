@@ -15809,7 +15809,9 @@ static void border_menu(void)
         if (s_bars_on && s_cls && s_bar_game == 6) { items[n] = mi; id[n++] = 10; }   /* (classics with hearts: P1 family) */
         if (s_bars_on && !s_cls && s_size_q == 8) { items[n] = pl; id[n++] = 11; }   /* (only drawn at SIZE SMALL) */
         items[n] = gc; id[n++] = 2; items[n] = bt; id[n++] = 3;
+        s_title_right = "THIS GAME";              /* (2026-12-28: everything in SHELL is kept per game since 2026-12-27) */
         int r = run_list(IC_SHELL " SHELL", items, n, sel);
+        s_title_right = NULL;
         if (r < 0) return;
         sel = r;
         if (id[r] == 0) { s_title_right = "THIS GAME"; shell_pick(); s_title_right = NULL; }
