@@ -431,6 +431,7 @@ static void dc_display_load(void)
 #else
     if(dc_zoom<3)dc_zoom=3;                        /* (2026-12-28: the old 1X / 2X sizes are gone: SMALL) */
 #endif
+    s_dmc_zoom=dc_zoom;
     if(sat!=dc_sat)save_flag("dmc_sat",dc_sat);   /* (the one-time move of the old global choice) */
     if(lcd!=dc_lcd)save_flag("dmc_lcd",dc_lcd);
     dc_colours();
@@ -524,7 +525,7 @@ static void dc_display_menu(void)
         case DC_OPT_SIZE:{
             const int cur=dc_size_index();
             int r=option_pick(IC_SIZE " SIZE",DC_SIZE_NAME,DC_SIZE_N,cur,dc_size_info);
-            if(r>=0 && r<DC_SIZE_N && dc_zoom!=DC_SIZE_Z[r]){dc_zoom=DC_SIZE_Z[r];pic_save("dmc_zoom",dc_zoom);}
+            if(r>=0 && r<DC_SIZE_N && dc_zoom!=DC_SIZE_Z[r]){dc_zoom=DC_SIZE_Z[r];s_dmc_zoom=dc_zoom;pic_save("dmc_zoom",dc_zoom);}
             break;
         }
         case DC_OPT_LCD:dc_lcd=!dc_lcd;pic_save("dmc_lcd",dc_lcd);dc_colours();break;

@@ -285,6 +285,7 @@ static PencFeedback s_penc_fx;
  * CL_AUDIO_FILTERED, CL_AUDIO_ENHANCED (classic_audio.h). Per game in NVS settings "au<fnv of file name>", default
  * PIEZO on ON/Meets and M!X, ENHANCED on other games. Menus return to ORIGINAL. */
 static volatile uint8_t s_audio_mode;
+static volatile int s_dmc_zoom = 4;   /* (2026-12-28) the Digimon picture's zoom (dc_zoom), for the SIZE SMALL layout */
 static volatile bool s_dmc_active;  /* (Rurounik R26) a Digimon Color / Pendulum Color game: GPCE4 owns its CPU, so s_emu stays NULL */
 /* (Rurounik DigiNOW2.4) the DMC/PenC worker is paused throughout the Quick Menu. These hooks
  * only read the last complete panel image and the Digimon colour profile. */
@@ -1749,14 +1750,16 @@ static uint16_t border_ink(uint16_t bg)
 #define GCLK_VH 8
 /* (2026-12-28, player: at SIZE SMALL the clock and battery sat in the screen's top corners, far from the game and
  * under some cases' bezels) SIZE SMALL: both come down to just above the picture, in line with the status bars. */
-static bool small_lay(void) { return !s_dmc_active && s_size_q == 8; }
+static bool small_lay(void) { return s_dmc_active ? s_dmc_zoom == 3 : s_size_q == 8; }   /* (Digimon: SMALL = 3X) */
+static int lay_ax(void) { return s_dmc_active ? (SCR_W - 96 * s_dmc_zoom) / 2 : s_ax; }   /* the picture's left / top edge */
+static int lay_area(void) { return s_dmc_active ? 96 * s_dmc_zoom : s_area; }          /* (the Digimon picture is 96 pixels) */
 /* (2026-12-28, owner's pick, layout C; then moved in) SIZE SMALL: clock and battery at 2x in one row above the picture,
  * clock in line with its left edge, battery with its right edge */
 static int gclk_sc(void) { return small_lay() ? 2 : 3; }
-static int gclk_gx(void) { return small_lay() ? s_ax - 2 : GCLK_X; }             /* (text starts 1 clock pixel in: in line with the picture's left edge) */
-static int gclk_gy(void) { return small_lay() ? ((s_ax - 8 - GCLK_VH * 2) & ~1) : GCLK_Y; }
+static int gclk_gx(void) { return small_lay() ? lay_ax() - 2 : GCLK_X; }             /* (text starts 1 clock pixel in: in line with the picture's left edge) */
+static int gclk_gy(void) { return small_lay() ? ((lay_ax() - 8 - GCLK_VH * 2) & ~1) : GCLK_Y; }
 static int bat_gy(void) { return small_lay() ? gclk_gy() - 4 : BAT_Y; }
-static int bat_gright(void) { return s_ax + s_area + 2; }                      /* (the icon ends 1 pixel in: in line with the picture's right edge) */
+static int bat_gright(void) { return lay_ax() + lay_area() + 2; }                      /* (the icon ends 1 pixel in: in line with the picture's right edge) */
 static void battery_draw(void)                    /* in game, from the display task */
 {
     if (s_bat_pct == -2 || !battery_shown() || (!s_dmc_active && s_size_q > 12)) return;
