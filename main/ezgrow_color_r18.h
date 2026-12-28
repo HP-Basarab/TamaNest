@@ -55,6 +55,9 @@ static const R18GrowProfile R18_GROW_PROFILES[] = {
       0x024f6310u, 0x4f3cu, 0x0240b994u, 0x4f, 0x96ca5a1du, { 0, 60, 2940, 0 }, 3 },
     /* R40: fw_tg13_jp_v43_2009_10_03_iD.bin */
     { 0xc907fau, 0x6a94b958u, 0x841b4u, 0x8406eu, 0x841d2u, 0xc908b4u, 0x4fccu, 0xc079c6u, 0x9u, 0x9e0352d3u, { 0, 60, 1500, 2940 }, 4 },
+    /* TamaNest 2026-12-28: the English iD (fan translation): only text pointers changed in blocks 0 and 9, code and RAM
+     * places as the Japanese iD (checked byte by byte around the return addresses) */
+    { 0xc907fau, 0x6b2e1563u, 0x841b4u, 0x8406eu, 0x841d2u, 0xc908b4u, 0x4fccu, 0xc079c6u, 0x9u, 0xfd6c81dcu, { 0, 60, 1500, 2940 }, 4 },
     /* R40: fw_tg13_jp_v48_2010_09_17_iD_Lovely_Melody.bin */
     { 0xc939eau, 0xe85a95ddu, 0x841b4u, 0x8406eu, 0x841d2u, 0xc93aa4u, 0x4fccu, 0xc07c1au, 0x9u, 0x89cdb768u, { 0, 60, 1500, 2940 }, 4 },
     /* R40: fw_tg13_jp_v43_2010_02_25_iD.bin */

@@ -454,6 +454,7 @@ static volatile bool s_chime_req;                  /* play the Tamagotchi "selec
 #define IC_DIGI "\xa3"      /* CLASSIC DIGIMON: a baby blob with two tufts (2026-12-22, our own drawing, B2) */
 #define IC_CDIGI "\xa4"     /* COLOUR DIGIMON: a little d-pet device (2026-12-22, our own drawing) */
 #define IC_OTHER "\xa5"     /* CLASSIC OTHER: four squares (2026-12-22) */
+#define IC_MISTAKE "\xa6"   /* care mistakes in the border: a squiggle (2026-12-28, Discord request) */
 #define IC_NFC "\x95"        /* quick menu > GAME > BUMP (4U / 4U+): contactless waves (2026-12-19) */
 #define IC_MOON "\x94"       /* SETTINGS > MENUS > DARK MODE: a crescent moon (2026-12-18) */
 #define IC_CHILD "\x93"      /* a setting that belongs to the one above (INTENSITY under LCD EFFECT): a down-right arrow (2026-12-15) */
@@ -989,7 +990,7 @@ static int s_clip_l = 0, s_clip_r = VL;           /* text is drawn only in these
 static void vlcd_text(int x, int y, const char *s, uint8_t c)
 {
     /* little icons for menu items (8x8), as control characters - see the IC_ names (2026-11-22) */
-    static const uint8_t ICONS[68][8] = {
+    static const uint8_t ICONS[69][8] = {
         { 0x18, 0x7E, 0x66, 0xC3, 0xC3, 0x66, 0x7E, 0x18 },   /* \x01 cog: ring with teeth, round hole */
         { 0x3C, 0x7E, 0xC3, 0xC3, 0xC3, 0xFF, 0x5A, 0x3C },   /* \x02 COLOUR TMGC: solid egg with a screen and two buttons (owner's pick E1, 2026-12-22) */
         { 0x18, 0x42, 0x3C, 0xBD, 0xBD, 0x3C, 0x42, 0x18 },   /* \x03 brightness: sun */
@@ -1058,11 +1059,12 @@ static void vlcd_text(int x, int y, const char *s, uint8_t c)
         { 0x24, 0x7E, 0xFF, 0xBD, 0xFF, 0xFF, 0x7E, 0x00 },   /* \xa3 CLASSIC DIGIMON: baby blob with two tufts (owner's pick B2, 2026-12-22) */
         { 0x7E, 0xFD, 0xC7, 0xC5, 0xC7, 0xFD, 0x7E, 0x00 },   /* \xa4 COLOUR DIGIMON: a d-pet, screen left, three buttons right (owner's pick, P1 moved) */
         { 0xEE, 0xEE, 0xEE, 0x00, 0xEE, 0xEE, 0xEE, 0x00 },   /* \xa5 CLASSIC OTHER: four squares (2026-12-22, O2) */
+        { 0x7F, 0x80, 0x7E, 0x02, 0x3C, 0x20, 0x1C, 0x04 },   /* \xa6 MISTAKES: a squiggle, narrowing loops (2026-12-28, our own drawing) */
     };
     for (; *s; s++, x += 8) {
         unsigned ch = (unsigned char)*s;
         const uint8_t *g;
-        int ic = ch >= 1 && ch < 10 ? (int)ch - 1 : ch >= 11 && ch < 13 ? (int)ch - 2 : ch >= 14 && ch < 32 ? (int)ch - 3 : ch == 127 ? 29 : ch == 128 ? 30 : ch == 129 ? 31 : ch == 130 ? 32 : ch == 131 ? 33 : ch == 132 ? 34 : ch == 133 ? 35 : ch >= 134 && ch <= 165 ? (int)ch - 98 : -1;   /* (extend the end when an icon is added) */
+        int ic = ch >= 1 && ch < 10 ? (int)ch - 1 : ch >= 11 && ch < 13 ? (int)ch - 2 : ch >= 14 && ch < 32 ? (int)ch - 3 : ch == 127 ? 29 : ch == 128 ? 30 : ch == 129 ? 31 : ch == 130 ? 32 : ch == 131 ? 33 : ch == 132 ? 34 : ch == 133 ? 35 : ch >= 134 && ch <= 166 ? (int)ch - 98 : -1;   /* (extend the end when an icon is added) */
         if (ic >= 0 && ic < (int)(sizeof ICONS / sizeof ICONS[0])) g = ICONS[ic];
         else { if (ch < 32 || ch > 127) ch = '?'; g = font_menu[ch - 32]; }
         for (int r = 0; r < 8; r++)
@@ -1701,7 +1703,7 @@ static bool s_bat_only;                            /* BATTERY % (2026-12-22, own
 /* BORDER TEXT (2026-12-20, player request): the border clock and battery outline are printed in a darker shade of the
  * shell, hard to read on a dark shell colour or picture. AUTO = light ink when the shell (or the picture's average)
  * is dark; DARK / LIGHT force one. NVS settings/bordink. */
-static int s_border_ink;                           /* 0 AUTO, 1 DARK, 2 LIGHT */
+static int s_border_ink;                           /* 0 AUTO, 1 DARK, 2 LIGHT, 3 WHITE (2026-12-28, player: light was still hard to read on some pictures) */
 static uint16_t border_ink(uint16_t bg)
 {
     const int r = (bg >> 11) & 31, g = (bg >> 5) & 63, b = bg & 31;
@@ -1709,6 +1711,7 @@ static uint16_t border_ink(uint16_t bg)
     const uint16_t lt = (uint16_t)(((r + (31 - r) * 11 / 16) << 11) | ((g + (63 - g) * 11 / 16) << 5) | (b + (31 - b) * 11 / 16));
     if (s_border_ink == 1) return dk;
     if (s_border_ink == 2) return lt;
+    if (s_border_ink == 3) return 0xFFFF;
     /* AUTO: the ink with the higher contrast ratio against the shell ((L1 + 0.05) / (L2 + 0.05), L = linear brightness):
      * the pastel default shells keep the dark ink, mid and dark shells (e.g. SLATE) get the light one */
     #define BI_L(c) ({ const float _y = ((((c) >> 11) & 31) * 255.0f / 31 * 0.299f + (((c) >> 5) & 63) * 255.0f / 63 * 0.587f + \
@@ -1718,6 +1721,14 @@ static uint16_t border_ink(uint16_t bg)
     return (ll + 0.05f) / (lb + 0.05f) >= 0.9f * (lb + 0.05f) / (ld + 0.05f) ? lt : dk;   /* (near-ties: light - the owner found SLATE hard to read) */
 }
 #define BAT_PW 64                                 /* with the percentage: the area grows to the left (icon stays put) */
+#define GCLK_X (CLK_VX * 3 - 3)                  /* 36 on the AMOLED 2.16 */
+#define GCLK_Y 12
+#define GCLK_VW 56
+#define GCLK_VH 8
+/* (2026-12-28, player: at SIZE SMALL the clock and battery sat in the screen's top corners, far from the game and
+ * under some cases' bezels) SIZE SMALL: both come down to just above the picture, in line with the status bars. */
+static int gclk_gy(void) { return !s_dmc_active && s_size_q == 8 ? ((s_ax - 10 - GCLK_VH * 3) & ~1) : GCLK_Y; }
+static int bat_gy(void) { return gclk_gy() - (GCLK_Y - BAT_Y); }
 static void battery_draw(void)                    /* in game, from the display task */
 {
     if (s_bat_pct == -2 || !battery_shown() || (!s_dmc_active && s_size_q > 12)) return;
@@ -1765,11 +1776,11 @@ static void battery_draw(void)                    /* in game, from the display t
             for (int x = 0; x < W; x++) {
                 uint8_t i = px[y / 3][x / 3];
                 uint16_t c = col[i];
-                if (!i && s_shell_pic) c = shell_at(X0 + x, BAT_Y + y);   /* on the shell picture */
-                if (i || s_bezel_col) c = lcd_fx_px(c, X0 + x, BAT_Y + y);   /* (no shell: true black stays black) */
+                if (!i && s_shell_pic) c = shell_at(X0 + x, bat_gy() + y);   /* on the shell picture */
+                if (i || s_bezel_col) c = lcd_fx_px(c, X0 + x, bat_gy() + y);   /* (no shell: true black stays black) */
                 *o++ = (uint16_t)((c >> 8) | (c << 8));
             }
-        esp_lv_adapter_dummy_draw_blit(s_disp, X0, BAT_Y + y0, X0 + W, BAT_Y + y0 + n, s_strip, true);
+        esp_lv_adapter_dummy_draw_blit(s_disp, X0, bat_gy() + y0, X0 + W, bat_gy() + y0 + n, s_strip, true);
     }
 }
 
@@ -1871,10 +1882,6 @@ extern esp_lcd_panel_io_handle_t bsp_display_get_io(void);
  * no software way to sync to the panel refresh; LCD_TE goes only to test pad TP3.) */
 /* In-game clock: the menu clock's look and place (virtual LCD 13,4 = panel 39,12), drawn on the shell in
  * the battery outline's darker shade, with the LCD grid. Region panel x 36..204, y 12..36. */
-#define GCLK_X (CLK_VX * 3 - 3)                  /* 36 on the AMOLED 2.16 */
-#define GCLK_Y 12
-#define GCLK_VW 56
-#define GCLK_VH 8
 static void game_clock_draw(void)
 {
     if (!s_dmc_active && s_size_q > 12) return;                     /* bigger sizes: no border */
@@ -1900,13 +1907,13 @@ static void game_clock_draw(void)
     for (int y = 0; y < GCLK_VH * 3; y++)
         for (int x = 0; x < GCLK_VW * 3; x++) {
             uint16_t c = bg;                       /* (no shell: true black like the rest of the border - the LCD colours lift black) */
-            if (s_shell_pic) c = shell_at(GCLK_X + x, GCLK_Y + y);
+            if (s_shell_pic) c = shell_at(GCLK_X + x, gclk_gy() + y);
             const bool on = s_vlcd[(y / 3) * VL + x / 3];
             if (on) c = ink;
-            if (on || bg) c = lcd_fx_px(c, GCLK_X + x, GCLK_Y + y);
+            if (on || bg) c = lcd_fx_px(c, GCLK_X + x, gclk_gy() + y);
             *o++ = (uint16_t)((c >> 8) | (c << 8));
         }
-    esp_lv_adapter_dummy_draw_blit(s_disp, GCLK_X, GCLK_Y, GCLK_X + GCLK_VW * 3, GCLK_Y + GCLK_VH * 3, s_strip, true);
+    esp_lv_adapter_dummy_draw_blit(s_disp, GCLK_X, gclk_gy(), GCLK_X + GCLK_VW * 3, gclk_gy() + GCLK_VH * 3, s_strip, true);
 }
 
 /* Text in the border (2026-12-26): drawn in s_vlcd rows vrow..vrow+7 (vw menu pixels wide; the clock uses rows 0..7),
@@ -1966,7 +1973,7 @@ static void mistakes_draw(bool here)               /* display task */
     if (!show && !shown) return;                   /* (nothing there to clear) */
     shown = show;
     char t[16] = "";
-    if (show) snprintf(t, sizeof t, "MISTAKES %d", s_bar_cm > 99 ? 99 : s_bar_cm);
+    if (show) snprintf(t, sizeof t, IC_MISTAKE " %d", s_bar_cm > 99 ? 99 : s_bar_cm);   /* (2026-12-28, Discord: the squiggle, not the word) */
     if (s_size_q == 8) border_text((SCR_W - MIST_VW * 2) / 2, s_ax + s_area + 10, 40, MIST_VW, 2, t, 2);
     else border_text((SCR_W - MIST_VW * 3) / 2, SCR_H - GCLK_Y - GCLK_VH * 3, 40, MIST_VW, 3, t, 2);   /* (vlcd rows 40..47: 16..23 met the battery's 10..17) */
 }
@@ -1987,8 +1994,9 @@ static void petline_draw(bool here)                /* display task */
 /* Status bars (Plus Color, 2026-11-19). Left border: rice bowls cut from the game's status screen (2x), one
  * per hunger point (DSTRAM 0x84125) incl. overfed ones, at least 4 slots (empty ones faded). Right border:
  * the game's happiness gauge (navy box, white inside, pink fill; DSTRAM 0x8412c, 0..10) standing upright. */
-#define BARS_Y GAME_Y
-#define BARS_H (GRAM_H * GAME_SCALE)
+#define BARS_HMAX (GRAM_H * GAME_SCALE)         /* (buffers: the tallest column) */
+#define BARS_Y (s_size_q == 8 ? s_ax : GAME_Y)   /* (2026-12-28) SIZE SMALL: the columns as tall as the picture, so the */
+#define BARS_H (s_size_q == 8 ? s_area : BARS_HMAX)   /* clock and battery fit above them */
 #define BOWLS_X (s_size_q == 8 ? s_ax - 10 - BOWLS_W : 3)   /* (2026-12-21: x 3..44, wide enough for 3x food: 14 game pixels = 42;
                                                          * SMALL (2026-12-26, owner): pulled in next to the game) */
 #define BOWLS_W 42
@@ -2143,9 +2151,9 @@ static void bars_draw(void)                        /* display task */
                                                         * maximum: 19 after candies and toys; its box looks full there), Plus Color 0..10 */
     const FoodRom *fr = (s_food_game && s_food.n) ? &s_food : NULL;   /* the game's own icons */
     const bool here = s_bars_shown_loc != 1;   /* hidden while away (switched with the screen change, see display_task) */
-    if (!s_bars_buf) s_bars_buf = heap_caps_malloc(BOWLS_W * BARS_H * 2, MALLOC_CAP_SPIRAM);
+    if (!s_bars_buf) s_bars_buf = heap_caps_malloc(BOWLS_W * BARS_HMAX * 2, MALLOC_CAP_SPIRAM);
     if (!s_bars_buf) return;
-    if (!s_bars_tag) s_bars_tag = heap_caps_malloc(BOWLS_W * BARS_H, MALLOC_CAP_SPIRAM);
+    if (!s_bars_tag) s_bars_tag = heap_caps_malloc(BOWLS_W * BARS_HMAX, MALLOC_CAP_SPIRAM);
     if (s_bars_tag) memset(s_bars_tag, 0, BOWLS_W * BARS_H);
     const bool fx = colour_fx_on() && s_col_lut;
     const uint16_t bg = s_bezel_col, bgp = bg ? bars_px(bg, fx) : 0;   /* no shell: true black, as the border */
@@ -10841,7 +10849,7 @@ static void brightness_load_apply(void)
         if (nvs_get_i32(nvs, "batshow", &v) == ESP_OK) s_battery_on = v != 0;
         if (nvs_get_i32(nvs, "batpct", &v) == ESP_OK) s_bat_pct_on = v != 0;
         if (nvs_get_i32(nvs, "batonly", &v) == ESP_OK) s_bat_only = v != 0;
-        if (nvs_get_i32(nvs, "bordink", &v) == ESP_OK && v >= 0 && v <= 2) s_border_ink = (int)v;
+        if (nvs_get_i32(nvs, "bordink", &v) == ESP_OK && v >= 0 && v <= 3) s_border_ink = (int)v;
         if (nvs_get_i32(nvs, "bordfx", &v) == ESP_OK) s_border_fx = v != 0;
         if (nvs_get_i32(nvs, "foodrom", &v) == ESP_OK) s_food_game = v != 0;
         if (nvs_get_i32(nvs, "mistakes", &v) == ESP_OK) s_mistakes_on = v != 0;
@@ -15670,7 +15678,7 @@ static void border_menu(void)
     int sel = 0;
     while (1) {
         static EXT_RAM_BSS_ATTR char gc[24], sh[24], cs[24], bt[24], sb[24], bi[24], k1[24], k2[24], k3[24];   /* (static: kept off the menu task's stack) */
-        static const char *const BI[3] = { "AUTO", "DARK", "LIGHT" };
+        static const char *const BI[4] = { "AUTO", "DARK", "LIGHT", "WHITE" };
         list_item(sh, sizeof sh, IC_SHELL " SHELL COLOURS", ">");
         list_item(cs, sizeof cs, IC_PICSHELL " CUSTOM SHELLS", ">");   /* (every game since 2026-12-24, the classic toys too) */
         list_item(k1, sizeof k1, IC_PICSHELL " SKIN SHELL", s_skin_off & 1 ? "OFF" : "ON");   /* (classics with a skin: which parts */
@@ -15707,7 +15715,7 @@ static void border_menu(void)
         else if (id[r] == 4) { s_title_right = "THIS GAME"; custom_shell_pick(); s_title_right = NULL; }
         else if (id[r] == 1) bars_toggle();
         else if (id[r] == 2) game_clock_toggle();
-        else if (id[r] == 5) { s_border_ink = (s_border_ink + 1) % 3; game_flag_save("bi", s_border_ink); }   /* (redrawn when the menu closes) */
+        else if (id[r] == 5) { s_border_ink = (s_border_ink + 1) % 4; game_flag_save("bi", s_border_ink); }   /* (redrawn when the menu closes) */
         else if (id[r] == 6) { s_food_game = !s_food_game; game_flag_save("fr", s_food_game); s_bars_redraw = true; }
         else if (id[r] == 10) { s_mistakes_on = !s_mistakes_on; game_flag_save("mi", s_mistakes_on); s_bars_redraw = true; }
         else if (id[r] == 11) { s_petline_on = !s_petline_on; game_flag_save("pl", s_petline_on); s_petline_name[0] = s_petline_age[0] = 0; s_bars_redraw = true; }

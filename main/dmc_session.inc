@@ -642,7 +642,13 @@ static void dc_bars(void)
      * transparent cells and when the pet is absent. */
     static const uint8_t heart[]={0x66,0xff,0xff,0xff,0x7e,0x3c,0x18,0};
     for(int side=0;side<2;side++){
-        const int x0=side ? SCR_W-36 : 12,y0=SCR_H/2-64;
+        /* (2026-12-28, owner: at the smaller zooms the hearts stayed at the screen edges) next to the picture,
+         * 10 px from it, never closer than 12 px to the screen edge */
+        const int lo=(SCR_W-DMC_WIDTH*dc_zoom)/2;
+        int x0=side ? SCR_W-lo+10 : lo-10-24;
+        if(x0<12)x0=12;
+        if(x0>SCR_W-36)x0=SCR_W-36;
+        const int y0=SCR_H/2-64;
         const int level=(v>>(4*side))&7;
         for(int y=0;y<128;y++)for(int x=0;x<24;x++){
             int row=(y%32-4),col=x/3;
