@@ -787,6 +787,11 @@ static void dc_sb_update(int64_t now)            /* session loop: touches on the
             s_shotbar_state = shot_save(name, sizeof name) ? 3 : 4;
             dc_sb_until = esp_timer_get_time() + 1500000;
             dc_sb_draw();
+        } else if (row && px >= SB_XG - SB_GAP * 3 / 2 && px < SB_XG + SB_GW * 3 + SB_GAP * 3 / 2) {
+            if (!s_gif_rec && !s_gif_busy && !s_gif_done) {   /* (2026-12-28) GIF: record now, for the GIF LENGTH */
+                if (!gif_begin(0)) s_gif_show = -3;
+                dc_sb_draw();
+            }
         } else if (row && px >= SB_X1 - SB_GAP * 3 / 2 && px < SB_X1 + SB_XW * 3 + 16) {
             s_shotbar_state = 2; dc_sb_draw();
             vTaskDelay(pdMS_TO_TICKS(120));
@@ -1172,12 +1177,14 @@ static bool dc_menu(Dmc *d, const char *save)
         list_item(pic, sizeof pic, IC_SCREEN " PICTURE", ">");
         list_item(shell, sizeof shell, IC_SHELL " SHELL", ">");   /* (2026-12-28: as the other games; at FULL the shell is hidden) */
         list_item(game, sizeof game, IC_EXTRAS " GAME", ">");
+        char gl[24]; list_item(gl, sizeof gl, IC_CHILD " GIF LENGTH", s_gif_sec == 3 ? "3S" : s_gif_sec == 10 ? "10S" : "5S");
         const char *items[] = { light, volume, pic, shell, game, dc_sb_possible() ? IC_CAMERA " SCREENSHOT" : IC_CAMERA " SCREENSHOT IN 3S",
+            dc_sb_possible() ? gl : IC_CAMERA " RECORD GIF",   /* (2026-12-28: as the other games) */
             IC_QUIT " SAVE & QUIT",
             off_armed ? IC_POWER " SAVE+OFF: B AGAIN" : IC_POWER " SAVE & POWER OFF",
             restart_armed ? IC_RESTART " RESTART: B AGAIN" : IC_RESTART " RESTART ROM",
             export_armed ? IC_EXPORT " EXPORT: B AGAIN" : IC_EXPORT " EXPORT SAVE" };
-        enum { D_LIGHT, D_SOUND, D_PIC, D_SHELL, D_GAME, D_SHOT, D_QUIT, D_OFF, D_RESTART, D_EXPORT };
+        enum { D_LIGHT, D_SOUND, D_PIC, D_SHELL, D_GAME, D_SHOT, D_GIF, D_QUIT, D_OFF, D_RESTART, D_EXPORT };
         s_list_sep = D_QUIT;
         int r = run_list(IC_QUICK " QUICK MENU", items, sizeof items / sizeof items[0], sel);
         s_list_sep = -1;
@@ -1194,6 +1201,11 @@ static bool dc_menu(Dmc *d, const char *save)
         else if (r == D_SHOT) {
             if (dc_sb_possible()) { if (!dc_sb_on) touch_enable(true); dc_sb_on = true; s_shotbar_state = 0; dc_sb_until = 0; return false; }   /* (drawn with the border) */
             s_shot_show = 0; s_shot_at = esp_timer_get_time() + 3000000; return false;
+        }
+        else if (r == D_GIF) {
+            if (dc_sb_possible()) { gif_len_step(); continue; }   /* (the bar's GIF box records; this sets how long) */
+            if (s_gif_busy || s_gif_rec) continue;   /* (a clip is still being recorded or saved) */
+            if (gif_menu()) return false;            /* back to the game, recording */
         }
         else if (r == D_RESTART) {
             if (!restart_armed) { restart_armed = true; continue; }
@@ -1355,6 +1367,12 @@ static void dmc_session(const char *filename)
         bool changed=battery_update();
         if(!force && !s_lcd_off_shown)dc_overlay(now,changed);
         dc_sb_update(now);
+        /* RECORD GIF (2026-12-28: Digimon too): frames from the picture as sent (rate-limited inside), countdown,
+         * saving; the clock and the bar show its state */
+        if (s_gif_rec && !s_lcd_off_shown) gif_capture();
+        gif_loop_step(now);
+        if (s_clock_redraw) { s_clock_redraw = false; if (!s_lcd_off_shown && dc_zoom < 5) game_clock_draw(); }
+        if (s_shotbar_redraw) { s_shotbar_redraw = false; if (dc_sb_on && !s_lcd_off_shown) dc_sb_draw(); }
         if (s_bat_pct > 8 || s_bat_chg) s_low_ack = false;
         if (s_bat_pct >= 0 && s_bat_pct <= LOW_BAT_PCT && !s_bat_chg && !s_low_ack) {
             if (!low) low = now;
@@ -1443,6 +1461,7 @@ static void dmc_session(const char *filename)
     key_irq(false);
     if (dc_sb_on) { dc_sb_on = false; s_shotbar_state = 0; touch_enable(false); }
     shotbar_free();
+    gif_game_end();                                /* (2026-12-28: a clip still recording is saved) */
     pm_hold(s_pm_ui,true);
     while (dc_state() != DC_DONE && dc_state() != DC_FAULT) vTaskDelay(1);
     s_emu_running = false;

@@ -2789,7 +2789,8 @@ static bool shotbar_possible(void)
 #if CONFIG_TAMANEST_BOARD_LCD154
     return false;                                  /* (1.54: keys only, the touch chip stays off) */
 #else
-    return !s_touch_game && !(s_cls && cls_pad_count());
+    return !(s_cls && cls_pad_count());          /* (2026-12-28: touch classics too - the bar takes the touches on it, touch_game;
+                                                    * Yasashii's own buttons sit where the bar would) */
 #endif
 }
 static void shotbar_box(int bx, int w, bool pressed, const char *icon, const char *text)   /* into s_sb_buf at bx */
@@ -9467,7 +9468,7 @@ static void shotbar_close(const char *why)
 {
     if (!s_shotbar_on) return;
     s_shotbar_on = false; s_shotbar_state = 0;
-    touch_enable(false);
+    if (!s_touch_game) touch_enable(false);       /* (a touch classic keeps its touch) */
     s_sb_over = false; s_show_all = true;          /* (review 2026-12-22: also when the game's screen is off - the display
                                                      * task skips the bar then, and the wake redraw brought it back) */
     s_shotbar_redraw = true; if (s_present_req) xSemaphoreGive(s_present_req);
@@ -9503,11 +9504,19 @@ static void shotbar_update(int64_t now)            /* game loop: touches on the 
     }
     was_down = down;
 }
+/* a touch for the game (classics): false while the finger is on the open screenshot bar (with the bar's extra room) */
+static bool touch_game(int *px, int *py)
+{
+    if (!touch_panel(px, py)) return false;
+    if (!s_shotbar_on) return true;
+    const int y0 = sb_y();
+    return !(*py >= y0 - 24 && *py < y0 + SB_H * 3 + 24 && *px >= SB_X0 - 12 && *px < SB_X0 + SB_W + 16);
+}
 static void pad_update(int64_t now, uint8_t keys)
 {
     uint8_t down = 0;
     int px, py;
-    if (s_touch_game && s_cls_scr_on && touch_panel(&px, &py)) {
+    if (s_touch_game && s_cls_scr_on && touch_game(&px, &py)) {
         const int k = pad_hit(px, py);
         if (k >= 0) { down |= (uint8_t)(1u << k); s_pad_cur = -1; }   /* touching: no cursor needed */
     }
@@ -9583,7 +9592,7 @@ static void game_loop_run(void)
         if (s_shotbar_req) {                          /* SCREENSHOT BUTTON chosen in the quick menu */
             s_shotbar_req = false;
             if (shotbar_possible() && game_scr_on()) {
-                if (!s_shotbar_on) touch_enable(true);
+                if (!s_shotbar_on && !s_touch_game) touch_enable(true);
                 s_shotbar_state = 0; s_shotbar_on = true; s_shotbar_redraw = true; xSemaphoreGive(s_present_req);
                 ESP_LOGI(TAG, "Screenshot button on");
             }
@@ -9594,7 +9603,7 @@ static void game_loop_run(void)
             static int64_t dt_next; int px, py; uint8_t t = 0;
             if (now >= dt_next) {
                 dt_next = now + 12000;
-                if (touch_panel(&px, &py)) t = px < SCR_W / 2 ? 16 : 32;
+                if (touch_game(&px, &py)) t = px < SCR_W / 2 ? 16 : 32;
                 if (t != s_dt_touch) { s_dt_touch = t; if (t) ESP_LOGI(TAG, "D-Tector: %s", t == 16 ? "light sensor" : "trigger"); }
             }
         }
@@ -9606,7 +9615,7 @@ static void game_loop_run(void)
             if (now >= dp_next) {
                 dp_next = now + 10000;
                 int px = 0, py = 0;
-                const bool down = s_cls_scr_on && touch_panel(&px, &py);
+                const bool down = s_cls_scr_on && touch_game(&px, &py);
                 const int x = px / 2, y = py / 2;
                 const uint32_t win = cls_dp_card_window();
                 const uint32_t dur = dp_swipe_tick(&sw, win, down, x, y, now);
@@ -9622,7 +9631,7 @@ static void game_loop_run(void)
             if (now >= pm_next) {
                 pm_next = now + 8000;
                 int px = 0, py = 0; uint8_t t = 0;
-                if (s_cls_scr_on && touch_panel(&px, &py) && px >= 0 && px < SCR_W && py >= 0 && py < SCR_H) {
+                if (s_cls_scr_on && touch_game(&px, &py) && px >= 0 && px < SCR_W && py >= 0 && py < SCR_H) {
                     int d = px; t = CLS_PM_LEFT;
                     if (SCR_W - 1 - px < d) { d = SCR_W - 1 - px; t = CLS_PM_RIGHT; }
                     if (py < d) { d = py; t = CLS_PM_UP; }
@@ -9636,7 +9645,7 @@ static void game_loop_run(void)
             static int64_t fb_next; static bool fb_down;
             if (now >= fb_next) {
                 fb_next = now + 12000;
-                int px, py; const bool down = touch_panel(&px, &py);
+                int px, py; const bool down = touch_game(&px, &py);
                 int ev; const int st = cls_bump(&ev);
                 if (fb_down && !down && st == 1) { cls_tap(); ESP_LOGI(TAG, "Friends Bump: tap"); }
                 fb_down = down;
@@ -9649,7 +9658,7 @@ static void game_loop_run(void)
             static int64_t dm_next; static bool dm_armed;
             if (now >= dm_next) {
                 dm_next = now + 12000;
-                int px, py; const bool down = s_cls_scr_on && touch_panel(&px, &py);
+                int px, py; const bool down = s_cls_scr_on && touch_game(&px, &py);
                 const int st = cls_dm_status();
                 if (st != 1) dm_armed = false;
                 else if (!down) dm_armed = true;
