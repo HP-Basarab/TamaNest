@@ -3790,8 +3790,8 @@ static uint8_t keys_poll(void)
 #define AUDIO_RATE        32000        /* (2026-12-03: 16000 -> 32000: the On's buzzer has strong sound up to ~8.5 kHz) */
 #define AUDIO_CHUNK       256          /* samples per write, 8 ms */
 #define AUDIO_LATENCY_MS  50
-#define AUDIO_LATENCY_T18_MS 32  /* R16: short, completed chimes */
-#define T18_NOTE_LOOK_MS     96  /* reserve while the first note is unfinished */
+#define AUDIO_LATENCY_T18_MS 160 /* (2026-12-28: back from R16's 32 to the 160 of 2026-12-03: a B room switch costs ~1.1 s of work per game second, and 32 ms stretched its chime) */
+#define T18_NOTE_LOOK_MS     160 /* reserve while the first note is unfinished (R16: 96) */
 static volatile uint32_t t18_audio_starved, t18_audio_full;
 #define COLOUR_NOTE_LOOK_MS 100
 #define COLOUR_LATENCY_MS   100
