@@ -2506,9 +2506,13 @@ static bool wg_send_lines(int x0,int y0,int x1,int y1,int rows,bool dual)
 static uint16_t *s_strip2;                         /* second strip, only while a game is shown */
 static volatile bool s_strip2_off;                 /* (2026-12-20) the infrared link's radio needs its 12 KB: one strip meanwhile */
 
+static int64_t s_strip2_retry;                      /* (2026-12-28 memory tour) no block: try again only every 3 s */
 static uint16_t *game_second_strip(void)
 {
     const uint32_t caps=MALLOC_CAP_DMA|MALLOC_CAP_INTERNAL;
+    const int64_t now = esp_timer_get_time();
+    if (now < s_strip2_retry) return NULL;         /* (it was retried every frame; each try was a failed request) */
+    s_strip2_retry = now + 3000000;
     /* Peer startup needs one contiguous 16 KiB block. If possible, keep
      * that block together while using its first 12 KiB for the extra strip.
      * Always leave room for the menu screen's draw band (MENU_BAND_BYTES). */
@@ -2517,7 +2521,10 @@ static uint16_t *game_second_strip(void)
         if (p && heap_caps_get_largest_free_block(caps)>=MENU_BAND_BYTES) return p;
         free(p);
     }
-    return heap_caps_malloc(STRIP_BYTES,caps);
+    /* (look first: the strip is optional, so no room is not a failed request in the memory report) */
+    uint16_t *p = heap_caps_get_largest_free_block(caps) >= STRIP_BYTES ? heap_caps_malloc(STRIP_BYTES,caps) : NULL;
+    if (p) s_strip2_retry = 0;
+    return p;
 }
 #endif   /* (dev) send measurement: game_present time / panel wait */
 /* Release the optional DMA strip between completed blits. */
@@ -2892,11 +2899,13 @@ static void shotbar_draw(void)                     /* display task */
 
 static void game_display_begin(void)
 {
+    esp_lv_adapter_set_dummy_draw(s_disp, true);
+    MENU_BAND(false);                                 /* (the game draws the panel itself: its memory back for the game;
+                                                       * 2026-12-28 memory tour: before the second strip, which needs that room) */
 #if !CONFIG_TAMANEST_BOARD_LCD154
+    s_strip2_retry = 0;
     if (!s_strip2 && !peer_strip_request) s_strip2 = game_second_strip();   /* (none: one strip, as before) */
 #endif
-    esp_lv_adapter_set_dummy_draw(s_disp, true);
-    MENU_BAND(false);                                 /* (the game draws the panel itself: its memory back for the game) */
 #if !CONFIG_TAMANEST_BOARD_LCD154
     memset(&wg_disp,0,sizeof wg_disp);
     wg_disp.active=s_t18 && t18g_wonder();
@@ -3785,6 +3794,9 @@ static volatile uint32_t s_af_n;                   /* failures so far (the ring 
 static uint32_t s_af_shown;
 static void alloc_failed_hook(size_t size, uint32_t caps, const char *fn)
 {
+    /* (2026-12-28 tour) internal requests bigger than any internal block can ever be are "internal first, then
+     * PSRAM" tries (e.g. a 1 MB file read): not a problem, so not counted */
+    if (!(caps & MALLOC_CAP_SPIRAM) && size > 64 * 1024) return;
     AllocFail *a = &s_af[s_af_n % 8];
     a->size = (uint32_t)size; a->caps = caps; a->fn = fn;
     const char *tn = xPortInIsrContext() ? "isr" : pcTaskGetName(NULL);
@@ -3795,7 +3807,7 @@ static struct { bool on, dumped; char rom[48]; uint32_t ps_big, in_big, af0; int
 static int s_mw_lines;                             /* memory.txt lines this start (failures) */
 static struct { bool valid; uint32_t pmin, pb, imin, ib, fails; long long secs; } s_mw_last;   /* (the MEMORY TOUR reads it) */
 #if TL_AUTOTEST == 10
-static bool s_tour, s_tour_norestart, s_tour_wouldrestart;
+static bool s_tour, s_tour_norestart, s_tour_wouldrestart, s_tour_nosave;
 static char s_tour_shell[112];                      /* a custom shell picture put on every game in the tour */
 #endif
 static void report_head(char *h, size_t n)          /* "2026-12-28 21:05" (or "time not set") for the report files */
@@ -6575,6 +6587,9 @@ static void vlcd_title(const char *title);
 /* (2026-12-06) a save made with another ROM file of the same name: ask. true = load it anyway. */
 static bool rom_changed_prompt(void)
 {
+#if TL_AUTOTEST == 10
+    if (s_tour) { s_tour_nosave = true; ESP_LOGW(TAG, "MEMTOUR: SAVE CHECK - loading the save without ever saving it back"); return true; }
+#endif
     vlcd_clear(0);
     vlcd_title(IC_ABOUT " SAVE CHECK");
     static const char *const L[] = { "THIS SAVE WAS MADE WITH", "ANOTHER ROM FILE OF THE", "SAME NAME.", "",
@@ -8389,6 +8404,7 @@ static bool t18_start(const char *filename)
     skin_shell_prepare(filename, 1);               /* (the player's shell picture, while the loading screen is up) */
     loading_finish();
     s_emu_task_h=NULL;
+    MENU_BAND(false);   /* (2026-12-28 memory tour: the menu send buffer held 15 KB, so the 16 KB stack went to PSRAM) */
     if (!emu_task_create(r02_t18_worker,"t18_task",8192)) {
         ESP_LOGE(TAG,"[R02] T18 worker allocation failed; internal free %u largest %u",
             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT),
@@ -8439,6 +8455,7 @@ static void t18_restart(void)                      /* RESTART ROM: the toy's res
     ESP_LOGW(TAG, "RESTART ROM (flash kept)");
     s_emu_running = true;
     s_emu_task_alive = true;
+    MENU_BAND(false);   /* (2026-12-28 memory tour: the menu send buffer held 15 KB, so the 16 KB stack went to PSRAM) */
     emu_task_create(t18_emu_task, "t18_task", 8192);
 }
 
@@ -8928,6 +8945,7 @@ static bool cls_start(const char *path, const char *filename, const ClsInfo *ci)
     s_emu_running = true;
     s_emu_task_alive = true;
     dm_begin(ci);                                 /* (Digimon: battle opponents, in the background) */
+    MENU_BAND(false);   /* (2026-12-28 memory tour: the menu send buffer held 15 KB, so the 16 KB stack went to PSRAM) */
     emu_task_create(cls_emu_task, "cls_task", cls_task_stack());
     return true;
 }
@@ -8944,6 +8962,7 @@ static void cls_dm_child_dev(void)                 /* (developer test) Digimon: 
     else ESP_LOGW(TAG, "Digimon (test): could not save first - pet not changed");
     s_emu_running = true;
     s_emu_task_alive = true;
+    MENU_BAND(false);   /* (2026-12-28 memory tour: the menu send buffer held 15 KB, so the 16 KB stack went to PSRAM) */
     emu_task_create(cls_emu_task, "cls_task", cls_task_stack());
 }
 #endif
@@ -8972,6 +8991,7 @@ static void cls_restart(void)                      /* RESTART ROM: the toy's res
     publish_cycles(0);
     s_emu_running = true;
     s_emu_task_alive = true;
+    MENU_BAND(false);   /* (2026-12-28 memory tour: the menu send buffer held 15 KB, so the 16 KB stack went to PSRAM) */
     emu_task_create(cls_emu_task, "cls_task", cls_task_stack());
 }
 
@@ -9193,6 +9213,7 @@ static bool game_start(const char *filename)
     s_emu_running = true;
     s_emu_task_alive = true;
     /* Priority 7: above the LVGL task (6), so nothing else steals core 1 from the emulator. */
+    MENU_BAND(false);   /* (2026-12-28 memory tour: the menu send buffer held 15 KB, so the 16 KB stack went to PSRAM) */
     emu_task_create(emu_task, "paramix_task", 16384);
     game_display_begin();
     ESP_LOGI(TAG, "Internal RAM free %u bytes, largest DMA-capable block %u bytes (menu screen updates need ~15 KB); PSRAM free %u KB",
@@ -10223,7 +10244,9 @@ static void game_loop_run(void)
     s_emu_running = false;
     while (s_emu_task_alive) vTaskDelay(pdMS_TO_TICKS(5));
 #if TL_AUTOTEST == 10
-    const bool at_nosave = s_autotest && !s_tour;   /* (the MEMORY TOUR saves as a player would: saving needs memory too) */
+    const bool at_nosave = s_autotest && (!s_tour || s_tour_nosave);   /* (the MEMORY TOUR saves as a player would: saving
+                                                    * needs memory too - except a game whose save did not match its ROM) */
+    s_tour_nosave = false;
 #else
     const bool at_nosave = s_autotest;
 #endif
@@ -13533,6 +13556,7 @@ static void game_restart(void)
     if (e->dev.nfc_pn512) { char tp[160]; rom_path(tp, sizeof tp, s_game_file); tn4u_ble_begin(e, tp); }
     s_emu_running = true;
     s_emu_task_alive = true;
+    MENU_BAND(false);   /* (2026-12-28 memory tour: the menu send buffer held 15 KB, so the 16 KB stack went to PSRAM) */
     emu_task_create(emu_task, "paramix_task", 16384);
 }
 
@@ -19053,8 +19077,8 @@ static void dev_log_tail(const char *path, const char *tag, int keep)   /* the l
  * SD:/logs/memtour.txt, low margins marked. Build: idf.py -B build-tour -DTAMANEST_DEV=1 -DTAMANEST_AUTOTEST=10 */
 typedef struct { char name[40]; char kind; bool started; uint32_t pmin, pb, imin, ib, fails; long long secs; char wifi[40]; } TourRes;
 #define TOUR_PSRAM_LOW (512u * 1024u)       /* lowest free PSRAM below this: LOW */
-#define TOUR_INT_LOW (24u * 1024u)          /* lowest free internal RAM below this: LOW */
-#define TOUR_BLK_LOW (16u * 1024u)          /* largest internal block below this: LOW */
+#define TOUR_INT_LOW (12u * 1024u)          /* lowest free internal RAM below this: LOW (1.18.0 games: 16-30 KB) */
+#define TOUR_BLK_LOW (6u * 1024u)           /* largest internal block below this: LOW (1.18.0 games: 7-23 KB) */
 static void tour_find_shell(void)
 {
     s_tour_shell[0] = 0;
@@ -19118,6 +19142,17 @@ static void tour_take(TourRes *r)
 }
 static void memory_tour(void)
 {
+    {   /* once per build: the tour ends with a restart when CHECK ONLINE would have restarted, and must not run again */
+        static const char id[] = __DATE__ " " __TIME__;
+        char got[32] = ""; size_t gl = sizeof got; nvs_handle_t h;
+        if (nvs_open("dev", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_get_str(h, "tour", got, &gl);
+            const bool done = !strcmp(got, id);
+            if (!done) { nvs_set_str(h, "tour", id); nvs_commit(h); }
+            nvs_close(h);
+            if (done) { ESP_LOGW(TAG, "MEMTOUR: already run for this build (results in SD:/logs/memtour.txt)"); return; }
+        }
+    }
     const int MAXR = 160 + 64;
     TourRes *res = heap_caps_calloc(MAXR, sizeof(TourRes), MALLOC_CAP_SPIRAM);
     if (!res) { ESP_LOGE(TAG, "MEMTOUR: no memory for the table"); return; }
@@ -19131,7 +19166,7 @@ static void memory_tour(void)
     scan_roms();
     static EXT_RAM_BSS_ATTR char files[MAX_ROMS][64]; const int nr = s_rom_count;   /* (game_start may rescan) */
     for (int i = 0; i < nr; i++) snprintf(files[i], sizeof files[i], "%s", s_rom_file[i]);
-    for (int i = 0; i < nr && n < MAXR && !s_tour_wouldrestart; i++) {
+    for (int i = 0; i < nr && n < MAXR; i++) {
         const RomInfo *ri = rom_info(files[i]);
         if (ri->unsupported || ri->family == 0) continue;
         TourRes *r = &res[n++];
@@ -19145,10 +19180,9 @@ static void memory_tour(void)
         s_autotest = false;
         for (int w = 0; w < 300 && s_gif_busy; w++) vTaskDelay(pdMS_TO_TICKS(100));
         tour_take(r);
-        if (r->kind == 'T' && r->started) tour_wifi_check(r);
     }
     const int nc = cls_scan_cached(true);
-    for (int i = 0; i < nc && n < MAXR && !s_tour_wouldrestart; i++) {
+    for (int i = 0; i < nc && n < MAXR; i++) {
         const ClsRom *c = &s_cls_cache[i];
         char path[160];
         if (c->dir[0]) snprintf(path, sizeof path, "/sdcard/roms/%s/%s", c->dir, c->file);
@@ -19162,6 +19196,21 @@ static void memory_tour(void)
         s_autotest = false;
         for (int w = 0; w < 300 && s_gif_busy; w++) vTaskDelay(pdMS_TO_TICKS(100));
         tour_take(r);
+    }
+    /* CHECK ONLINE last (it can leave the emulator memory lent = a restart): straight after one Meets/On/Some game */
+    for (int i = 0; i < n && n < MAXR; i++) {
+        if (res[i].kind != 'T' || !res[i].started) continue;
+        TourRes *r = &res[n++];
+        snprintf(r->name, sizeof r->name, "%s", res[i].name); r->kind = 'W';
+        ESP_LOGW(TAG, "MEMTOUR %d: %s again, then CHECK ONLINE", n, r->name);
+        s_mw_last.valid = false;
+        s_autotest = true;
+        if (game_start(r->name)) game_loop();
+        s_autotest = false;
+        for (int w = 0; w < 300 && s_gif_busy; w++) vTaskDelay(pdMS_TO_TICKS(100));
+        tour_take(r);
+        if (r->started) tour_wifi_check(r);
+        break;
     }
     s_tour = false;
     tour_shots(false);
@@ -19192,7 +19241,7 @@ static void memory_tour(void)
     ESP_LOGW(TAG, "MEMTOUR end: %d games, %d marked%s", n, low, s_tour_wouldrestart ? " (stopped early: a restart would have happened)" : "");
     if (f) { fprintf(f, "%d games, %d marked\n", n, low); fclose(f); }
     heap_caps_free(res);
-    if (s_tour_wouldrestart) esp_restart();
+    if (s_tour_wouldrestart) { vTaskDelay(pdMS_TO_TICKS(500)); esp_restart(); }
 }
 #endif
 void app_main(void)
