@@ -413,6 +413,10 @@ static void dc_display_load(void)
         nvs_get_i32(prefs,"dmc_strength",&strength);
         nvs_get_i32(prefs,"dmc_sat",&sat);
         nvs_get_i32(prefs,"dmc_lcd",&lcd);
+        /* (2026-12-28) this game's own choices (pic_save) */
+        const uint32_t g=rs_fnv((const uint8_t *)s_game_file,strlen(s_game_file));
+        pic_get(prefs,"dmc_zoom",g,&zoom); pic_get(prefs,"dmc_fx",g,&effect); pic_get(prefs,"dmc_strength",g,&strength);
+        pic_get(prefs,"dmc_sat",g,&sat); pic_get(prefs,"dmc_lcd",g,&lcd);
         nvs_close(prefs);
     }
     dc_zoom=zoom>=1 && zoom<=5 ? (int)zoom : 4;
@@ -422,7 +426,12 @@ static void dc_display_load(void)
     const bool old_fx=dc_zoom>1 && dc_effect!=FX_OFF;
     dc_sat=sat>=50 && sat<=200 && !(sat%10) ? (int)sat : old_fx ? s_colour : 100;
     dc_lcd=lcd==0 || lcd==1 ? lcd!=0 : old_fx && s_lcd_colours;
-    if(sat!=dc_sat)save_flag("dmc_sat",dc_sat);
+#if CONFIG_TAMANEST_BOARD_LCD154
+    if(dc_zoom<4)dc_zoom=4;                        /* (2026-12-28: the old 1X..3X sizes are gone: NORMAL) */
+#else
+    if(dc_zoom<3)dc_zoom=3;                        /* (2026-12-28: the old 1X / 2X sizes are gone: SMALL) */
+#endif
+    if(sat!=dc_sat)save_flag("dmc_sat",dc_sat);   /* (the one-time move of the old global choice) */
     if(lcd!=dc_lcd)save_flag("dmc_lcd",dc_lcd);
     dc_colours();
 }
@@ -440,16 +449,52 @@ static void dc_saturation_edit(void)
     const int chosen=level_edit_preview(IC_SATUR " SATURATION",levels,16,was,dc_sat_set,
                                         dc_has_frame ? dc_sat_preview : NULL);
     dc_sat_set(chosen<0 ? was : chosen);
-    if(dc_sat!=was)save_flag("dmc_sat",dc_sat);
+    if(dc_sat!=was)pic_save("dmc_sat",dc_sat);
+}
+/* SIZE (2026-12-28, owner: "the same options as the colour Tamagotchis and classic toys"): the same names and picker,
+ * at the whole-number sizes of the 96-pixel Digimon picture nearest to them (AMOLED: SMALL 3X 288 px, PERFECT 4X 384 px
+ * - the colour games' PERFECT size - and FULL 5X 480 px; LCD 1.54: NORMAL 4X, FULL 5X). The old 1X / 2X choices show as
+ * the smallest size. */
+#if CONFIG_TAMANEST_BOARD_LCD154
+#define DC_SIZE_N 2
+static const char *const DC_SIZE_NAME[DC_SIZE_N]={"NORMAL","FULL"};
+static const int DC_SIZE_Z[DC_SIZE_N]={4,5}, DC_SIZE_GW[DC_SIZE_N]={40,48};
+static const char *const DC_SIZE_T[DC_SIZE_N][4]={{"80% OF SCREEN","SHARP PIXELS","2 PX EACH","SHOWS EXTRAS"},
+                                                  {"ALL OF SCREEN","SOFT EDGES","2.5 PX EACH","EXTRAS HIDDEN"}};
+#else
+#define DC_SIZE_N 3
+static const char *const DC_SIZE_NAME[DC_SIZE_N]={"SMALL","PERFECT","FULL"};
+static const int DC_SIZE_Z[DC_SIZE_N]={3,4,5}, DC_SIZE_GW[DC_SIZE_N]={28,40,48};
+static const char *const DC_SIZE_T[DC_SIZE_N][4]={{"60% OF SCREEN","SHARP","EVEN PIXELS","ROOM FOR SHELLS"},
+                                                  {"80% OF SCREEN","SHARP","EVEN PIXELS","SHOWS EXTRAS"},
+                                                  {"ALL OF SCREEN","BIGGEST","EVEN PIXELS","EXTRAS HIDDEN"}};
+#endif
+static int dc_size_index(void)
+{
+    for(int i=0;i<DC_SIZE_N;i++)if(DC_SIZE_Z[i]==dc_zoom)return i;
+    return dc_zoom<DC_SIZE_Z[0] ? 0 : DC_SIZE_N-1;
+}
+static void dc_size_info(int k)                    /* as size_info: a little picture of the screen and the game */
+{
+    const int Y=s_opt_y+5, S=130-s_opt_y-10<48 ? (130-s_opt_y-10)&~3 : 48, X=13+(48-S)/2;
+    const bool extras=DC_SIZE_Z[k]<=4;
+    vlcd_rect(X,Y,S,S,extras?3:1);
+    int g=(DC_SIZE_GW[k]*S/48)&~3, gx=X+(S-g)/2, gy=Y+(S-g)/2;
+    vlcd_rect(gx,gy,g,g,0);
+    for(int i=4;i<g;i+=4){vlcd_rect(gx+i,gy,1,g,3);vlcd_rect(gx,gy+i,g,1,3);}
+    vlcd_rect(X,Y-1,S,1,2); vlcd_rect(X,Y+S,S,1,2);
+    vlcd_rect(X-1,Y,1,S,2); vlcd_rect(X+S,Y,1,S,2);
+    for(int i=0;i<4;i++){
+        vlcd_rect(70,Y+5+i*11,2,2,2);
+        vlcd_text_small(75,Y+3+i*11,DC_SIZE_T[k][i],2,false);
+    }
 }
 static void dc_display_menu(void)
 {
-    static const char *const sizes[]={"1X  NATIVE","2X","3X","4X","5X  FULL, NO BORDER"};
     int sel=0;
     for(;;){
         char size[24],fx[24],intensity[24],value[12],lcd[24],sat[24],btn[24],onshell[24];
-        snprintf(value,sizeof value,"%dX",dc_zoom);
-        list_item(size,sizeof size,IC_SIZE " SIZE",value);
+        list_item(size,sizeof size,IC_SIZE " SIZE",DC_SIZE_NAME[dc_size_index()]);
         int cur=0;
         for(int i=0;i<FX_N;i++)if(FX_VAL[i]==dc_effect)cur=i;
         list_item(fx,sizeof fx,IC_GRID " LCD EFFECT",LCD_FX_NAME[cur]);
@@ -470,23 +515,26 @@ static void dc_display_menu(void)
         items[count]=btn;ids[count++]=DC_OPT_BUTTONS;
         if(sel>=count)sel=count-1;
         /* (owner 2026-12-22) no preview under the list: it covered the options */
+        s_title_right="THIS GAME";
         sel=run_list(IC_SCREEN " PICTURE",items,count,sel);
+        s_title_right=NULL;
         dc_show_sample=false;
         if(sel<0)return;
         switch(ids[sel]){
         case DC_OPT_SIZE:{
-            int r=run_list(IC_SIZE " SIZE",sizes,5,dc_zoom-1);
-            if(r>=0 && r<5 && dc_zoom!=r+1){dc_zoom=r+1;save_flag("dmc_zoom",dc_zoom);}
+            const int cur=dc_size_index();
+            int r=option_pick(IC_SIZE " SIZE",DC_SIZE_NAME,DC_SIZE_N,cur,dc_size_info);
+            if(r>=0 && r<DC_SIZE_N && dc_zoom!=DC_SIZE_Z[r]){dc_zoom=DC_SIZE_Z[r];pic_save("dmc_zoom",dc_zoom);}
             break;
         }
-        case DC_OPT_LCD:dc_lcd=!dc_lcd;save_flag("dmc_lcd",dc_lcd);dc_colours();break;
+        case DC_OPT_LCD:dc_lcd=!dc_lcd;pic_save("dmc_lcd",dc_lcd);dc_colours();break;
         case DC_OPT_PATTERN:{
             int r=option_pick(IC_GRID " LCD EFFECT",LCD_FX_NAME,FX_N,cur,lcd_fx_info);
-            if(r>=0 && r<FX_N && dc_effect!=FX_VAL[r]){dc_effect=FX_VAL[r];save_flag("dmc_fx",dc_effect);}
+            if(r>=0 && r<FX_N && dc_effect!=FX_VAL[r]){dc_effect=FX_VAL[r];pic_save("dmc_fx",dc_effect);}
             break;
         }
-        case DC_OPT_STRENGTH:dc_strength=dc_strength%3+1;save_flag("dmc_strength",dc_strength);break;
-        case DC_OPT_SHELL:s_border_fx=!s_border_fx;save_flag("bordfx",s_border_fx);s_bars_redraw=s_clock_redraw=s_bat_redraw=true;dc_drawn_stats=~0u;break;
+        case DC_OPT_STRENGTH:dc_strength=dc_strength%3+1;pic_save("dmc_strength",dc_strength);break;
+        case DC_OPT_SHELL:s_border_fx=!s_border_fx;pic_save("bordfx",s_border_fx);s_bars_redraw=s_clock_redraw=s_bat_redraw=true;dc_drawn_stats=~0u;break;
         case DC_OPT_SAT:dc_saturation_edit();break;
         case DC_OPT_BUTTONS:flip_toggle();break;
         }
@@ -671,7 +719,7 @@ static void dc_bars(void)
             if(c || s_bezel_col)c=dc_shell_px(c,x0+x,y0+y);
             s_strip[y*24+x]=__builtin_bswap16(c);
         }
-        esp_lv_adapter_dummy_draw_blit(s_disp,x0,y0,x0+24,y0+128,s_strip,true);
+        blit_sync(x0,y0,x0+24,y0+128,s_strip);
     }
 }
 /* (2026-12-22, owner) the screenshot button for Digimon Color: the colour games' bar (shotbar_render: camera + X) in
@@ -704,7 +752,7 @@ static void dc_sb_draw(void)
                 if (c || s_bezel_col) c = dc_shell_px(c, SB_X0 + X, y0 + yy);
                 *o++ = __builtin_bswap16(c);
             }
-        esp_lv_adapter_dummy_draw_blit(s_disp, SB_X0, y0 + Y, SB_X0 + SB_W, y0 + ye, s_strip, true);
+        blit_sync(SB_X0, y0 + Y, SB_X0 + SB_W, y0 + ye, s_strip);
     }
 }
 static void dc_sb_close(const char *why)
@@ -897,7 +945,8 @@ static bool dc_send(const DcRegion *windows,unsigned count,bool dual)
                     memcpy(dst,dst-w*z,w*z*sizeof(*dst));
                 else dc_expand(dst,src,right-left);
             }
-            if(esp_lv_adapter_dummy_draw_blit(s_disp,x0+left*z,y0+y*z,x0+right*z,y0+end*z,buf,!dual)!=ESP_OK){
+            if((dual ? esp_lv_adapter_dummy_draw_blit(s_disp,x0+left*z,y0+y*z,x0+right*z,y0+end*z,buf,false)
+                     : blit_sync(x0+left*z,y0+y*z,x0+right*z,y0+end*z,buf))!=ESP_OK){   /* (see blit_sync) */
                 if(dual)panel_cmd(0x00);
                 return false;
             }
@@ -1400,6 +1449,7 @@ static void dmc_session(const char *filename)
     s_game_hz = 0; s_audio_mode = CL_AUDIO_ORIGINAL;
     s_btn_mask = 0; tone_reset();
     s_dmc_active=false;
+    pic_game_end();                                /* (2026-12-28: the SETTINGS > PICTURE look again) */
     dc_has_frame=dc_show_sample=false;
     esp_lv_adapter_set_dummy_draw(s_disp,false);
     free(dc_extra); dc_extra=NULL;

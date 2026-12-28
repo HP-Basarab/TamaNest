@@ -273,6 +273,9 @@ static int s_shell_sel;                           /* this game's SHELL choice: 0
                                                    * the player's own colours (SD:/shells.txt); -1 = own colour s_shell_col no longer in the file */
 static uint16_t s_shell_col;
 static void shell_load(const char *filename);     /* (2026-12-06, issue #12) per-game shell colour */
+static void pic_save(const char *key, int v);     /* (2026-12-28) PICTURE settings per game */
+static void pic_game_end(void);
+static void pic_game_load(const char *filename);
 static void clock_sync_load(const char *filename);   /* (2026-12-16) per-game CLOCK SYNC */
 #include "classic/classic_audio.h"
 #include "dmc_piezo.h"            /* (Rurounik R26) Digimon Color / Pendulum Color buzzer */
@@ -1337,6 +1340,24 @@ static void vlcd_present(void)
 #define MENU_BAND_BYTES (480u * 4u * 2u)   /* the 2.16 BSP keeps a menu band buffer of 16, 8 or 4 rows (whatever internal RAM has); 4 rows is the least it needs */
 #endif
 static lv_display_t *s_disp;
+static esp_err_t panel_cmd(uint8_t c);
+/* (2026-12-28, Digimon Color / Pendulum Color: scrambled icons and leftover picture pieces) Send a rectangle and return
+ * once it has left the buffer. The screen library's own wait (wait = true) sleeps on bit 0 of the calling task's
+ * notification value - the same bit the emulator's "new picture" and the key interrupt set on the ui task with
+ * xTaskNotifyGive. Digimon Color draws from the ui task, so a picture or key notice ended the wait early and the next
+ * piece was written into the buffer while the panel was still reading it. AMOLED 2.16: send without the library's wait,
+ * then a do-nothing panel command, which the SPI driver only sends after every queued picture transfer has finished.
+ * The LCD 1.54 copies the rectangle before its draw returns, so its own wait is safe. */
+static esp_err_t blit_sync(int x0, int y0, int x1, int y1, const void *buf)
+{
+#if CONFIG_TAMANEST_BOARD_LCD154
+    return esp_lv_adapter_dummy_draw_blit(s_disp, x0, y0, x1, y1, buf, true);
+#else
+    esp_err_t e = esp_lv_adapter_dummy_draw_blit(s_disp, x0, y0, x1, y1, buf, false);
+    if (e == ESP_OK) e = panel_cmd(0x00);
+    return e;
+#endif
+}
 static uint16_t *s_strip;                         /* internal, DMA capable */
 static uint16_t (*s_shown)[GRAM_W];               /* last picture sent to the panel (PSRAM) */
 /* Finished picture: the game's screen memory copied only when the game finishes writing a window, so a
@@ -1370,7 +1391,7 @@ static void vlcd_panel_present(const uint16_t *pal, const uint16_t *grid)
             if (s_ovpic_n) ovpic_row(o - SCR_W, yy, colour_fx_on() && s_col_lut, true);
             if (dc_show_sample) dc_sample_row(o - SCR_W, yy);
         }
-        esp_lv_adapter_dummy_draw_blit(s_disp, 0, Y, SCR_W, Y + 12, s_strip, true);
+        blit_sync(0, Y, SCR_W, Y + 12, s_strip);
     }
 }
 
@@ -1381,7 +1402,7 @@ static void panel_fill_black(int x0, int y0, int x1, int y1)   /* [x0,x1) x [y0,
     memset(s_strip, 0, (size_t)w * rows * 2);
     for (int y = y0; y < y1; y += rows) {
         int ye = y + rows < y1 ? y + rows : y1;
-        esp_lv_adapter_dummy_draw_blit(s_disp, x0, y, x1, ye, s_strip, true);
+        blit_sync(x0, y, x1, ye, s_strip);
     }
 }
 
@@ -1787,7 +1808,7 @@ static void battery_draw(void)                    /* in game, from the display t
                 if (i || s_bezel_col) c = lcd_fx_px(c, X0 + x, bat_gy() + y);   /* (no shell: true black stays black) */
                 *o++ = (uint16_t)((c >> 8) | (c << 8));
             }
-        esp_lv_adapter_dummy_draw_blit(s_disp, X0, bat_gy() + y0, X0 + W, bat_gy() + y0 + n, s_strip, true);
+        blit_sync(X0, bat_gy() + y0, X0 + W, bat_gy() + y0 + n, s_strip);
     }
 }
 
@@ -1921,7 +1942,7 @@ static void game_clock_draw(void)
             if (on || bg) c = lcd_fx_px(c, gx + x, gy + y);
             *o++ = (uint16_t)((c >> 8) | (c << 8));
         }
-    esp_lv_adapter_dummy_draw_blit(s_disp, gx, gy, gx + GCLK_VW * sc, gy + GCLK_VH * sc, s_strip, true);
+    blit_sync(gx, gy, gx + GCLK_VW * sc, gy + GCLK_VH * sc, s_strip);
 }
 
 /* Text in the border (2026-12-26): drawn in s_vlcd rows vrow..vrow+7 (vw menu pixels wide; the clock uses rows 0..7),
@@ -1963,7 +1984,7 @@ static void border_text(int x0, int y0, int vrow, int vw, int sc, const char *te
                 if (on || bg) c = lcd_fx_px(c, x0 + x, y0 + y);
                 *o++ = (uint16_t)((c >> 8) | (c << 8));
             }
-        esp_lv_adapter_dummy_draw_blit(s_disp, x0, y0 + ys, x0 + W, y0 + ye, s_strip, true);
+        blit_sync(x0, y0 + ys, x0 + W, y0 + ye, s_strip);
     }
     #undef BT_ON
 }
@@ -2035,7 +2056,7 @@ static void bars_blit(int X, int W)
             else if (c || s_bezel_col) c = lcd_fx_px(c, X + i % W, BARS_Y + y + i / W);
             s_strip[i] = (uint16_t)((c >> 8) | (c << 8));
         }
-        esp_lv_adapter_dummy_draw_blit(s_disp, X, BARS_Y + y, X + W, BARS_Y + y + n, s_strip, true);
+        blit_sync(X, BARS_Y + y, X + W, BARS_Y + y + n, s_strip);
     }
 }
 /* Pet data per firmware, from Paramix-Studio's TamaEmu (emu/src/emu/main.c, table CARE, GPL-3.0; "found in the simulation
@@ -2614,7 +2635,7 @@ static void bezel_rect(int x0, int y0, int x1, int y1)    /* render [x0,x1)x[y0,
                 if (!s_shell_pic && (s_dmc_active ? dc_gap(x, y) : !bezel_at(x / (s_size_q / 4), y / (s_size_q / 4)))) p = gap_col(p);   /* in game pixels (a picture: no ring) */
                 *o++ = (uint16_t)((p >> 8) | (p << 8));
             }
-        esp_lv_adapter_dummy_draw_blit(s_disp, x0, ys, x1, ye, s_strip, true);
+        blit_sync(x0, ys, x1, ye, s_strip);
     }
 }
 
@@ -2737,7 +2758,7 @@ static void pad_border_draw(void)                  /* display task (or before th
             uint16_t *o = s_strip;
             for (int y = Y; y < Ye; y++)
                 for (int sx = 0; sx < 64; sx++) *o++ = pad_mix(k, sx, y - y0, border_px(x0 + sx, y));
-            esp_lv_adapter_dummy_draw_blit(s_disp, x0, Y, x0 + 64, Ye, s_strip, true);
+            blit_sync(x0, Y, x0 + 64, Ye, s_strip);
             Y = Ye;
         }
     }
@@ -2849,7 +2870,7 @@ static void shotbar_draw(void)                     /* display task */
                 const int i = yy * SB_W + X;
                 *o++ = s_sb_a[i] ? s_sb_buf[i] : (s_bezel_col ? border_px(SB_X0 + X, y0 + yy) : 0);
             }
-        esp_lv_adapter_dummy_draw_blit(s_disp, SB_X0, y0 + Y, SB_X0 + SB_W, y0 + ye, s_strip, true);
+        blit_sync(SB_X0, y0 + Y, SB_X0 + SB_W, y0 + ye, s_strip);
     }
 }
 
@@ -2893,6 +2914,7 @@ static void game_display_end(void)
 {
     s_present_on = false;
     while (s_presenting) vTaskDelay(pdMS_TO_TICKS(2));
+    pic_game_end();                                /* (the menus get the SETTINGS > PICTURE look back) */
     if (s_lcd_off_shown) { low_power(false); s_lcd_off_shown = false; panel_wake_now(); bsp_display_brightness_set(s_brightness); }   /* left while asleep */
     esp_lv_adapter_set_dummy_draw(s_disp, false);     /* LVGL takes over again and redraws the menu */
 #if !CONFIG_TAMANEST_BOARD_LCD154
@@ -11433,6 +11455,7 @@ static void audio_mode_load(const char *filename)
 }
 static void shell_load(const char *filename)
 {
+    pic_game_load(filename);                      /* (PICTURE settings of this game, 2026-12-28) */
     audio_mode_load(filename);                    /* (every game start loads the shell: the AUDIO setting comes with it) */
     game_flags_load(filename);                    /* (clock, battery, text colour, status bars ... of this game) */
     shells_read();
@@ -11502,7 +11525,7 @@ static void live_box_draw(const char *l1, const char *r1, const char *l2)
                 *o++ = (X % 3 == 2 || yy % 3 == 2) ? grid[c] : pal[c];
             }
         }
-        esp_lv_adapter_dummy_draw_blit(s_disp, PX, PY + Y, PX + SW * 3, PY + Y + 14, s_strip, true);
+        blit_sync(PX, PY + Y, PX + SW * 3, PY + Y + 14, s_strip);
     }
 }
 static void shell_file_title(const char *file, char *out, size_t n);
@@ -12726,11 +12749,11 @@ static void size_pick(void)
 #if CONFIG_TAMANEST_BOARD_LCD154
         if (s_sharp && s_lcd_fx == FX_OFF && !s_fx_chosen) {   /* SHARP's default look is MATRIX 1X (owner 2026-12-11); a chosen OFF / MATRIX / STRIPE stays */
             s_lcd_fx = FX_MATRIX; s_filter_strength = 1; s_fx_chosen = true;
-            save_flag("lcdfx", s_lcd_fx); save_flag("pix_strength", 1);
+            pic_save("lcdfx", s_lcd_fx); pic_save("pix_strength", 1);
         }
 #endif
         size_tables(); lcd_fx_derive(); colour_lut_build(); s_show_all = true;
-        save_flag("size", q);
+        pic_save("size", q);
     }
 }
 /* AUDIO (2026-12-08, Rurounik's sound modes): per game, chosen in the quick menu; the picker explains each mode, B puts
@@ -12834,6 +12857,73 @@ static void lcd_fx_apply(void)
     lcd_fx_derive();
     colour_lut_build();
     s_show_all = true;                             /* (a game picture is sent again with the new look) */
+}
+/* PICTURE per game (2026-12-28, owner: "same as the shell settings"): SIZE, LCD COLOURS, LCD EFFECT, INTENSITY,
+ * ON THE SHELL and SATURATION chosen in a game's quick menu are kept for that game (NVS settings "p<code><fnv of the
+ * file name>"); a game without its own choice uses the SETTINGS > PICTURE values (the old global keys), which also stay
+ * the menus' look: they come back when the game ends. Digimon Color's own picture settings (dmc_*) work the same way
+ * (dc_display_load). */
+typedef struct { int size_q, lcd_fx, strength, colour; bool sharp, lcd_colours, fx_chosen, border_fx; } PicSet;
+static PicSet s_pic_glob;                          /* the SETTINGS values while a game's own are in use */
+static bool s_pic_game;
+static uint32_t s_pic_fnv;
+static const char *pic_code(const char *key)
+{
+    static const char *const K[][2] = { { "size", "sz" }, { "lcdcol", "lc" }, { "lcdfx", "lf" }, { "pix_strength", "ps" },
+                                        { "bordfx", "bf" }, { "colour", "co" }, { "dmc_zoom", "dz" }, { "dmc_fx", "df" },
+                                        { "dmc_strength", "dt" }, { "dmc_sat", "ds" }, { "dmc_lcd", "dl" } };
+    for (size_t i = 0; i < sizeof K / sizeof K[0]; i++) if (!strcmp(K[i][0], key)) return K[i][1];
+    return NULL;
+}
+static void pic_key(char *k, size_t n, const char *code, uint32_t fnv) { snprintf(k, n, "p%s%08lx", code, (unsigned long)fnv); }
+static void pic_save(const char *key, int v)       /* in a game: that game's choice; in SETTINGS: the default */
+{
+    const char *code = pic_code(key);
+    if ((!s_pic_game && !s_dmc_active) || !code) { save_flag(key, v); return; }
+    char k[16]; pic_key(k, sizeof k, code, s_pic_game ? s_pic_fnv : rs_fnv((const uint8_t *)s_game_file, strlen(s_game_file)));
+    save_flag(k, v);
+}
+static bool pic_get(nvs_handle_t nvs, const char *key, uint32_t fnv, int32_t *v)
+{
+    char k[16]; pic_key(k, sizeof k, pic_code(key), fnv);
+    return nvs_get_i32(nvs, k, v) == ESP_OK;
+}
+static void pic_take(PicSet *p) { *p = (PicSet){ s_size_q, s_lcd_fx, s_filter_strength, s_colour, s_sharp, s_lcd_colours, s_fx_chosen, s_border_fx }; }
+static void pic_put(const PicSet *p)
+{
+    s_size_q = p->size_q; s_lcd_fx = p->lcd_fx; s_filter_strength = p->strength; s_colour = p->colour;
+    s_sharp = p->sharp; s_lcd_colours = p->lcd_colours; s_fx_chosen = p->fx_chosen; s_border_fx = p->border_fx;
+    size_tables(); lcd_fx_derive(); colour_lut_build(); s_show_all = true;
+}
+static void pic_game_load(const char *filename)    /* at every game start (shell_load) */
+{
+    if (s_pic_game) pic_put(&s_pic_glob); else pic_take(&s_pic_glob);
+    s_pic_fnv = rs_fnv((const uint8_t *)filename, strlen(filename));
+    s_pic_game = true;
+    nvs_handle_t nvs; int32_t v;
+    if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) {
+        if (pic_get(nvs, "size", s_pic_fnv, &v)) {
+            if (v == 12 || v == 14 || v == 15) { s_size_q = (int)v; s_sharp = false; }
+#if CONFIG_TAMANEST_BOARD_LCD154
+            else if (v == 16) { s_size_q = 15; s_sharp = true; }
+#else
+            else if (v == 8) { s_size_q = 8; s_sharp = false; }
+#endif
+        }
+        if (pic_get(nvs, "lcdcol", s_pic_fnv, &v)) s_lcd_colours = v != 0;
+        if (pic_get(nvs, "lcdfx", s_pic_fnv, &v) && v >= 0 && v < FX_SHARP) { s_lcd_fx = (int)v; s_fx_chosen = true; }
+        if (pic_get(nvs, "pix_strength", s_pic_fnv, &v) && v >= 1 && v <= 3) s_filter_strength = (int)v;
+        if (pic_get(nvs, "bordfx", s_pic_fnv, &v)) s_border_fx = v != 0;
+        if (pic_get(nvs, "colour", s_pic_fnv, &v) && v >= 50 && v <= SAT_MAX) s_colour = (int)v;
+        nvs_close(nvs);
+    }
+    size_tables(); lcd_fx_derive(); colour_lut_build(); s_show_all = true;
+}
+static void pic_game_end(void)                     /* the game is over: the SETTINGS look again (menus, next game) */
+{
+    if (!s_pic_game) return;
+    s_pic_game = false;
+    pic_put(&s_pic_glob);
 }
 
 /* Level editor (2026-11-21, owner's choice for SOUND and BRIGHTNESS): A = lower, B = higher (hold to repeat),
@@ -12957,7 +13047,7 @@ static void sat_slider_draw(int k, int n, int val)
                 *o++ = (X % 3 == 2 || yy % 3 == 2) ? grid[c] : pal[c];
             }
         }
-        esp_lv_adapter_dummy_draw_blit(s_disp, PX, PY + Y, PX + SW * 3, PY + Y + 14, s_strip, true);
+        blit_sync(PX, PY + Y, PX + SW * 3, PY + Y + 14, s_strip);
     }
 }
 static void saturation_edit(bool in_game)
@@ -12971,7 +13061,7 @@ static void saturation_edit(bool in_game)
 #endif
     bool live = in_game && s_size_q <= 12 && s_emu && s_emu->lcd.disp_on && s_emu->lcd.sleep_out;
     if (!live) {
-        if (level_edit(IC_SATUR " SATURATION", ST, n, s_colour, sat_apply) >= 0) save_flag("colour", s_colour);
+        if (level_edit(IC_SATUR " SATURATION", ST, n, s_colour, sat_apply) >= 0) pic_save("colour", s_colour);
         return;
     }
     int k = 0;
@@ -13005,7 +13095,7 @@ static void saturation_edit(bool in_game)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     live_pick_end();                                 /* back to the menu (it covers the whole panel again) */
-    if (k != start) save_flag("colour", s_colour);
+    if (k != start) pic_save("colour", s_colour);
 }
 static void sound_edit(void)
 {
@@ -15580,14 +15670,14 @@ static void lcd_fx_pick(void)
     if (r >= 0 && r < FX_N && r != cur) {
         s_lcd_fx = FX_VAL[r]; s_fx_chosen = true;
         lcd_fx_apply();
-        save_flag("lcdfx", s_lcd_fx);
+        pic_save("lcdfx", s_lcd_fx);
     }
 }
 static void lcd_colours_toggle(void)              /* LCD COLOURS ON / OFF (2026-12-15) */
 {
     s_lcd_colours = !s_lcd_colours;
     lcd_fx_apply();
-    save_flag("lcdcol", s_lcd_colours);
+    pic_save("lcdcol", s_lcd_colours);
 }
 /* INTENSITY: B steps 1X > 2X > 3X > 1X in place (owner 2026-12-11: no separate list) */
 static void pixel_strength_step(void)
@@ -15595,7 +15685,7 @@ static void pixel_strength_step(void)
     s_filter_strength = s_filter_strength % 3 + 1;
     colour_lut_build();                            /* (the GRID's darkness follows INTENSITY too) */
     s_show_all = true;
-    save_flag("pix_strength", s_filter_strength);
+    pic_save("pix_strength", s_filter_strength);
 }
 static void screen_menu(bool in_game)
 {
@@ -15628,7 +15718,9 @@ static void screen_menu(bool in_game)
         if (cls) { items[n] = pl; ids[n++] = S_PAL; }
         if (cls && s_cpal_sel == CPAL_CUSTOM) { items[n] = pc; ids[n++] = S_PALCUST; }
         if (sel >= n) sel = n - 1;
+        if (in_game) s_title_right = "THIS GAME";
         int r = run_list(IC_SCREEN " PICTURE", items, n, sel);
+        s_title_right = NULL;
         if (r < 0) return;
         sel = r;
         switch (ids[r]) {
@@ -15637,7 +15729,7 @@ static void screen_menu(bool in_game)
         case S_FILTER: lcd_fx_pick(); break;
         case S_LCDCOL: lcd_colours_toggle(); break;
         case S_INTENSITY: pixel_strength_step(); break;
-        case S_SHELLFX: s_border_fx = !s_border_fx; save_flag("bordfx", s_border_fx); s_bars_redraw = s_clock_redraw = s_bat_redraw = true; break;
+        case S_SHELLFX: s_border_fx = !s_border_fx; pic_save("bordfx", s_border_fx); s_bars_redraw = s_clock_redraw = s_bat_redraw = true; break;
         case S_PAL: s_title_right = "THIS GAME"; palette_pick(); s_title_right = NULL; break;
         default: palette_custom(); break;
         }
