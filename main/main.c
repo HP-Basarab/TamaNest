@@ -1728,8 +1728,14 @@ static uint16_t border_ink(uint16_t bg)
 #define GCLK_VH 8
 /* (2026-12-28, player: at SIZE SMALL the clock and battery sat in the screen's top corners, far from the game and
  * under some cases' bezels) SIZE SMALL: both come down to just above the picture, in line with the status bars. */
-static int gclk_gy(void) { return !s_dmc_active && s_size_q == 8 ? ((s_ax - 10 - GCLK_VH * 3) & ~1) : GCLK_Y; }
-static int bat_gy(void) { return gclk_gy() - (GCLK_Y - BAT_Y); }
+static bool small_lay(void) { return !s_dmc_active && s_size_q == 8; }
+/* (2026-12-28, owner's pick, layout C) SIZE SMALL: clock and battery at 2x in one row above the picture, inside the
+ * status bars' span (left edge of the food column .. right edge of the gauge column) */
+static int gclk_sc(void) { return small_lay() ? 2 : 3; }
+static int gclk_gx(void) { return small_lay() ? s_ax - 52 : GCLK_X; }            /* (= BOWLS_X at SIZE SMALL) */
+static int gclk_gy(void) { return small_lay() ? ((s_ax - 8 - GCLK_VH * 2) & ~1) : GCLK_Y; }
+static int bat_gy(void) { return small_lay() ? gclk_gy() - 4 : BAT_Y; }
+static int bat_gright(void) { return s_ax + s_area + 34; }                     /* (= GAUGE_X + GAUGE_W at SIZE SMALL) */
 static void battery_draw(void)                    /* in game, from the display task */
 {
     if (s_bat_pct == -2 || !battery_shown() || (!s_dmc_active && s_size_q > 12)) return;
@@ -1738,7 +1744,7 @@ static void battery_draw(void)                    /* in game, from the display t
      * the icon and the charging bolt left of the number, as in the menus. Always the whole wide area while the
      * percentage is on, so a shorter number (100 -> 99) leaves nothing behind. */
     const bool pc = s_bat_pct_on && s_bat_pct >= 0;
-    const int VW = pc ? BAT_PW : BAT_VW, off = VW - BAT_VW, X0 = BAT_X - off * 3;
+    const int VW = pc ? BAT_PW : BAT_VW, off = VW - BAT_VW, sc = gclk_sc(), X0 = small_lay() ? bat_gright() - VW * 2 : BAT_X - off * 3;
     static EXT_RAM_BSS_ATTR uint8_t px[BAT_VH][BAT_PW];
     memset(px, 0, sizeof px);
     const bool only = pc && s_bat_only;
@@ -1768,14 +1774,14 @@ static void battery_draw(void)                    /* in game, from the display t
         col[0] = b;
         col[1] = border_ink(b);                   /* (darker shade, or light on a dark shell: BORDER TEXT) */
     }
-    const int W = VW * 3, H = BAT_VH * 3;
+    const int W = VW * sc, H = BAT_VH * sc;
     const int rows = (STRIP_BYTES / 2) / W;        /* (the wide area does not fit one strip: in row pieces) */
     for (int y0 = 0; y0 < H; y0 += rows) {
         const int n = y0 + rows < H ? rows : H - y0;
         uint16_t *o = s_strip;
         for (int y = y0; y < y0 + n; y++)
             for (int x = 0; x < W; x++) {
-                uint8_t i = px[y / 3][x / 3];
+                uint8_t i = px[y / sc][x / sc];
                 uint16_t c = col[i];
                 if (!i && s_shell_pic) c = shell_at(X0 + x, bat_gy() + y);   /* on the shell picture */
                 if (i || s_bezel_col) c = lcd_fx_px(c, X0 + x, bat_gy() + y);   /* (no shell: true black stays black) */
@@ -1905,16 +1911,17 @@ static void game_clock_draw(void)
     if (!bg) ink = RGB565(232, 226, 210);         /* no shell: off-white on black, like the battery */
     else ink = border_ink(bg);                    /* (BORDER TEXT) */
     uint16_t *o = s_strip;
-    for (int y = 0; y < GCLK_VH * 3; y++)
-        for (int x = 0; x < GCLK_VW * 3; x++) {
+    const int sc = gclk_sc(), gx = gclk_gx(), gy = gclk_gy();
+    for (int y = 0; y < GCLK_VH * sc; y++)
+        for (int x = 0; x < GCLK_VW * sc; x++) {
             uint16_t c = bg;                       /* (no shell: true black like the rest of the border - the LCD colours lift black) */
-            if (s_shell_pic) c = shell_at(GCLK_X + x, gclk_gy() + y);
-            const bool on = s_vlcd[(y / 3) * VL + x / 3];
+            if (s_shell_pic) c = shell_at(gx + x, gy + y);
+            const bool on = s_vlcd[(y / sc) * VL + x / sc];
             if (on) c = ink;
-            if (on || bg) c = lcd_fx_px(c, GCLK_X + x, gclk_gy() + y);
+            if (on || bg) c = lcd_fx_px(c, gx + x, gy + y);
             *o++ = (uint16_t)((c >> 8) | (c << 8));
         }
-    esp_lv_adapter_dummy_draw_blit(s_disp, GCLK_X, gclk_gy(), GCLK_X + GCLK_VW * 3, gclk_gy() + GCLK_VH * 3, s_strip, true);
+    esp_lv_adapter_dummy_draw_blit(s_disp, gx, gy, gx + GCLK_VW * sc, gy + GCLK_VH * sc, s_strip, true);
 }
 
 /* Text in the border (2026-12-26): drawn in s_vlcd rows vrow..vrow+7 (vw menu pixels wide; the clock uses rows 0..7),
@@ -1975,7 +1982,7 @@ static void mistakes_draw(bool here)               /* display task */
     shown = show;
     char t[16] = "";
     if (show) snprintf(t, sizeof t, IC_MISTAKE " %d", s_bar_cm > 99 ? 99 : s_bar_cm);   /* (2026-12-28, Discord: the squiggle, not the word) */
-    if (s_size_q == 8) border_text((SCR_W - MIST_VW * 2) / 2, s_ax + s_area + 10, 40, MIST_VW, 2, t, 2);
+    if (s_size_q == 8) border_text((SCR_W - MIST_VW * 2) / 2, s_ax + s_area + 8, 40, MIST_VW, 2, t, 2);   /* (SMALL: then name, then AGE/GEN below it) */
     else border_text((SCR_W - MIST_VW * 3) / 2, SCR_H - GCLK_Y - GCLK_VH * 3, 40, MIST_VW, 3, t, 2);   /* (vlcd rows 40..47: 16..23 met the battery's 10..17) */
 }
 /* SMALL (2026-12-26, owner's layout): the pet's name bottom left, AGE a - GEN g bottom right, 2x, with the status bars */
@@ -1988,8 +1995,9 @@ static void petline_draw(bool here)                /* display task */
     const bool show = here && s_bars_on && s_petline_on;
     if (!show && !shown) return;
     shown = show;
-    border_text(GCLK_X, SCR_H - GCLK_Y - 16, 48, PETL_VW, 2, show ? s_petline_name : "", 0);
-    border_text(SCR_W - GCLK_X - PETL_VW * 2, SCR_H - GCLK_Y - 16, 56, PETL_VW, 2, show ? s_petline_age : "", 1);
+    /* (2026-12-28, owner) centred under the picture, below the care mistakes: name, then AGE / GEN */
+    border_text((SCR_W - PETL_VW * 2) / 2, s_ax + s_area + 30, 48, PETL_VW, 2, show ? s_petline_name : "", 2);
+    border_text((SCR_W - PETL_VW * 2) / 2, s_ax + s_area + 50, 56, PETL_VW, 2, show ? s_petline_age : "", 2);
 }
 
 /* Status bars (Plus Color, 2026-11-19). Left border: rice bowls cut from the game's status screen (2x), one
