@@ -8412,7 +8412,7 @@ static void fig_restore(const char *romfile)       /* (emulator stopped) the rem
  * kept in SD:/saves/digimon_opponents.bin (checked against each ROM's CRC). A touch on the screen while the player's
  * Digimon waits for a connection (battle menu > connect) starts a battle against a random one of them. */
 #ifndef CLS_NAPS
-#define CLS_NAPS TL_DEVLOG                    /* classic power naps: developer builds only (not measured yet) */
+#define CLS_NAPS 1                            /* classic power naps while SCREEN OFF has blanked the toy (2026-12-28: all builds; Uratama overnight on battery OK) */
 #endif
 #define CLS_NAP_MS 500
 #define DM_CRC_V1ES 0xbd56e590u
@@ -8631,7 +8631,7 @@ static void cls_emu_task(void *arg)
             st_t0 = now; st_g0 = g; st_busy = 0;
         }
 #if CLS_NAPS
-        /* POWER SAVING (2026-12-08, TEST - developer builds only until measured on battery; after Rurounik's R3k
+        /* POWER SAVING (2026-12-08, all builds since 2026-12-28; after Rurounik's R3k
          * idea): while SCREEN OFF has blanked the classic (low_power already allows light sleep), nap up to
          * CLS_NAP_MS and then catch the game time up in one burst, like Meets/On. A key (key_isr), a job or a
          * snapshot wakes it at once; a sound during the burst wakes the screen. Not for the D-Tector (its step
