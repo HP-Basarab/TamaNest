@@ -39,6 +39,10 @@ DmcMeters dmc_meters(const Dmc *d);
 bool dmc_pet(Dmc *d, uint16_t *pixels, uint16_t key, uint8_t *w, uint8_t *h);
 /* TamaNest 2026-12-22: whether the last dmc_pet picture was drawn mirrored (the game flips the sprite to turn it). */
 bool dmc_pet_flipped(const Dmc *d);
+/* TamaNest 2026-12-30 (EZGROW): minutes until the next evolution / hatching (-1: none waiting or no pet);
+ * dmc_grow_now sets it to 1 minute (the cartridge then runs its own evolution check). */
+int32_t dmc_grow_minutes(const Dmc *d);
+bool dmc_grow_now(Dmc *d);
 int32_t dmc_clock_seconds(const Dmc *d);
 const uint8_t *dmc_rom_block(const Dmc *d, unsigned i);   // TamaNest 2026-12-22: cartridge block i (64 KiB) if held in memory, else NULL   // TamaNest 2026-12-22: the game's time of day in seconds, -1 if not valid
 bool dmc_motion_listening(const Dmc *d);

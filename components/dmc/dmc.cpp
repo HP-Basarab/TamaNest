@@ -487,6 +487,22 @@ bool dmc_pet(Dmc *d,uint16_t *pixels,uint16_t key,uint8_t *w,uint8_t *h) {
     return true;
 }
 bool dmc_pet_flipped(const Dmc *d) { return d->pet_flip; }   // TamaNest 2026-12-22
+// TamaNest 2026-12-30 (EZGROW): every Digimon Color / Pendulum Color cartridge keeps the minutes until the
+// partner's next evolution (or hatching) at pet+0x14, counted down once a game minute; 0xffff = no evolution
+// waiting. Setting it to 1 makes the cartridge run its own evolution check at the next minute.
+int32_t dmc_grow_minutes(const Dmc *d){
+    const auto m=layout(*d->ed);
+    const auto *p=d->g.ram+m.pet;
+    if(!d->good() || p[0]!=0x9876 || p[m.flag])return -1;
+    const uint16_t v=p[0x14];
+    return (v==0 || v==0xffff) ? -1 : v;
+}
+bool dmc_grow_now(Dmc *d){
+    const int32_t v=dmc_grow_minutes(d);
+    if(v<1)return false;
+    d->g.ram[layout(*d->ed).pet+0x14]=1;
+    return true;
+}
 DmcMeters dmc_meters(const Dmc *d){
     const auto m=layout(*d->ed);
     auto r=d->g.ram;
