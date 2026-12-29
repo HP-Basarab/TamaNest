@@ -40,6 +40,11 @@ The Meets/On/Some speed-ups and the Digimon Bank in this update are Rurounik's w
   NestManager.
 - **RECORD GIF on the LCD 1.54** now starts in the Plus Color, Hexagontchi and iD games when a custom shell is used.
 
+## Known issues
+
+- **RECORD GIF on the LCD 1.54** may not start in a big game (iD L, P's, 4U...) that runs from memory because the ROM
+  store is full. Pin the game in SETTINGS > ROMS > FAST LOAD and it will record.
+
 # TamaNest 1.19.0
 
 ## New
