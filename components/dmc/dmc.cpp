@@ -65,7 +65,15 @@ uint32_t body_hash(uint32_t prefix) {
 /* The fan-made Ver.6 is built on Ver.1 and keeps its start, so TamaNest tells it apart by its block 0x1a
  * (main.c rom_identify) and passes DMC_FP_V6; it runs with Ver.1's addresses under its own name. */
 struct Alias { uint32_t fp, edition; const char *title; };
-constexpr Alias aliases[] = { {0x685e8449,0x868e0002,nullptr}, {DMC_FP_V6,0xc0f1c9a2,"DMC VER.6"} };
+/* (TamaNest 2026-12-29) Digimon Color "Ver. REVIVAL" (a player's Color20TH_v1.28_EN_AllEggsOpen.bin): an English fan edition
+ * built on Ver.1 (same start-up addresses), with its own hooks inside the sprite routine - see blit_ok(). */
+constexpr Alias aliases[] = { {0x685e8449,0x868e0002,nullptr}, {DMC_FP_V6,0xc0f1c9a2,"DMC VER.6"}, {0xc8c8f78au,0xc0f1c9a2,"DMC REVIVAL EN"} };
+/* (TamaNest 2026-12-29) the native sprite drawing copies Bandai's routine (words blit-0x300 .. blit+0x100). A cartridge
+ * that changed it (Ver. REVIVAL hooks two calls into it) draws the normal way; the English patches of Ver.1-6 leave it as is. */
+struct BlitCode { uint32_t prefix, hash; };
+constexpr BlitCode blit_code[] = {
+    {0xc0f1c9a2,0x57a0d423},{0xe05f1c5c,0x9db73a8d},{0x868e0002,0x5c9835b7},{0xe42b880b,0x4389d8d5},{0xc2b6a9ab,0x96a67efb},
+};
 const Edition *lookup(uint32_t fp) {
     for(const auto &a: aliases) if(a.fp==fp) fp=a.edition;
     for(const auto &e: editions) if(e.prefix==fp) return &e;
@@ -115,6 +123,7 @@ struct Dmc {
     // UI metadata only. Never change the version 1 checkpoint layout.
     uint32_t pet_addr;
     bool modified=false;   // TamaNest 2026-12-22: the file is a patched cartridge (not a clean or played dump)
+    uint32_t blit_hash=0;  // TamaNest 2026-12-29: hash of the sprite routine (blit_ok)
     uint16_t pet_species;
     bool pet_flip;
 
@@ -184,6 +193,22 @@ struct Dmc {
             for(unsigned j=0;j<3;j++) g.ram[1+3*k+j]=uint16_t(base+j);
         }
     }
+    bool blit_ok() {
+        if(!ed->blit) return false;
+        uint32_t want=0;
+        for(const auto &b: blit_code) if(b.prefix==ed->prefix) want=b.hash;
+        uint32_t h=initial;
+        const uint32_t w0=(ed->blit&0x1fffffu)-0x300u;
+        for(uint32_t w=w0; w<w0+0x400u; w++){
+            const uint16_t v=rom.read16(2*w);
+            h=(h^(v&0xff))*16777619u; h=(h^(v>>8))*16777619u;
+        }
+        blit_hash=h;
+#ifdef DMC_HOSTLOG
+        std::printf("blit routine %08x (want %08x)\n",(unsigned)h,(unsigned)want);
+#endif
+        return h==want;
+    }
     void boot() {
         g.set_images(bios,block_size,&rom);
         g.set_cpu(&c);
@@ -196,7 +221,8 @@ struct Dmc {
         c.m_lcd_fill=[](void *p,uint16_t v,uint32_t n){return static_cast<Gpce4*>(p)->lcd_fill_pixels(v,n);};
         c.m_lcd_push=[](void *p,const uint16_t *v,uint32_t n){return static_cast<Gpce4*>(p)->lcd_push_pixels(v,n);};
         c.m_lcd_fill_opaque=c.m_lcd_push_opaque=&g;
-        c.wait_pc=ed->wait; c.blit_pc=ed->blit; c.band_pc=ed->blit?ed->blit-0x26e:0;
+        const uint32_t blit=blit_ok() ? ed->blit : 0;
+        c.wait_pc=ed->wait; c.blit_pc=blit; c.band_pc=blit?blit-0x26e:0;
         c.random_pc=0x200000u | c.read16(c.wait_pc+1);
         c.tick_addr=ed->tick; c.callset=ed->calls; c.pendulum=ed->pendulum;
         c.debug_idle=0x200000u+ed->debug_idle;
