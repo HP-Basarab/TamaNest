@@ -18,6 +18,7 @@
 #include "diskio_sdmmc.h"
 #include <ctype.h>
 #include "t18_game.h"
+#include "t18_pacing.h"
 #include "wg_panel.h"
 #include "classic_game.h"
 #include "classic/pokemini/pmmini_core.h"   /* (Pokemon mini: its sample sound, BIOS size / CRC) */
@@ -623,20 +624,28 @@ static volatile uint8_t s_btn_mask = 0;          /* bit0 A, bit1 B, bit2 C, as t
 #define KQ_RELEASE_NS 16000000ULL
 static volatile uint8_t s_kq[KQ_N]; static volatile uint32_t s_kq_head, s_kq_tail, s_kq_lost; static volatile uint8_t s_kq_last, s_kq_over;
 static void kq_reset(void) { s_kq_tail = s_kq_head; s_kq_last = 0; s_kq_over = 0; }
-static volatile int64_t s_t18_press_t;   /* (2026-12-26) last new key press in a Meets/On game: wake feedback */
+static volatile bool s_t18_wake_key;   /* last power transition consumed a key */
 static int64_t s_t18_lit_t;                        /* when the Meets/On screen last came on (wall clock) */
 static void kq_push(uint8_t m)        /* UI task */
 {
     if (m == s_kq_last) return;
-    if (m & ~s_kq_last) s_t18_press_t = esp_timer_get_time();
     s_kq_last = m;
     if (s_kq_head - s_kq_tail >= KQ_N) { s_kq_over = 1; s_kq_lost++; return; }
     s_kq[s_kq_head % KQ_N] = m;
     __asm__ volatile("memw");
     s_kq_head = s_kq_head + 1;
 }
-/* Shared M!X button latch, driven by executed guest time. */
-static inline void mix_key_step(uint64_t ns,uint8_t *mask,uint64_t *until)
+/* Shared M!X latch. A first edge is immediate. Only subsequent edges
+ * can wait. ON/Meets samples a key for ~40 ms and needs a released
+ * interval after drawing. A 32 ms pulse can disappear entirely there.
+ * Preserve the M!X and radio timings. Never manufacture another edge. */
+#define T18_PRESS_NS   44000000ULL
+#define T18_RELEASE_NS 54000000ULL
+/* On the animated selector the next poll can be one draw later.
+ * Protect both edges there, keeping the first press immediate. */
+#define T18_SELECT_NS  60000000ULL
+static inline void game_key_step(uint64_t ns,uint8_t *mask,uint64_t *until,
+                                 uint64_t press_ns,uint64_t release_ns)
 {
     if (s_kq_over) { s_kq_tail=s_kq_head; s_kq_over=0; *until=0; }
     if (ns<*until) return;
@@ -2419,7 +2428,7 @@ static void game_present(void);
 static void skin_hi_build(void);
 static volatile uint32_t s_t18_wake_pic0;  /* counter BEFORE the first lit slice */
 static volatile uint32_t s_t18_pic_n;   /* Meets/On: pictures handed to the display */
-static bool s_t18_wake_lit;             /* (display task) the shell was lit for a key press before the game's first picture */
+static bool s_t18_wake_primed;          /* display task: shell staged with display still off */
 /* screen update timing (tearing investigation): updates, total/max send time, panel rows sent */
 static volatile uint32_t s_pr_n, s_pr_us, s_pr_max, s_pr_rows;
 #if TL_DEVLOG
@@ -2680,7 +2689,7 @@ static void bezel_draw(void)
  * The panel's supply is shared with the ESP32 (no separate switch on this board). Waking: sleep out 0x11, the
  * picture can be written after 5 ms, display on 0x29 once PANEL_WAKE_MS have passed. */
 #define PANEL_WAKE_MS 80
-static bool s_panel_asleep;
+static bool s_panel_asleep, s_panel_waking;
 static int64_t s_panel_t;                          /* when it went to sleep / was told to wake */
 static esp_err_t panel_cmd(uint8_t c) { return esp_lcd_panel_io_tx_param(bsp_display_get_io(), (int)((0x02u << 24) | ((uint32_t)c << 8)), NULL, 0); }
 static void panel_sleep(void)
@@ -2694,9 +2703,11 @@ static void panel_sleep(void)
 static bool panel_wake_begin(void)                 /* true if it was asleep: call panel_wake_end after drawing */
 {
     if (!s_panel_asleep) return false;
+    if (s_panel_waking) return true;  /* The menu can take over a staged wake. */
     int64_t since = esp_timer_get_time() - s_panel_t;
     if (since < 120000) vTaskDelay(pdMS_TO_TICKS((120000 - since) / 1000 + 1));   /* sleep in -> out needs 120 ms */
     panel_cmd(0x11);
+    s_panel_waking = true;
     s_panel_t = esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS(6));
     return true;
@@ -2707,6 +2718,8 @@ static void panel_wake_end(void)
     int64_t w = PANEL_WAKE_MS * 1000LL - (esp_timer_get_time() - s_panel_t);
     if (w > 0) vTaskDelay(pdMS_TO_TICKS(w / 1000 + 1));
     panel_cmd(0x29);
+    s_panel_waking = false;
+    s_t18_wake_primed = false;
     s_panel_asleep = false;
 }
 static void panel_wake_now(void) { if (panel_wake_begin()) panel_wake_end(); }
@@ -2920,6 +2933,7 @@ static void game_display_begin(void)
     bezel_draw();
     if (s_emu && !s_t18) s_r02_frame_valid = false;
     s_lcd_off_shown = false;
+    s_t18_wake_primed = false;
     s_clock_redraw = true;
     s_bars_redraw = true;
     s_show_all = true;
@@ -3115,10 +3129,11 @@ static void game_present(void)
     const bool lcd_on = s_cls ? s_cls_scr_on : s_t18 ? s_t18_scr_on : s_emu->lcd.disp_on && s_emu->lcd.sleep_out;
     if (!lcd_on) {
         if (s_live_hold) return;                  /* (shell picker: the last picture stays while the player chooses) */
-        if (s_t18_wake_lit) {                     /* (lit on a press, but the game went dark again without a picture) */
-            s_t18_wake_lit = false;
-            panel_fill_black(0, 0, SCR_W, SCR_H);
-            bsp_display_brightness_set(0);
+        if (s_t18_wake_primed) {
+            /* A short wake can end without a picture. Finish the hardware
+             * transition in the dark. The next key starts a fresh one. */
+            s_t18_wake_primed = false;
+            panel_wake_end();
             panel_sleep();
             low_power(true);
         }
@@ -3134,45 +3149,35 @@ static void game_present(void)
     }
     if (r02_colour_active(s_emu) && !s_r02_frame_valid) return;   /* (no whole picture handed over yet) */
     if (s_lcd_off_shown) {
-        /* Meets/On (2026-12-04): the game lights its screen a moment before it has a picture (and sometimes only for a
-         * moment, with nothing on it): stay dark until its first picture with something on it, at most 3 s */
         if (s_t18) {
-            static int64_t on_since; static uint32_t pic0;
-            int64_t tnow = esp_timer_get_time();
-            if (!on_since || tnow - on_since > 10000000) { on_since = tnow; pic0 = s_t18_wake_pic0; }
-            bool pic = false;
-            if (s_t18_pic_n != pic0) {
-                xSemaphoreTake(s_ready_mtx, portMAX_DELAY);
-                for (int i = 0; i < GRAM_W * GRAM_H && !pic; i++) pic = (&s_ready[0][0])[i] != 0;
-                xSemaphoreGive(s_ready_mtx);
-                if (!pic) pic0 = s_t18_pic_n;
+            /* Only a picture produced in this wake belongs on the panel.
+             * Start sleep-out on a user wake while the ARM is still booting.
+             * Do not show an empty shell or a frame from the previous wake. */
+            bool pic=false;
+            xSemaphoreTake(s_ready_mtx, portMAX_DELAY);
+            if (s_t18_pic_n!=s_t18_wake_pic0) {
+                for (int i=0; i<GRAM_W*GRAM_H && !pic; ++i) pic=(&s_ready[0][0])[i]!=0;
             }
-            if (!pic && tnow - on_since < 3000000) {
-                /* (2026-12-26, player: "the first press doesn't wake it, I have to press again") after a long sleep the
-                 * On starts up from cold: its first picture comes 1.6-2.4 s after it lights its screen. The real toy
-                 * shows its lit (black) screen meanwhile; with a dark panel the press looked lost. After a key press:
-                 * shell, battery and clock at once, the game area black until the picture. */
-                if (!s_t18_wake_lit && tnow - on_since > 300000 && tnow - s_t18_press_t < 3500000) {
-                    s_t18_wake_lit = true;
+            xSemaphoreGive(s_ready_mtx);
+            if (!pic) {
+                if (!s_t18_wake_primed && s_t18_wake_key) {
                     low_power(false);
-                    bool slept_ = panel_wake_begin();
-                    bezel_draw(); battery_draw(); game_clock_draw(); bars_draw();
-                    if (slept_) panel_wake_end();
-                    bsp_display_brightness_set(s_brightness);
-                    ESP_LOGI(TAG, "Meets/On: lit the screen for the key press while the game starts up");
+                    panel_wake_begin();
+                    bezel_draw();
+                    s_t18_wake_primed=true;
                 }
                 return;
             }
-            ESP_LOGI(TAG, "Meets/On: first picture %lld ms after the game lit its screen%s", (tnow - on_since) / 1000,
-                     s_t18_wake_lit ? " (shell shown at once)" : "");
-            on_since = 0; s_t18_wake_lit = false;
         }
         low_power(false);
         ESP_LOGI(TAG, "Game switched its screen on");
         s_scr_on_t = esp_timer_get_time();         /* (pet picture: no look for 3 s, the room is still being drawn) */
         s_lcd_off_shown = false;
-        panel_wake_begin();
-        bezel_draw();
+        if (!s_t18_wake_primed) {
+            panel_wake_begin();
+            bezel_draw();
+        }
+        s_t18_wake_primed=false;
         battery_draw();
         game_clock_draw();
         bars_draw();
@@ -3180,6 +3185,11 @@ static void game_present(void)
         s_show_all = true;
         game_present();                           /* draw the picture first, then light the panel */
         panel_wake_end();
+        if (s_t18 && (!s_t18_scr_on || s_lcd_off_shown)) {
+            /* Screen-off raced the transfer. Never flash the just-staged frame. */
+            if (s_lcd_off_shown) panel_sleep();
+            return;
+        }
         bsp_display_brightness_set(s_brightness);
         return;
     }
@@ -3236,6 +3246,15 @@ static void game_present(void)
         if (b > x1) x1 = b;
         if (y < y0) y0 = y;
         y1 = y;
+        /* Full width is final. For an ON/Meets scene change, only the
+         * last changed line remains to be found. Interior rows will be
+         * copied as part of the rectangle anyway. */
+        if (s_t18 && x0==0 && x1==GRAM_W-1) {
+            y1=GRAM_H-1;
+            if (!s_show_all)
+                while (y1>y && !memcmp(s_ready[y1],s_shown[y1],sizeof s_shown[y1])) y1--;
+            break;
+        }
     }
     s_show_all = false;
     if (x1 < 0) { xSemaphoreGive(s_ready_mtx); return; }
@@ -3253,7 +3272,10 @@ static void game_present(void)
     }
 #endif
     /* Snapshot the changed rectangle first and send exactly that. */
-    for (int y = y0; y <= y1; y++) memcpy(&s_shown[y][x0], &s_ready[y][x0], (size_t)(x1 - x0 + 1) * 2);
+    if (s_t18 && x0==0 && x1==GRAM_W-1)
+        memcpy(s_shown+y0,s_ready+y0,(size_t)(y1-y0+1)*sizeof *s_shown);
+    else
+        for (int y = y0; y <= y1; y++) memcpy(&s_shown[y][x0], &s_ready[y][x0], (size_t)(x1 - x0 + 1) * 2);
     xSemaphoreGive(s_ready_mtx);
 
     /* 2. panel rectangle (the panel wants even start and end coordinates). The game area is s_area square
@@ -3992,6 +4014,7 @@ static volatile uint32_t mix_audio_starved, mix_audio_full;
 static volatile bool mix_fast = true;
 static volatile bool s_mix_audio;
 static volatile bool s_mix_link_audio; /* set only during the M!X UART session */
+static volatile bool s_t18_link_audio; /* a peer session may stop the guest clock */
 static volatile bool s_wg_hybrid; /* Wonder only. The menus and BLE still belong to T18 */
 /* (2026-12-06, owner: P1 presses not snappy) classics run in steady 2 ms steps and never fall behind: a short delay */
 #define CLASSIC_NOTE_LOOK_MS 20
@@ -4004,22 +4027,6 @@ static uint64_t s_t18_grp_end;   /* guest ns where the last sound ended (a group
 typedef struct { uint64_t ns; uint32_t hz; } ToneEvt;   /* at guest time ns the tone became hz */
 #include "mix_tap.h"
 static EXT_RAM_BSS_ATTR ToneEvt s_tone_q[TONE_Q];
-/* Metadata follows the same producer/consumer protocol as the tone queue.
- * Only the emulator task reads the cartridge. The audio task copies the
- * validated cue before releasing its slot. */
-typedef struct { uint16_t pitch[4]; } WgNotes;
-static EXT_RAM_BSS_ATTR WgNotes s_wg_notes[TONE_Q];
-static bool (*wg_score_read)(uint32_t,uint16_t *);
-static volatile uint32_t wg_cues,wg_interrupted;
-static uint32_t wg_attacked, wg_released;
-static bool wg_armed;
-/* Commit only the cue from this key edge. The DAC can consume its
- * first note on the first block after publication. No wait on video. */
-static void wg_release_score(void)
-{
-    if (wg_armed) __atomic_store_n(&wg_released,wg_attacked,__ATOMIC_RELEASE);
-    wg_armed=false;
-}
 static volatile uint32_t s_tone_head, s_tone_tail;   /* head: written by emulator, tail: by audio */
 static uint32_t s_tone_last;                         /* emulator side: last tone pushed */
 static volatile uint64_t s_pub_cycles;               /* guest time in ns reached by the emulator, published for audio */
@@ -4049,13 +4056,13 @@ static void tone_hook(Emu *e)
 {
     uint32_t hz = periph_tone_hz(e);
     if (hz == s_tone_last) return;
-    if (s_pet_asleep && s_audio_task_h) xTaskNotifyGive(s_audio_task_h);   /* a sound while asleep: wake the audio task */
     uint32_t h = s_tone_head;
     if (h - s_tone_tail >= TONE_Q) return;           /* queue full (should not happen) */
     s_tone_q[h & (TONE_Q - 1)] = (ToneEvt){ guest_ns_at(e->cycles), hz };
-    s_tone_head = h + 1;
+    __atomic_store_n(&s_tone_head,h+1,__ATOMIC_RELEASE);
     s_tone_last = hz;
     s_tone_hz = hz;
+    if (s_pet_asleep && s_audio_task_h) xTaskNotifyGive(s_audio_task_h);
 }
 
 /* T18 games: the emulator task polls the tone and queues changes at its guest time (ns) */
@@ -4064,21 +4071,14 @@ static void tone_push(uint64_t ns, uint32_t hz)
 {
     if (hz == s_tone_last) return;
     s_tone_changes++;
-    if (s_pet_asleep && s_audio_task_h) xTaskNotifyGive(s_audio_task_h);
     uint32_t h = s_tone_head;
     if (h - s_tone_tail >= TONE_Q) { if (s_mix_audio) mix_audio_full++; else if (s_t18) t18_audio_full++; return; }
-    if (s_wg_hybrid) {
-        WgNotes *notes=&s_wg_notes[h & (TONE_Q-1)];
-        notes->pitch[0]=0;
-        if (hz && !s_tone_last && wg_score_read && wg_score_read(hz,notes->pitch)) {
-            wg_cues++;
-            wg_attacked=h+1u; wg_armed=true;
-        }
-    }
     s_tone_q[h & (TONE_Q - 1)] = (ToneEvt){ ns, hz };
     __atomic_store_n(&s_tone_head,h+1,__ATOMIC_RELEASE);
     s_tone_last = hz;
     s_tone_hz = hz;
+    /* Notify only after publishing. The DAC runs on the other core. */
+    if (s_pet_asleep && s_audio_task_h) xTaskNotifyGive(s_audio_task_h);
 }
 
 /* On M!X, pitch writes are split and the melody IRQ may restore a
@@ -4107,6 +4107,7 @@ static inline void mix_sound_step(StableNote *note,uint64_t *ns,uint64_t elapsed
 {
     *ns+=elapsed;
     stable_sample(note,*ns,hz);
+    publish_cycles(*ns);
 }
 static void tone_reset(void)
 {
@@ -4132,14 +4133,15 @@ static void low_power(bool on)                    /* the pet fell asleep (game L
         if (s_pm_awake && s_awake_released) esp_pm_lock_acquire(s_pm_awake);
         s_awake_released = false;
         s_pet_asleep = false;
+        /* Once awake, a producer no longer signals the sleeping DAC. */
+        if (s_audio_task_h) xTaskNotifyGive(s_audio_task_h);
         esp_lv_adapter_resume();
         ESP_LOGI(TAG, "Woke up: the emulator napped %lu times, %lu ms in total", (unsigned long)s_nap_n, (unsigned long)s_nap_ms);
     }
 }
 
-/* Power saving (2026-11-18): the speaker amplifier and the ES8311 codec are switched off after 1.5 s of
- * silence (esp_codec_dev_close: PA pin off, codec suspended, I2S stopped) and on again for the next sound
- * (~10 ms, well inside the 50 ms audio latency). */
+/* In games the silent codec and amplifier shut down after the idle timeout.
+ * A timed sleep parks the audio task immediately. */
 #define AUDIO_OFF_AFTER_MS 10000                 /* in games; in the menus the speaker stays on */
 static bool s_audio_open = true;                  /* opened at boot */
 #define AUDIO_WAKE_MS 150                         /* codec + amplifier need this long before sound comes out (60 cut the start) */
@@ -4190,11 +4192,6 @@ static void audio_task(void *arg)
     static DmcPiezo dc_osc;
     uint32_t hz = 0;            /* tone being played */
     static MixTap tap;
-    WgNotes score={{0}};
-    uint64_t score_at=0;
-    enum { WG_UNIT=AUDIO_RATE*8/1000, WG_BEAT=5*WG_UNIT, WG_LENGTH=4*WG_BEAT };
-    unsigned score_pos=WG_LENGTH;
-    bool score_events=false;
     uint32_t phase = 0;         /* square wave phase, 16.16 fixed point of half periods */
     int64_t last_sound = esp_timer_get_time();   /* when a sample was last not silent */
 
@@ -4273,16 +4270,20 @@ static void audio_task(void *arg)
         }
         uint64_t emu = read_cycles();                                   /* guest ns */
         const bool short_classic = s_cls;
-        const bool wg_audio = s_t18 && s_wg_hybrid;
-        if (!wg_audio || !started) { score_pos=WG_LENGTH; score_events=false; }
+        /* Both machines feed the same M!X clock, event queue, block
+         * scheduler and oscillator. UART confirmation belongs to M!X. */
+        const bool t18_audio=s_t18;
         const bool mix_guest=s_mix_audio;
-        const bool link_audio=mix_guest && s_mix_link_audio;
+        const bool link_audio=(mix_guest && s_mix_link_audio) ||
+                              (t18_audio && s_t18_link_audio);
+        const int level=s_sound;
         if (!started || !mix_guest) tap=(MixTap){0};
         else if (!link_audio) tap.match=tap.play=0;
-        const bool mix_audio = mix_guest || wg_audio;
-        const bool fast_audio = mix_audio || s_t18 || s_dmc_active;
-        const uint32_t lat_ms = mix_audio ? MIX_LATENCY_MS : (s_t18 || s_dmc_active) ? AUDIO_LATENCY_T18_MS : short_classic ? CLASSIC_LATENCY_MS : COLOUR_LATENCY_MS;
-        const uint64_t look = (uint64_t)(mix_audio ? MIX_LOOK_MS : s_dmc_active ? AUDIO_LATENCY_T18_MS : s_t18 ? T18_NOTE_LOOK_MS : short_classic ? CLASSIC_NOTE_LOOK_MS : COLOUR_NOTE_LOOK_MS) * 1000000ULL;
+        const bool mix_audio = mix_guest || t18_audio;
+        const bool direct_audio = s_dmc_active;
+        const bool fast_audio = mix_audio || direct_audio;
+        const uint32_t lat_ms = t18_audio ? AUDIO_LATENCY_T18_MS : mix_audio ? MIX_LATENCY_MS : s_dmc_active ? AUDIO_LATENCY_T18_MS : short_classic ? CLASSIC_LATENCY_MS : COLOUR_LATENCY_MS;
+        const uint64_t look = (uint64_t)(t18_audio ? T18_NOTE_LOOK_MS : mix_audio ? MIX_LOOK_MS : s_dmc_active ? AUDIO_LATENCY_T18_MS : short_classic ? CLASSIC_NOTE_LOOK_MS : COLOUR_NOTE_LOOK_MS) * 1000000ULL;
         uint64_t lat = (uint64_t)lat_ms * 1000000ULL;
         uint64_t chunk = (uint64_t)AUDIO_CHUNK * 1000000000ULL / AUDIO_RATE;   /* guest ns per chunk at real speed */
         if (emu < lat) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
@@ -4290,7 +4291,14 @@ static void audio_task(void *arg)
         /* (2026-12-05, owner: the first notes of the Meets/On start-up melody were skipped or rushed: the emulator catches up in
          * a burst after loading, and a jump ahead at 0.5 s behind threw the first notes away. Meets/On catch up below by
          * skipping silences only, so they jump only when more than 3 s behind) */
-        if (!started || target > aclk + 375 * chunk) { aclk = target > chunk ? target - chunk : 0; started = true; s_t18_grp_end = 0; }
+        if (!started || target > aclk + 375 * chunk) {
+            aclk = target > chunk ? target - chunk : 0;
+            if (direct_audio && s_tone_tail!=__atomic_load_n(&s_tone_head,__ATOMIC_ACQUIRE)) {
+                uint64_t first=s_tone_q[s_tone_tail & (TONE_Q-1)].ns;
+                if (first<aclk) aclk=first;
+            }
+            started = true; s_t18_grp_end = 0;
+        }
 
         /* How much guest time this chunk covers: normally one chunk; less if the emulator is behind
          * (sound slows down with it), a little more if we are lagging (catch up gently). */
@@ -4301,7 +4309,7 @@ static void audio_task(void *arg)
              * speed for their real length. Behind: wait (silence) rather than run ahead of the emulator; lagging:
              * catch up only by skipping silence (never inside a tone, never past a queued sound). */
             adv = avail < chunk ? avail : chunk;
-            bool ingroup = score_pos<WG_LENGTH || hz != 0 || aclk < s_t18_grp_end + T18_GROUP_GAP_NS;
+            bool ingroup = hz != 0 || aclk < s_t18_grp_end + T18_GROUP_GAP_NS;
             if (avail > 2 * chunk && !ingroup) {
                 /* (2026-12-03 v2: only a silence longer than 100 ms - melodies have ~7 ms gaps between notes, skipping
                  * them ran the notes together; the time is made up in the pause after the melody) */
@@ -4317,13 +4325,13 @@ static void audio_task(void *arg)
                 adv = avail < chunk ? avail : chunk;
             }
             /* (v3) a sound that has started plays on at real speed up to what the emulator has done (its end is known:
-             * see T18_NOTE_LOOK_MS), not only up to the buffer's target */
+             * see MIX_LOOK_MS), not only up to the buffer's target */
             /* (v4, 2026-12-03: the 8 ms gaps between notes waited for the buffer target too -> broken-up, drawn-out
              * melodies) the whole group - notes and the short gaps between them - plays straight through */
             if (ingroup) { uint64_t av2 = emu > aclk ? emu - aclk : 0; adv = av2 < chunk ? av2 : chunk; }
         }
 
-        if (!s_audio_open && s_pet_asleep && s_tone_tail == s_tone_head) {   /* asleep and silent: nap */
+        if (!s_audio_open && s_pet_asleep && s_tone_tail == __atomic_load_n(&s_tone_head,__ATOMIC_ACQUIRE)) {
             aclk = target;
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));   /* tone_hook wakes us for a sound */
             continue;
@@ -4336,27 +4344,15 @@ static void audio_task(void *arg)
             uint64_t back = (uint64_t)(AUDIO_WAKE_MS > lat_ms ? AUDIO_WAKE_MS - lat_ms + 20 : 20) * 1000000ULL;
             aclk = aclk > back ? aclk - back : 0;
         }
-        /* Publish the tone and its optional score together. Observe one
-         * producer boundary per DAC block, including during a note. */
-        const uint32_t wg_head=wg_audio ? __atomic_load_n(&s_tone_head,__ATOMIC_ACQUIRE) : 0;
-        if (wg_audio && !hz && score_pos>=WG_LENGTH && s_tone_tail!=wg_head &&
-            __atomic_load_n(&wg_released,__ATOMIC_ACQUIRE)==s_tone_tail+1u &&
-            s_wg_notes[s_tone_tail & (TONE_Q-1)].pitch[0]) {
-            /* Only skip silence leading into a confirmed four-note cue.
-             * Do not run ahead of the ARM timer or shorten another note. */
-            uint64_t cue=s_tone_q[s_tone_tail & (TONE_Q-1)].ns;
-            if (aclk<=cue && emu>=cue+chunk) { aclk=cue; adv=chunk; }
-        }
-        if (!tap.match && !tap.play && score_pos>=WG_LENGTH && s_tone_tail != (wg_audio ? wg_head : s_tone_head) && !(hz != 0 || aclk < s_t18_grp_end + T18_GROUP_GAP_NS)) {
+        if (!tap.match && !tap.play && s_tone_tail != s_tone_head && !(hz != 0 || aclk < s_t18_grp_end + T18_GROUP_GAP_NS)) {
             /* 2026-12-03 v3 (owner: the room-switch sound still stretched): a sound starts only once the emulator has run
-             * T18_NOTE_LOOK past its start, so its end is already known and it plays for exactly its real length. Behind:
+             * its look-ahead interval past its start, so its end is already known and it plays for exactly its real length. Behind:
              * the sound waits (silence before it) instead of being held on while the emulator catches up. */
             uint64_t ne = s_tone_q[s_tone_tail & (TONE_Q - 1)].ns;
             /* M!X and ON/Meets can play a complete beep immediately. For an unfinished
              * first note, build a cushion against a long draw or flash write. */
             bool complete_note = fast_audio &&
                 __atomic_load_n(&s_tone_head,__ATOMIC_ACQUIRE)-s_tone_tail>=2;
-            if (wg_audio && s_wg_notes[s_tone_tail & (TONE_Q-1)].pitch[0]) complete_note=true;
             if (ne < aclk + adv && emu < ne + look && !complete_note) {
                 if (s_audio_open) {
                     memset(pcm,0,AUDIO_CHUNK*sizeof(*pcm));
@@ -4368,32 +4364,31 @@ static void audio_task(void *arg)
                 continue;
             }
         }
-        /* The ON source can publish 2 ms at a time to the M!X clock.
-         * A DAC block always costs 8 ms. Never map a partial guest block
-         * to all 256 samples. Keep the unplayed data for the next write. */
-        if ((wg_audio || link_audio || s_dmc_active) && adv<chunk) {
-            const bool active=score_pos<WG_LENGTH || hz || aclk<s_t18_grp_end+T18_GROUP_GAP_NS;
+        /* An actual link pause can drain the clock. In regular play
+         * M!X consumes even a partial time slice and maintains phase. */
+        if ((link_audio || direct_audio) && adv<chunk) {
+            const bool active=hz || aclk<s_t18_grp_end+T18_GROUP_GAP_NS;
             const uint64_t limit=active ? emu : target;
             adv=(limit>=aclk+chunk) ? chunk : 0;
         }
         if (hz && adv < chunk) {
-            if (mix_audio && !wg_audio) mix_audio_starved++;
+            if (mix_guest) mix_audio_starved++;
             else if (s_t18) t18_audio_starved++;
         }
         /* R12 deliberately pauses guest time during a transfer. Do not
          * sustain the last buzzer forever if that pause drains the buffer. */
-        const bool block_hold = !adv && (link_audio || s_dmc_active || (s_t18 && (wg_audio || emu <= aclk)));
+        const bool block_hold = !adv && (link_audio || direct_audio);
         uint32_t inc = 0;
         bool loud = false;
         /* Meets / On (2026-12-03): the real piezo buzzer's sound (piezo_set: harmonics weighted like the owner's recording of
          * a real Tamagotchi On; the same notes and timing as the plain square wave) */
         static uint32_t pz_hz, pz_n, pz_inc[8], pz_ph[8], pz_env; static bool pz_soft; static int32_t pz_amp[8];
         static int16_t *pz_sin;                                            /* 1024 entries (PSRAM) */
-        if (!s_dmc_active && !pz_sin && (pz_sin = heap_caps_malloc(1024 * 2, MALLOC_CAP_SPIRAM)))
+        if (!direct_audio && !pz_sin && (pz_sin = heap_caps_malloc(1024 * 2, MALLOC_CAP_SPIRAM)))
             for (int k = 0; k < 1024; k++) pz_sin[k] = (int16_t)(32767.0 * sin(2.0 * M_PI * k / 1024.0));
         for (int i = 0; i < AUDIO_CHUNK; i++) {
             uint64_t c = aclk + adv * (uint64_t)i / AUDIO_CHUNK;
-            while (wg_audio ? (!block_hold && (int32_t)(wg_head-s_tone_tail)>0) : (!(s_dmc_active && block_hold) && s_tone_tail!=s_tone_head)) {
+            while (!(direct_audio && block_hold) && s_tone_tail!=s_tone_head) {
                 ToneEvt *ev = &s_tone_q[s_tone_tail & (TONE_Q - 1)];
                 if (ev->ns > c) break;
                 hz = ev->hz;
@@ -4402,46 +4397,19 @@ static void audio_task(void *arg)
                     else if (mix_tap_event(&tap,s_tone_q,s_tone_tail,
                                            __atomic_load_n(&s_tone_head,__ATOMIC_ACQUIRE))) hz=0;
                 }
-                if (wg_audio && hz) {
-                    const WgNotes *next=&s_wg_notes[s_tone_tail & (TONE_Q-1)];
-                    if (next->pitch[0]) {
-                        score=*next; score_pos=0; score_at=ev->ns; score_events=true;
-                        hz=0;
-                    } else if (score_events) {
-                        /* Consume the matching Timer E changes once. A different
-                         * attack supersedes the score at its real timestamp. */
-                        uint64_t dt=ev->ns-score_at;
-                        unsigned k=(unsigned)((dt+20000000ULL)/40000000ULL);
-                        if (dt<156000000ULL && k<4 && score.pitch[k]==hz &&
-                            dt+6000000ULL>=k*40000000ULL && dt<=k*40000000ULL+6000000ULL)
-                            hz=0;
-                        else {
-                            if(score_pos<WG_LENGTH) wg_interrupted++;
-                            score_pos=WG_LENGTH; score_events=false;
-                        }
-                    }
-                }
                 s_tone_tail++;
             }
-            /* A confirmed ROM score can finish on the DAC clock while
-             * the ARM producer works on the next frame. No synthetic
-             * button beep, and no access to game memory on this task. */
-            const bool in_score=score_pos<WG_LENGTH;
             const bool confirm=link_audio && tap.play;
-            const bool audio_hold=block_hold && !in_score && !confirm;
+            const bool audio_hold=block_hold && !confirm;
             uint32_t voice=confirm ? mix_tap_sample(&tap) : hz;
-            if (in_score) {
-                voice=score_pos%WG_BEAT<4*WG_UNIT ? score.pitch[score_pos/WG_BEAT] : 0;
-                score_pos++;
-            }
-            if (s_dmc_active && s_audio_mode == AU_PIEZO) {
+            if (direct_audio && s_audio_mode == AU_PIEZO) {
                 pcm[i]=dc_piezo_sample(&dc_osc,audio_hold ? 0 : voice,AUDIO_RATE,BUZZER_AMPLITUDE*s_sound/100);
                 if(pcm[i])loud=true;
             } else if (s_audio_mode && s_audio_mode != AU_PIEZO) {                 /* FILTERED / ENHANCED (classic_audio.h) */
                 static cl_audio cla;
                 const uint32_t pitch=s_dmc_active ? voice & 65535u : voice;
                 const uint32_t th = !audio_hold && pitch > 40 && pitch < (s_dmc_active ? 12001u : 8000u) ? pitch : 0;            /* (0: the note fades out over its edge) */
-                int amp = BUZZER_AMPLITUDE * s_sound / 100;
+                int amp = BUZZER_AMPLITUDE * level / 100;
                 if (s_dmc_active && (voice & DMC_TONE_SOFT)) amp /= 2;
                 pcm[i] = (s_audio_mode == CL_AUDIO_ENHANCED || (s_dmc_active && th>7000u)) ? dt_audio_sample(&cla, th, AUDIO_RATE, amp) : cl_audio_sample(&cla, th, AUDIO_RATE, amp);
                 if (amp && th) loud = true;
@@ -4481,14 +4449,14 @@ static void audio_task(void *arg)
                 int32_t v = 0;
                 for (uint32_t h = 0; h < pz_n; h++) { pz_ph[h] += pz_inc[h]; v += (int32_t)(((int64_t)pz_amp[h] * pz_sin[pz_ph[h] >> 22]) >> 16); }   /* (64-bit: a loud single tone overflowed 32 bits) */
                 v = (int32_t)((int64_t)v * pz_env / 256);
-                int amp = BUZZER_AMPLITUDE * s_sound / 100;
+                int amp = BUZZER_AMPLITUDE * level / 100;
                 int32_t o = (int32_t)((int64_t)v * amp / 32767);
                 pcm[i] = (int16_t)(o > 32767 ? 32767 : o < -32767 ? -32767 : o); if (amp) loud = true;
             } else if (!audio_hold && (s_dmc_active ? ((voice & 65535u)>40 && (voice & 65535u)<=12000) : (voice>40 && voice<8000))) {
                 const uint32_t pitch=s_dmc_active ? voice & 65535u : voice;
                 inc = (uint32_t)(((uint64_t)pitch * 2 << 16) / AUDIO_RATE);   /* half periods per sample, 16.16 */
                 phase += inc;
-                int amp = BUZZER_AMPLITUDE * s_sound / 100;
+                int amp = BUZZER_AMPLITUDE * level / 100;
                 if (s_dmc_active && (voice & DMC_TONE_SOFT)) amp /= 2;
                 pcm[i] = (int16_t)(((phase >> 16) & 1) ? amp : -amp);
                 if (amp) loud = true;
@@ -7092,7 +7060,7 @@ static void emu_task(void *arg)
                         kq_reset(); mix_keys=want; mix_key_until=0; mix_boost_end=0;
                     } else {
                         const uint8_t before=mix_keys;
-                        mix_key_step(mix_ns,&mix_keys,&mix_key_until);
+                        game_key_step(mix_ns,&mix_keys,&mix_key_until,KQ_PRESS_NS,KQ_RELEASE_NS);
                         if ((mix_keys&~before) && mix_fast && !mix_guard) {
                             mix_boost_end=mix_ns+300000000ULL;
                             mix_windows=g_lcd_wdone;
@@ -7826,7 +7794,7 @@ static void t18_emu_task(void *arg)
     int64_t last = esp_timer_get_time(), owed = 0, st_t0 = last, st_busy = 0, clk_pend = 0, last_nap = 0, adapt_t = last;
     uint64_t gns = 0, st_g0 = 0;
     StableNote t18_note = {0};
-    uint64_t wg_sound_ns=0;
+    s_t18_link_audio=false;
     uint32_t starve0 = t18_audio_starved, full0 = t18_audio_full, waits0 = s_t18_note_waits;
     int cpu_k = 4, cpu_ok = 0, k_min = 4, k_max = 4;   /* CPU adapt: the game's CPU at 4/cpu_k of its clock */
     int64_t ad_busy = 0;                                 /* ESP time spent emulating since the last adapt check */
@@ -7844,6 +7812,7 @@ static void t18_emu_task(void *arg)
     t18g_set_cpu_k(cpu_k);
     { extern uint32_t t18_hle_q, t18_fp_q; t18_hle_q = 16; t18_fp_q = 16; }
     int r02_mode=-1, r02_rate=0;
+    int64_t held_us = 0;                         /* R65, time to settle while the toy is powered down */
     bool peer_lock = false;                       /* (Rurounik R26) a nest-to-nest link holds the native CPU ratio */
     while (s_emu_running) {
         int64_t now = esp_timer_get_time();
@@ -7851,6 +7820,10 @@ static void t18_emu_task(void *arg)
         last = now;
         if (peer_lock && owed>MIX_LINK_LAG_NS) owed=MIX_LINK_LAG_NS;
         else if (owed > 2000000000LL) owed = 2000000000LL;
+        int64_t repaid = t18_pace_sleep(&held_us,owed/1000,held_us>0 && t18g_off(),
+                            key_hold || gmask || s_btn_mask || s_kq_tail!=s_kq_head ||
+                            t18link_on() || peer_lock || s_time_warp!=1 || s_vlcd_direct);
+        owed+=repaid*1000;
         /* boosted (FAST MENUS) and 12 ms behind: a step back at once, not at the next 50 ms check */
         if (boost_t0 && owed > boost_lag) boost_lag = owed;
         if (cpu_k < 4 && owed > 12000000LL) { cpu_k++; t18g_set_cpu_k(cpu_k); cpu_ok = 0; }
@@ -7872,6 +7845,7 @@ static void t18_emu_task(void *arg)
                 if (peer_strip_request && !t18link_on()) t18_peer_strip(false);
                 if (peer_lock != t18link_peer_active()) {
                     peer_lock=t18link_peer_active();
+                    s_t18_link_audio=peer_lock;
                     /* R11: both peers use the native CPU/timer ratio, not independent adaptive dividers. */
                     cpu_k=4; t18g_set_cpu_k(4); cpu_ok=0;
                     behind_t0=0; owed_prev=0;
@@ -7902,9 +7876,13 @@ static void t18_emu_task(void *arg)
                 }
                 if (key_hold && owed < 4000000LL) key_hold = false;
                 uint8_t previous_mask = gmask;
-                if (s_wg_hybrid && s_t18_scr_on && !key_hold && !s_vlcd_direct && !t18link_on())
-                    mix_key_step(gns,&gmask,&gm_until);
-                else if (gns >= gm_until && !key_hold) {        /* the next queued button change, after the last one's minimum length */
+                const bool seamless=t18g_seamless();
+                if ((s_wg_hybrid || seamless) && s_t18_scr_on && !key_hold && !s_vlcd_direct && !t18link_on()){
+                    const bool choosing=seamless && t18g_item_selector();
+                    game_key_step(gns,&gmask,&gm_until,
+                                  choosing ? T18_SELECT_NS : seamless ? T18_PRESS_NS : KQ_PRESS_NS,
+                                  choosing ? T18_SELECT_NS : seamless ? T18_RELEASE_NS : KQ_RELEASE_NS);
+                }else if (gns >= gm_until && !key_hold) {        /* the next queued button change, after the last one's minimum length */
                     if (s_kq_over) { s_kq_over = 0; s_kq_tail = s_kq_head; gmask = s_kq_last; gm_until = gns + KQ_PRESS_NS; }
                     else if (s_kq_tail != s_kq_head) {
                         uint8_t nm = s_kq[s_kq_tail % KQ_N]; s_kq_tail = s_kq_tail + 1;
@@ -7918,12 +7896,11 @@ static void t18_emu_task(void *arg)
                  * burst. A held button cannot renew the 300 ms window. */
                 extern uint32_t t18_hle_q;
                 if (s_wg_hybrid) {
-                    if (gmask & ~previous_mask) wg_armed=false;
                     t18g_wg_input(s_fast_menus && s_t18_scr_on && !t18link_on() &&
                                   !s_vlcd_direct && !s_t18rec && ezgrow_state()==EG_IDLE,
                                   previous_mask,gmask);
                 }
-                if (!s_fast_menus || !s_t18_scr_on || t18link_on() || s_vlcd_direct) {
+                if (seamless || !s_fast_menus || !s_t18_scr_on || t18link_on() || s_vlcd_direct) {
                     home_end = 0;
                     t18_hle_q = 16; boost_t0 = 0;
                 } else if ((gmask & ~previous_mask) && t18g_away() != 1 && esp_timer_get_time() - s_t18_lit_t > 3000000 && owed <= 12000000LL) {
@@ -7957,6 +7934,9 @@ static void t18_emu_task(void *arg)
 #if TL_DEVLOG
                 const int64_t r0_ = esp_timer_get_time();
 #endif
+                t18g_radio_busy(t18link_on());
+                t18g_fast_menus(s_fast_menus && !s_vlcd_direct && !s_t18rec &&
+                                !peer_lock && s_time_warp==1 && ezgrow_state()==EG_IDLE);
                 t18g_run_us(us, gmask);
 #if TL_DEVLOG
                 if (!s_t18_scr_on) { s_ob_run += esp_timer_get_time() - r0_; s_ob_steps++; s_ob_us += us; }
@@ -7964,7 +7944,7 @@ static void t18_emu_task(void *arg)
                 if (ezgrow_state() != EG_IDLE) ezgrow_step(us, gmask);   /* (EZGROW) */
                 if (t18g_home_shortcut(gns < home_end && s_fast_menus)) home_shorts++;   /* (FAST MENUS: no half-second wait back home) */
                 dg_last = esp_timer_get_time();
-                if (t18_fp_calls - sv_prev >= 4u) {          /* (the game is writing its flash) */
+                if (!peer_lock && t18_fp_calls - sv_prev >= 4u) {          /* (the game is writing its flash) */
                     sv_last = dg_last;
                     if (!sv_on) { sv_on = true; sv_boosts++; extern uint32_t t18_fp_q; t18_fp_q = SAVE_FP_Q; }
                 }
@@ -7976,22 +7956,35 @@ static void t18_emu_task(void *arg)
                     uint32_t b = (uint32_t)((dg_last - s0_) * 256 / (int64_t)us);
                     s_t18_busy = (s_t18_busy * 15u + (b > 512u ? 512u : b)) / 16u;
                 }
-                gns += us * 1000ULL; owed -= (int64_t)us * 1000;
-                s_t18rec_gns = gns;                        /* (writes between steps are recorded at the next step's start) */
-                if (s_wg_hybrid) mix_sound_step(&t18_note,&wg_sound_ns,us*1000ULL,t18g_tone_hz());
-                else stable_sample(&t18_note, gns, t18g_tone_hz());
+                owed -= (int64_t)us * 1000;
+                /* Publish the executed slice before acquiring the picture
+                 * lock. The only device-specific input is the PWM reader. */
+                mix_sound_step(&t18_note,&gns,us*1000ULL,t18g_tone_hz());
+                s_t18rec_gns=gns;
                 const bool lit=t18g_screen_on(), wake=(lit!=s_t18_scr_on);
-                if (wake && lit) s_t18_wake_pic0 = s_t18_pic_n;
+                if (wake && !lit) s_t18_wake_key=false;
+                if (!s_t18_scr_on && (gmask & ~previous_mask)) s_t18_wake_key=true;
+                if (wake && lit) s_t18_wake_pic0=s_t18_pic_n;
                 bool r02_publish=false, changed=false, repeat=false;
                 const uint16_t *pic = t18g_take_view(&repeat);
                 if (pic) {
-                    /* s_pic belongs to this worker. The display only reads
-                     * s_ready under its own lock, never a borrowed view. */
+                    /* The display and producer exchange ownership only
+                     * inside the same lock used to take a snapshot. */
                     xSemaphoreTake(s_ready_mtx, portMAX_DELAY);
                     const bool force = s_show_all || s_lcd_off_shown || (wake && lit);
                     if (!repeat || force) {
                         const size_t bytes = GRAM_W*GRAM_H*sizeof(*pic);
-                        changed = colour_publish(s_ready,pic,bytes);
+                        /* Seamless already compared the full 32 KiB. */
+                        if (!repeat && t18g_seamless()) {
+                            /* Exchange two equally sized PSRAM allocations.
+                             * The consumer copies to s_shown under this same
+                             * lock before doing any asynchronous transfer. */
+                            _Static_assert(GRAM_W==T18G_W && GRAM_H==T18G_H,"T18 frame size");
+                            uint16_t *done=t18g_exchange_view(&s_ready[0][0]);
+                            if (done) s_ready=(uint16_t (*)[GRAM_W])done;
+                            else memcpy(s_ready,pic,bytes);
+                            changed=true;
+                        } else changed=colour_publish(s_ready,pic,bytes);
                     }
                     s_t18_pic_n++;
                     if (changed || force) {
@@ -8025,11 +8018,27 @@ static void t18_emu_task(void *arg)
                         if (cpu_k < 4) { cpu_k = 4; t18g_set_cpu_k(cpu_k); cpu_ok = 0; }
                     }
                 }
-                if (s_wg_hybrid && r02_publish && t18g_wg_presented()) wg_release_score();
                 if (lit && !s_t18_scr_on) s_t18_lit_t = esp_timer_get_time();   /* (screen came on: no FAST MENUS boost for a moment) */
                 s_t18_scr_on=lit;
                 if ((r02_publish||wake) && s_present_on && !s_vlcd_direct) xSemaphoreGive(s_present_req);
-                publish_cycles(s_wg_hybrid ? wg_sound_ns : gns);
+                /* A completed ON/Meets frame owns its display interval. Leave
+                 * link, recording, wake catch-up and speed modes untouched.
+                 * owed is in ns, in integral multiples of 1000 in this task. */
+                if (r02_publish && t18g_seamless() && s_present_on && !s_vlcd_direct && !s_t18rec) {
+                    const int64_t finished=esp_timer_get_time();
+                    int64_t balance=owed/1000;
+                    unsigned hz=mode==0?60u:mode==1?30u:(unsigned)rate;
+                    const bool from_clock=t18g_take_clock_frame();
+                    const int64_t old_held=held_us;
+                    if(t18_pace_frame(&held_us,&balance,finished-last,hz,
+                                      lit && !key_hold,peer_lock || t18link_on(),s_time_warp)){
+                        if(from_clock && s_kq_head==s_kq_tail && !(gmask&~2u))
+                            t18_pace_clock(&held_us,&balance,old_held,MIX_LATENCY_MS*1000LL);
+                        owed=balance*1000;
+                        last=finished;
+                        break;
+                    }
+                }
                 /* A burst behind real time must not immediately replace
                  * the page we just queued. Yield once, bounded, without
                  * advancing RTC, throwing away ARM time or delaying BLE. */
@@ -8085,7 +8094,7 @@ static void t18_emu_task(void *arg)
         /* the game set its own clock (its first-start setup): put the board's time back half a second later */
         if (t18g_clock_was_set() && s_clock_sync) clk_pend = now + 500000;
         if (s_clk_resync) { s_clk_resync = false; clk_pend = now; }   /* CLOCK SYNC back ON */
-        if (clk_pend && now >= clk_pend) { clk_pend = 0; t18_board_time(); ESP_LOGI(TAG, "The game set its own clock; put back to the board's date and time"); }
+        if (clk_pend && now >= clk_pend) { clk_pend = 0; held_us = 0; t18_board_time(); ESP_LOGI(TAG, "The game set its own clock; put back to the board's date and time"); }
         if (s_snap_req) { ezgrow_before_snapshot(); if (t18g_snapshot()) pet_grab_t18(true); s_snap_req = false; s_snap_done = true; }
         {   static int64_t pet_t, key_t; int64_t tn = esp_timer_get_time();
             if (s_btn_mask) key_t = tn;                /* (not while keys are used: up to 28 ms per look) */
@@ -8123,14 +8132,9 @@ static void t18_emu_task(void *arg)
                 uint32_t sum = 0; for (int i = 0; i < 8; i++) sum += t18_tmr_w[i];
                 uint32_t starve = t18_audio_starved, full = t18_audio_full, waits = s_t18_note_waits;
                 if (t18_tmr_w[4] || s_tone_changes || starve != starve0 || full != full0 || waits != waits0)
-                    ESP_LOGI(TAG, "ON/Meets R22 | tones %lu | audio waits %lu ms, short blocks %lu, queue full %lu",
+                    ESP_LOGI(TAG, "ON/Meets R70 | tones %lu | audio waits %lu ms, short blocks %lu, queue full %lu",
                              (unsigned long)s_tone_changes, (unsigned long)((waits-waits0)*8u),
                              (unsigned long)(starve-starve0), (unsigned long)(full-full0));
-                if (s_wg_hybrid && s_tone_changes) {
-                    extern uint32_t t18_wg_windows;
-                    ESP_LOGI(TAG, "WG R22 | windows %lu, page cues %lu, interrupted %lu",
-                             (unsigned long)t18_wg_windows, (unsigned long)wg_cues, (unsigned long)wg_interrupted);
-                }
                 waits0=waits; starve0=starve; full0=full;
                 (void)sum; memset(t18_tmr_w, 0, sizeof t18_tmr_w); t18_aud_fast = t18_aud_duty = 0; s_tone_changes = 0; }
             {   extern int t18_xjit_on; extern uint32_t t18_xj_blocks, t18_xj_runs, t18_xj_flushes, t18_xj_changed;
@@ -8179,7 +8183,9 @@ static void t18_emu_task(void *arg)
         /* DEEP SLEEP (2026-12-04): while the game's screen is off it costs ~1% of the ESP, but waking every millisecond kept
          * the board out of light sleep (overnight ~6 %/h). Now it naps up to T18_NAP_MS and then catches up the game time
          * in one burst; a key (key_isr / game loop), a job or a snapshot wakes it at once. Not while Bluetooth is on. */
-        if (!s_t18_scr_on && s_pet_asleep && owed < 2000000LL && !t18link_on() && !peer_lock && !s_emu_job && !s_snap_req && s_emu_running) {
+        if (!repaid && !s_t18_scr_on && s_pet_asleep && owed < 2000000LL &&
+            !gmask && !s_btn_mask && !s_kq_over && s_kq_tail==s_kq_head &&
+            !t18link_on() && !peer_lock && !s_emu_job && !s_snap_req && s_emu_running) {
             int64_t n0_ = esp_timer_get_time(); last_nap = n0_;
             pm_hold(s_pm_emu, false);
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(T18_NAP_MS));
@@ -8190,6 +8196,7 @@ static void t18_emu_task(void *arg)
         else if (owed < 2000000LL || now - last_nap > 50000) { int64_t n0_ = esp_timer_get_time(); last_nap = now; pm_hold(s_pm_emu, false); vTaskDelay(1);
             int64_t nd_ = esp_timer_get_time() - n0_; dg_nap += nd_; dg_naps++; if (nd_ > dg_napmax) dg_napmax = nd_; if (nd_ > 3000) dg_longnaps++; }
     }
+    s_t18_link_audio=false;
     if(peer_lock && s_pm_peer) esp_pm_lock_release(s_pm_peer);
     t18_peer_strip(false);
     ezgrow_stop();                                /* (EZGROW: the clock back to normal before the final save) */
@@ -8362,10 +8369,6 @@ static bool t18_start(const char *filename)
         show_error("OUT OF MEMORY", s_loading_name);
         return false;
     }
-    wg_score_read=t18g_wg_score;
-    wg_cues=wg_interrupted=0;
-    wg_armed=false;
-    __atomic_store_n(&wg_released,s_tone_head,__ATOMIC_RELEASE);
     s_wg_hybrid=t18g_wonder();
     if (s_wg_hybrid) ESP_LOGI(TAG,"WG R22 | ARM + M!X | prepared rows + internal DMA");
     s_t18 = true;
@@ -8434,6 +8437,7 @@ static bool t18_start(const char *filename)
     memset(s_gram, 0, GRAM_W * GRAM_H * sizeof(uint16_t));
     memcpy(s_ready, s_gram, GRAM_W * GRAM_H * sizeof(uint16_t));
     s_ready_new = false; s_ready_t = 0; s_t18_scr_on = false;
+    s_t18_wake_key=false; s_t18_wake_pic0=s_t18_pic_n;
     game_display_begin();
     ESP_LOGI(TAG, "T18 game %s%s, translator %s (+%u KB in %d extra pieces) | internal RAM free %u, largest DMA block %u | PSRAM free %u KB", filename,
              s_game_restored ? " (from its save)" : " (fresh start)", xjit ? "on" : "OFF (no fast memory)", (unsigned)(s_xjx_bytes / 1024), s_xjx_n, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
@@ -9753,7 +9757,11 @@ static void game_loop_run(void)
         keys_game &= (uint8_t)~qm_hold;
         s_btn_mask = (uint8_t)((c_block ? (keys_game & ~4) : keys_game) | (now < wake_until ? 1 : 0)
                              | (care_c_from && now >= care_c_from && now < care_c_from + 150000 ? 4 : 0));   /* the C that closed a menu is not for the game */
-        if (s_t18 || s_mix_audio) kq_push(s_btn_mask);
+        if (s_t18 || s_mix_audio) {
+            const bool notify=s_t18 && s_pet_asleep && s_btn_mask!=s_kq_last;
+            kq_push(s_btn_mask);
+            if (notify && s_emu_task_h) xTaskNotifyGive(s_emu_task_h);
+        }
         if (s_cls && cls_pad_count()) { pad_update(now, keys_game); s_btn_mask &= (uint8_t)~1; }   /* A = the button cursor */
         if (s_shotbar_req) {                          /* SCREENSHOT BUTTON chosen in the quick menu */
             s_shotbar_req = false;
@@ -13804,11 +13812,44 @@ static uint32_t fnv32(const uint8_t *p, size_t n) { uint32_t h = 2166136261u; wh
 #define DLC_MAX_INST 160
 typedef struct { const DlcDevice *d; int used[24]; uint32_t hash[DLC_MAX_INST]; int nh; } DlcState;
 static DlcState *s_dst;
+/* Use the installed bytes directly while the guest is stopped. All
+ * current T18 store records fit within a single 64 KiB flash block.
+ * Other cores and split records still use the normal export path. */
+static const uint8_t *dlc_job_record(const DlcKind *k,int slot,size_t len,uint8_t **scratch,uint32_t *hash)
+{
+    if ((unsigned)slot>=(unsigned)k->nslots || len<0x60 || len>k->slotsz || len>0x10000) return NULL;
+    /* Some ON/Meets records (Moon Terrace, Magic Hut) list the payload
+     * length without the final two bytes. Match dlc_extract2 on SD.
+     * Never read a trailer from the adjacent slot. */
+    bool trailer=k->kind>=100 && len+2<=k->slotsz && len+2<=0x10000;
+    size_t span=trailer ? len+2 : len;
+    const uint8_t *p=NULL;
+    if (k->kind>=100) p=t18g_flash_view(k->base+(uint32_t)slot*k->slotsz,(uint32_t)span);
+    if (!p) {
+        if (!*scratch) *scratch=heap_caps_malloc(0x10000,MALLOC_CAP_SPIRAM);
+        if (!*scratch) return NULL;
+        dlc_read(s_emu,k,slot,*scratch,span);
+        p=*scratch;
+    }
+    if (!trailer) *hash=fnv32(p,len);
+    else {
+        uint32_t sum=0,h=2166136261u;
+        for (size_t i=0;i<len;i++) { sum+=p[i]; h=(h^p[i])*16777619u; }
+        uint32_t tail=((uint32_t)p[len-2]<<8)|p[len-1];
+        if (((sum-p[len-2]-p[len-1])&0xffffu)!=tail &&
+            (sum&0xffffu)==(((uint32_t)p[len]<<8)|p[len+1])) {
+            h=(h^p[len])*16777619u;
+            h=(h^p[len+1])*16777619u;
+        }
+        *hash=h;
+    }
+    return p;
+}
 static void job_state(void *a)
 {
     DlcState *st = a;
     st->nh = 0;
-    uint8_t *buf = heap_caps_malloc(0x10000, MALLOC_CAP_SPIRAM);   /* (Meets/On locations are ~32 KB) */
+    uint8_t *buf = NULL;
     for (int i = 0; i < dlc_kind_count(st->d) && i < 24; i++) {
         const DlcKind *k = dlc_kind_at(st->d, i);
         st->used[i] = 0;
@@ -14140,7 +14181,9 @@ static bool t18_pic_at(const uint8_t *b, size_t n, size_t at, uint16_t *out, int
     const size_t p = at + 2;
     const int ln = BE16(p), pw = b[p + 2], ph = b[p + 3], nf = b[p + 4];
     if (pw < 8 || ph < 8 || !nf || nf > 16 || p + 2 + (size_t)ln > n) return false;
-    const size_t np = (size_t)(pw * ph) >> 1, te = p + 8 + 2 * (size_t)nf;
+    /* A final unpaired pixel still needs a byte. A truncated preview
+     * must be rejected before it can read into the next DLC record. */
+    const size_t np = ((size_t)pw * ph + 1u) >> 1, te = p + 8 + 2 * (size_t)nf;
     if (p + 2 + (size_t)ln < np) return false;
     const size_t pd = p + 2 + ln - np;
     if (pd < te || pd - te > 4) return false;
@@ -14427,11 +14470,10 @@ static void job_list(void *x)                         /* the occupied slots of a
         /* (2026-12-18, pictures in the store lists) its hash, as the SD files' index has it, and for Meets/On the picture */
         c->hash[c->n] = 0; c->pw[c->n] = 0;
         const size_t len = ((size_t)h[0x48] << 24) | ((size_t)h[0x49] << 16) | ((size_t)h[0x4A] << 8) | h[0x4B];
-        if (buf && len >= 0x60 && len <= c->k->slotsz && len <= 0x10000) {
-            dlc_read(s_emu, c->k, s, buf, len);
-            c->hash[c->n] = fnv32(buf, len);
+        const uint8_t *record=dlc_job_record(c->k,s,len,&buf,&c->hash[c->n]);
+        if (record) {
             int w, hh;
-            if (c->pics && t18_record_pic(buf, len, c->pics + (size_t)c->n * DLC_PIC * DLC_PIC, DLC_PIC, &w, &hh)) { c->pw[c->n] = w; c->ph[c->n] = hh; }
+            if (c->pics && t18_record_pic(record, len, c->pics + (size_t)c->n * DLC_PIC * DLC_PIC, DLC_PIC, &w, &hh)) { c->pw[c->n] = w; c->ph[c->n] = hh; }
         }
         c->slots[c->n++] = s;
     }
