@@ -535,6 +535,7 @@ static const MenuTheme THEMES[] = {
 };
 #define THEME_N ((int)(sizeof THEMES / sizeof THEMES[0]))
 static int s_theme;                                /* 0..THEME_N-1 the themes above, THEME_N = CUSTOM */
+static bool s_bank_orig;                          /* (2026-12-29) Digimon Bank: Rurounik's ORIGINAL colours instead of the menu THEME */
 static int s_theme_dark;                           /* DARK MODE (2026-12-18, Discord request): 1 light text on a dark background, 2 BLACK (2026-12-24: pure black, for AMOLED) */
 static uint16_t s_theme_cust[4];                   /* CUSTOM theme (2026-12-24, Discord): background, faded text, text, highlight (NVS "themecust") */
 static bool s_theme_cust_set;
@@ -10981,6 +10982,7 @@ static void brightness_load_apply(void)
         const bool had_look = nvs_get_i32(nvs, "lcdlook", &v) == ESP_OK;
         if (had_look) s_lcd_look = v != 0;
         {   /* the THEME is stored by name (NVS "themename"), so the list can be reordered or grown freely */
+            if (nvs_get_i32(nvs, "bankorig", &v) == ESP_OK) s_bank_orig = v != 0;
             if (nvs_get_i32(nvs, "darkmode", &v) == ESP_OK) s_theme_dark = v >= 0 && v <= 2 ? (int)v : 0;   /* (DARK MODE, 2026-12-18; 2 BLACK) */
             size_t cl = sizeof s_theme_cust;
             if (nvs_get_blob(nvs, "themecust", s_theme_cust, &cl) == ESP_OK && cl == sizeof s_theme_cust) s_theme_cust_set = true;
@@ -15930,7 +15932,7 @@ static void menus_menu(void)
 {
     int sel = 0;
     while (1) {
-        char mb[24], lo[24], th[24], dm[24], ro[24], cc[24];
+        char mb[24], lo[24], th[24], dm[24], ro[24], cc[24], bk[24];
         static const char *const MB[6] = { "PLAIN", "LIGHT", "DARK", "LINED", "MID", "LINE" };
         static const char *const LO[3] = { "ROLL", "SPIN", "PET" };
         static const char *const RO[5] = { "OLDEST", "NEWEST", "A-Z", "MOST PLAYED", "RECENT" };
@@ -15941,11 +15943,12 @@ static void menus_menu(void)
         list_item(mb, sizeof mb, IC_MENUBAR " MENU BAR", MB[s_menu_bar]);
         list_item(lo, sizeof lo, IC_LOADING " LOADING", LO[s_loader]);
         list_item(ro, sizeof ro, IC_ORDER " SORT", RO[s_rom_order]);   /* (2026-12-22, owner: was ROM ORDER in GAME LIST; "LIST ORDER" + "MOST PLAYED" is too wide) */
-        const char *items[6]; int id[6], n = 0;
+        list_item(bk, sizeof bk, IC_CDIGI " DIGIBANK", s_bank_orig ? "ORIGINAL" : "THEME");   /* (2026-12-29: its colours) */
+        const char *items[8]; int id[8], n = 0;
         items[n] = th; id[n++] = 0;
         if (s_theme == THEME_N) { items[n] = cc; id[n++] = 5; }
         if (s_theme < THEME_N) { items[n] = dm; id[n++] = 1; }   /* (CUSTOM and shared themes: their own colours, no DARK MODE) */
-        items[n] = mb; id[n++] = 2; items[n] = lo; id[n++] = 3; items[n] = ro; id[n++] = 4;
+        items[n] = mb; id[n++] = 2; items[n] = lo; id[n++] = 3; items[n] = ro; id[n++] = 4; items[n] = bk; id[n++] = 6;
         if (sel >= n) sel = n - 1;
         int k = run_list(IC_MENUBAR " MENUS", items, n, sel);
         if (k < 0) return;
@@ -15957,6 +15960,7 @@ static void menus_menu(void)
         else if (r == 2) { static const int NEXT[6] = { 2, 3, 1, 4, 5, 0 };   /* DARK -> LIGHT -> LINED -> MID -> LINE -> PLAIN -> DARK */
                            s_menu_bar = NEXT[s_menu_bar]; save_flag("menubar", s_menu_bar); }
         else if (r == 3) loader_pick();
+        else if (r == 6) { s_bank_orig = !s_bank_orig; save_flag("bankorig", s_bank_orig); }
         else rom_order_step();
     }
 }

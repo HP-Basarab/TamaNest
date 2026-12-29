@@ -1165,6 +1165,7 @@ static void dc_release_keys(void)
     while (s_keys) { keys_poll(); vTaskDelay(pdMS_TO_TICKS(5)); }
 }
 #include "digi_bank.inc"   /* (Rurounik's Digimon Bank / Digidex, 2026-12-29) */
+#include "digi_theme.inc"  /* (its colours from the menu THEME, or his ORIGINAL ones) */
 /* (owner 2026-12-22) the same quick menu as the other games: BRIGHTNESS, SOUND, PICTURE >, SHELL >, GAME >, SCREENSHOT,
  * then under a line SAVE & QUIT, SAVE & POWER OFF, RESTART ROM, EXPORT SAVE (the last three ask for B again). C goes
  * back to the game; saving happens on its own (every 60 s and on leaving). Digimon Color keeps its own picture settings
@@ -1212,6 +1213,11 @@ static bool dc_menu(Dmc *d, const char *save)
             }
             if (!dc_pause(false)) return false;
             tone_reset();
+            {   /* the theme's own colour (light tone): built-in themes have it; CUSTOM / shared: the lighter of background and text */
+                const uint16_t base = s_theme < THEME_N ? THEMES[s_theme].c[0]
+                                    : (db_luma(PAL[0]) > db_luma(PAL[2]) ? PAL[0] : PAL[2]);
+                db_theme_apply(s_bank_orig, base);
+            }
             if (db_run(d, save)) return true;
             dc_set(DC_RUN);
             return false;

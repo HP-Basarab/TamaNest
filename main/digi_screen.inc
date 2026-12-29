@@ -44,12 +44,32 @@ typedef struct {
 } DbCanvas;
 _Static_assert(SCR_W==DB_W*2 && SCR_H==DB_W*2 && sizeof(DbCanvas)<=SCR_W*SCR_H*sizeof(uint16_t),
                "Bank bitmap budget");
-enum {
-    DB_INK=0x08c5, DB_NIGHT=0x10e8, DB_FACE=0x192b, DB_EDGE=0x29ee,
-    DB_DARK=0x0884, DB_LABEL=0x9d59, DB_ICE=0xe79f, DB_MINT=0x4fd8,
-    DB_GOLD=0xff29, DB_ROSE=0xfb8f, DB_BLUE=0x6ddf, DB_TEAL=0x12ce,
-    DB_VIOLET=0xad3f
+/* (TamaNest 2026-12-29) the colours are set at run time: Rurounik's ORIGINAL look, or made from the menu THEME
+ * (db_theme_apply, digi_theme.inc). Same names and roles as before. */
+enum { DBC_INK, DBC_NIGHT, DBC_FACE, DBC_EDGE, DBC_DARK, DBC_LABEL, DBC_ICE, DBC_MINT,
+       DBC_GOLD, DBC_ROSE, DBC_BLUE, DBC_TEAL, DBC_VIOLET, DBC_N };
+static const uint16_t db_original[DBC_N]={
+    0x08c5, 0x10e8, 0x192b, 0x29ee,
+    0x0884, 0x9d59, 0xe79f, 0x4fd8,
+    0xff29, 0xfb8f, 0x6ddf, 0x12ce,
+    0xad3f
 };
+static uint16_t db_pal[DBC_N]={
+    0x08c5, 0x10e8, 0x192b, 0x29ee, 0x0884, 0x9d59, 0xe79f, 0x4fd8, 0xff29, 0xfb8f, 0x6ddf, 0x12ce, 0xad3f
+};
+#define DB_INK    db_pal[DBC_INK]
+#define DB_NIGHT  db_pal[DBC_NIGHT]
+#define DB_FACE   db_pal[DBC_FACE]
+#define DB_EDGE   db_pal[DBC_EDGE]
+#define DB_DARK   db_pal[DBC_DARK]
+#define DB_LABEL  db_pal[DBC_LABEL]
+#define DB_ICE    db_pal[DBC_ICE]
+#define DB_MINT   db_pal[DBC_MINT]
+#define DB_GOLD   db_pal[DBC_GOLD]
+#define DB_ROSE   db_pal[DBC_ROSE]
+#define DB_BLUE   db_pal[DBC_BLUE]
+#define DB_TEAL   db_pal[DBC_TEAL]
+#define DB_VIOLET db_pal[DBC_VIOLET]
 typedef struct {
     DbBook book;
     DbInfo info;
