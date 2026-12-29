@@ -315,6 +315,9 @@ static void skin_shell_free(void);                 /* (2026-12-06) players' own 
 static void skin_shell_prepare(const char *filename, int mode);
 static void skin_classic_load(const char *filename);
 static void cpal_load(const char *filename);        /* (2026-12-08) classic PALETTE, per game */
+#if TL_AUTOTEST == 14
+static bool pal_autotest_step(int ms);
+#endif
 static void skin_classic_free(void);
 static bool s_touch_game;                          /* a game uses the touch screen (Yasashii's buttons) */
 static bool s_touch_bar_ok;                         /* (2026-12-28) a touch classic that may still have the screenshot bar (Digimon V-pets) */
@@ -1512,6 +1515,7 @@ static inline bool battery_shown(void) { return s_shell_pic ? s_bat_sk : s_batte
 /* classics with a screen picture: drawn at the panel's resolution behind the dots (game_present) */
 static uint8_t *s_skin_scr_a480;                   /* its transparency (NULL: none): transparent parts show the shell */
 static uint16_t *s_skin_scr480, *s_skin_scr128;   /* the picture over the paper colour: 480x480 source, 128x128 (screenshots) */
+static bool s_skin_scr_paper;                     /* (2026-12-29) no screen picture, only icons: that background is the plain paper colour */
 static uint16_t *s_skin_hl, *s_skin_ghl;           /* the same, ready for the panel: colour tables applied, byte-swapped */
 static uint16_t *s_skin_hi, *s_skin_hi_gh;         /* at the game's size on the panel: plain, and darkened (segments that are off) */
 static bool s_dev_icons_off;                       /* developer builds: quick menu SKIN ICONS OFF = our built-in icons */
@@ -9842,6 +9846,9 @@ static void game_loop_run(void)
                 if (ms > 20000 && !s_gif_busy && !s_shot_at) { at0 = 0; break; }
                 if (ms > 40000) { at0 = 0; break; }
             }
+#elif TL_AUTOTEST == 14
+            s_btn_mask = 0;                                  /* (classic CUSTOM COLOURS test, 2026-12-29: Minty's report) */
+            if (pal_autotest_step((int)ms)) { at0 = 0; break; }
 #elif TL_AUTOTEST == 11
             s_btn_mask = 0;                                  /* (ROM scanner test: no keys, 8 s each, saved on the way out) */
             if (ms > 8000) { at0 = 0; break; }
@@ -11468,6 +11475,7 @@ static void skin_classic_free(void)
     heap_caps_free(s_skin_hl); heap_caps_free(s_skin_ghl); s_skin_hl = s_skin_ghl = NULL;
     heap_caps_free(s_skin_ic64); heap_caps_free(s_skin_icm); heap_caps_free(s_skin_scr_a480); s_skin_scr_a480 = NULL;
     s_skin_scr480 = s_skin_scr128 = s_skin_hi = s_skin_hi_gh = NULL; s_skin_ic64 = s_skin_icm = NULL; s_skin_hi_n = 0; s_skin_ic_n = 0;
+    s_skin_scr_paper = false;
     cls_set_pad_art(NULL, NULL);
     pad_sprites_invalidate();
 }
@@ -11553,6 +11561,9 @@ static void skin_classic_load(const char *filename)  /* classics: screen and ico
         } else ESP_LOGW(TAG, "Skin: %s not used (%s)", fn + 8, bp && ba ? err : "not enough memory");
         heap_caps_free(bp); heap_caps_free(ba);
     }
+#if TL_AUTOTEST == 14
+    s_skin_off |= 2;                               /* (test: icons only, like Minty's Umino) */
+#endif
     const uint16_t paper = cls_paper();            /* the plain LCD colour (transparent parts, or no screen picture) */
     uint16_t *bg = heap_caps_malloc(480 * 480 * 2, MALLOC_CAP_SPIRAM), *b128 = heap_caps_malloc(128 * 128 * 2, MALLOC_CAP_SPIRAM);
     bool have_screen = false;
@@ -11580,6 +11591,7 @@ static void skin_classic_load(const char *filename)  /* classics: screen and ico
             } else box_scale(bg, 480, b128, 128);
         } else box_scale(bg, 480, b128, 128);
         s_skin_scr480 = bg; s_skin_scr128 = b128; bg = b128 = NULL;
+        s_skin_scr_paper = !have_screen;
         skin_hi_build();
     }
     heap_caps_free(bg); heap_caps_free(b128);
@@ -12084,6 +12096,13 @@ static bool cpal_four(void) { return s_cls_info && s_cls_info->kind == CLS_T7; }
 static void cpal_apply(void)
 {
     cls_set_palette(s_cpal_sel <= 0 ? NULL : s_cpal_sel == CPAL_CUSTOM ? s_cpal_custom : CLS_PALS[s_cpal_sel - 1].c);
+    /* (2026-12-29, Minty: a skin with icons only kept the old background until the game was started again) that
+     * background is the paper colour filled in when the skin loaded: fill it with the new one */
+    if (s_skin_scr_paper && s_skin_scr480 && s_skin_scr128) {
+        const uint16_t paper = cls_paper();
+        for (int i = 0; i < 480 * 480; i++) s_skin_scr480[i] = paper;
+        for (int i = 0; i < 128 * 128; i++) s_skin_scr128[i] = paper;
+    }
     s_skin_hi_dirty = true;                       /* (a skin's "off" segments are darkened towards the ink) */
 }
 static void cpal_key(char *k, size_t n, const char *pre)
@@ -12239,6 +12258,46 @@ static void palette_custom(void)
     cpal_custom_edit(); cpal_apply();
     if (memcmp(before, s_cpal_custom, sizeof before)) { s_cpal_custom_set = true; cpal_save(); }
 }
+#if TL_AUTOTEST == 14
+static void pal_count(const char *when)            /* how much of the shown / ready picture is the custom paper colour */
+{
+    const uint16_t pc = s_cpal_custom[0];
+    int nr = 0, ns = 0;
+    for (int y = 0; y < GRAM_H; y++) for (int x = 0; x < GRAM_W; x++) { nr += s_ready[y][x] == pc; ns += s_shown[y][x] == pc; }
+    ESP_LOGW(TAG, "PALTEST %s: sel %d paper %04x | ready %d px, shown %d px of that colour | ready[64][64] %04x shown %04x | gram %04x",
+             when, s_cpal_sel, pc, nr, ns, s_ready[64][64], s_shown[64][64], s_gram[64][64]);
+    if (s_skin_scr480 && s_skin_hi) ESP_LOGW(TAG, "PALTEST %s: icons-only background %d, skin background %04x, at the game's size %04x (paper %04x)",
+                                              when, s_skin_scr_paper, s_skin_scr480[240 * 480 + 4], s_skin_hi[s_skin_hi_n * (s_skin_hi_n / 2) + 2], cls_paper());
+}
+static bool pal_autotest_step(int ms)              /* the quick menu's PICTURE > PALETTE CUSTOM + CUSTOM COLOURS, without keys */
+{
+    static int step;
+    if (ms < 1000) step = 0;
+    if (step == 0 && ms >= 5000) {
+        step = 1; pal_count("before");
+        /* quick menu opens (its start) */
+        s_present_on = false; while (s_presenting) vTaskDelay(pdMS_TO_TICKS(2));
+        s_vlcd_direct = true; s_in_quick = true;
+        /* PALETTE (plain list) -> CUSTOM, then CUSTOM COLOURS: new tones */
+        s_cpal_sel = CPAL_CUSTOM; cpal_apply();
+        static const uint16_t RED4[4] = { 0xfbef, 0xf800, 0x9800, 0x3000 };
+        uint16_t before[4]; memcpy(before, s_cpal_custom, sizeof before);
+        memcpy(s_cpal_custom, RED4, sizeof RED4); cpal_apply();
+        ESP_LOGW(TAG, "PALTEST applied (custom changed %d)", memcmp(before, s_cpal_custom, sizeof before) != 0);
+    }
+    if (step == 1 && ms >= 6500) {
+        step = 2; pal_count("menu open 1.5 s");
+        /* quick menu closes (its end) */
+        s_in_quick = false; s_vlcd_direct = false;
+        panel_fill_black(0, 0, SCR_W, SCR_H); bezel_draw();
+        s_clock_redraw = s_bars_redraw = s_bat_redraw = true; s_show_all = true; s_present_on = true;
+        xSemaphoreGive(s_present_req);
+    }
+    if (step >= 2 && step < 8 && ms >= 6500 + (step - 1) * 700) { char w[24]; snprintf(w, sizeof w, "closed +%d ms", (step - 1) * 700); pal_count(w); step++; }
+    if (ms > 14000) { s_cpal_sel = 0; cpal_apply(); return true; }
+    return false;
+}
+#endif
 static void battery_toggle(void)                   /* OFF -> ICON -> ICON+% -> % -> OFF (the percentage choice is shared) */
 {
     const bool on = battery_shown();
@@ -18514,6 +18573,25 @@ static void ui_task(void *arg)
     }
 #elif TL_AUTOTEST == 10
     memory_tour();
+#elif TL_AUTOTEST == 14
+    {   /* (2026-12-29) classic CUSTOM COLOURS: a few classics (Umino first), the palette changed as from the quick menu */
+        const int n = cls_scan_cached(true);
+        int done = 0;
+        for (int pass = 0; pass < 2 && done < 3; pass++)
+            for (int i = 0; i < n && done < 3; i++) {
+                const ClsRom *r = &s_cls_cache[i];
+                const bool umi = strcasestr(r->ci->name, "UMINO") != NULL;
+                if (pass == 0 ? !umi : umi) continue;
+                static EXT_RAM_BSS_ATTR char path[RF_PATH_MAX];
+                cls_rom_path(r, path, sizeof path);
+                s_dev_noskin = false;                    /* (skins on) */
+                ESP_LOGW(TAG, "PALTEST game %s (%s)", r->ci->name, r->file);
+                s_autotest = true;
+                if (cls_start(path, r->file, r->ci)) game_loop();
+                s_autotest = false; done++;
+            }
+        ESP_LOGW(TAG, "PALTEST end");
+    }
 #elif TL_AUTOTEST == 9
     {   /* (2026-12-27) classic status bars: start every classic on the card for 6 s (no keys, no saves); the game loop logs
          * "Status bars: hunger N, happy N (hearts)" */
