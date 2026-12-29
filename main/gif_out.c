@@ -3,7 +3,7 @@
  * Frames are the game picture as RGB565 (one 16-bit value per game pixel, rows `pitch` values apart). The GIF gets one
  * global colour table: the exact colours when the whole clip uses 256 or fewer, otherwise 256 colours picked from the
  * clip itself (median cut, weighted by how many pixels have each colour; each colour then shown as its nearest, no
- * dithering). (2026-12-29: until then an even 6 x 7 x 6 cube, which made Pendulum Color clips - up to ~900 colours a
+ * dithering; the even 6 x 7 x 6 cube if there is no room for that). (2026-12-29: until then an even 6 x 7 x 6 cube, which made Pendulum Color clips - up to ~900 colours a
  * picture - look wrong.) Each game pixel becomes a `sc` x `sc` block. Frames after the first only
  * carry the rectangle that changed ("do not dispose"), so a pet moving on a still room stays small. Repeats forever.
  * LZW: the usual GIF variable-length codes (9..12 bits, a clear code when the table is full), with a hash table instead
@@ -110,7 +110,7 @@ static void mc_sort(uint16_t *a, int n, int k)      /* by channel k (shell sort:
         }
 }
 /* cols[0..nc): the clip's colours, cnt[c] how many pixels have colour c; fills pal (256 x RGB) and map[c] for those colours */
-static void median_cut(uint16_t *cols, int nc, const uint32_t *cnt, uint8_t *pal, uint8_t *map)
+static void median_cut(uint16_t *cols, int nc, const uint16_t *cnt, uint8_t *pal, uint8_t *map)
 {
     typedef struct { int a, n; uint32_t w; } Box;
     Box box[256];
@@ -191,21 +191,35 @@ bool gif_write_src(const char *path, int w, int h, int pitch, int sc, gif_frame_
             if (!(k & 15)) GIF_YIELD();
         }
         if (ok && nc > 256) {                       /* too many: 256 picked from the clip (median cut) */
-            uint32_t *cnt = GIF_ALLOC(65536 * sizeof(uint32_t));
-            uint16_t *cols = GIF_ALLOC(65536 * sizeof(uint16_t));
-            if (!cnt || !cols) ok = false;
-            else {
-                memset(cnt, 0, 65536 * sizeof(uint32_t));
+            /* counts in 16 bits (they only weigh the colours) and a list of exactly the colours used: ~130 KB of PSRAM,
+             * not 384; without it the even 6 x 7 x 6 cube as before, so the clip is still written */
+            uint16_t *cnt = GIF_ALLOC(65536 * sizeof(uint16_t)), *cols = NULL;
+            int m = 0;
+            if (cnt) {
+                memset(cnt, 0, 65536 * sizeof(uint16_t));
                 for (int k = 0; k < n && ok; k++) {
                     const uint16_t *fr = get(ctx, k);
                     if (!fr) { ok = false; break; }
-                    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) cnt[fix(fr[y * pitch + x], bgr, inv)]++;
+                    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { uint16_t *q = &cnt[fix(fr[y * pitch + x], bgr, inv)]; if (*q < 0xFFFF) (*q)++; }
                     if (!(k & 15)) GIF_YIELD();
                 }
-                int m = 0;
+                for (int c = 0; c < 65536; c++) m += cnt[c] != 0;
+                cols = GIF_ALLOC((size_t)m * sizeof(uint16_t));
+            }
+            if (ok && cnt && cols) {
+                m = 0;
                 for (int c = 0; c < 65536; c++) if (cnt[c]) cols[m++] = (uint16_t)c;
                 memset(pal, 0, 768);
-                if (ok) median_cut(cols, m, cnt, pal, map);
+                median_cut(cols, m, cnt, pal, map);
+            } else if (ok) {                        /* (no room for that: the even cube) */
+                for (int r = 0; r < 6; r++) for (int gg = 0; gg < 7; gg++) for (int b = 0; b < 6; b++) {
+                    const int i = r * 42 + gg * 6 + b;
+                    pal[i * 3] = (uint8_t)(r * 255 / 5); pal[i * 3 + 1] = (uint8_t)(gg * 255 / 6); pal[i * 3 + 2] = (uint8_t)(b * 255 / 5);
+                }
+                for (int c = 0; c < 65536; c++) {
+                    const int r = (((c >> 11) & 31) * 5 + 15) / 31, gg = (((c >> 5) & 63) * 6 + 31) / 63, b = ((c & 31) * 5 + 15) / 31;
+                    map[c] = (uint8_t)(r * 42 + gg * 6 + b);
+                }
             }
             free(cnt); free(cols);
         }

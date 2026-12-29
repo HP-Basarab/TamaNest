@@ -286,6 +286,9 @@ static void mem_watch_end(void);
 #ifndef TL_TOUR_QUICK
 #define TL_TOUR_QUICK 0
 #endif
+#ifndef TL_TOUR_FULL
+#define TL_TOUR_FULL 0   /* (2026-12-30) 0: one game per kind (copies and versions of a game use the same memory) */
+#endif
 #if TL_AUTOTEST == 10
 static void memory_tour(void);
 #endif
@@ -15604,11 +15607,13 @@ static void gif_game_end(void)                     /* ui task, the game is stopp
 }
 static bool gif_begin(int64_t delay_us)          /* start recording s_gif_sec seconds after delay_us; false = no room */
 {
-    /* room: keep 1 MB of PSRAM free for the game (and 2 whole pictures for writing); at least 10 whole frames' worth */
+    /* room: keep PSRAM free for the game (and 2 whole pictures for writing); at least 10 whole frames' worth */
     /* (2026-12-28, owner: Pendulum Color said FAILED - its cartridge left 724 KB free) Digimon Color / Pendulum Color have
      * loaded their cartridge already and draw 96x96: 384 KB kept back there */
     const size_t fr = (s_dmc_active ? DMC_WIDTH * DMC_HEIGHT : GRAM_W * GRAM_H) * sizeof(uint16_t);
-    const size_t keep = (s_dmc_active ? 384 * 1024 : 1024 * 1024) + 2 * GRAM_W * GRAM_H * sizeof(uint16_t), freep = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    /* (2026-12-30 memory tour, LCD 1.54: 4 MB games with a custom shell left 1.0-1.3 MB, so 1 MB kept back meant no GIF at all)
+     * other games keep 768 KB: the flash page store's reserve (384 KB) plus what writing the GIF needs (~250 KB) */
+    const size_t keep = (s_dmc_active ? 384 * 1024 : 768 * 1024) + 2 * GRAM_W * GRAM_H * sizeof(uint16_t), freep = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     const size_t room = freep > keep ? freep - keep : 0;
     const int max = GIF_MAX;
     if (room < 10 * (fr + 64)) { ESP_LOGW(TAG, "RECORD GIF: not enough PSRAM (%u free)", (unsigned)freep); return false; }
@@ -19591,9 +19596,34 @@ static void memory_tour(void)
     scan_roms();
     static EXT_RAM_BSS_ATTR char files[MAX_ROMS][64]; const int nr = s_rom_count;   /* (game_start may rescan) */
     for (int i = 0; i < nr; i++) snprintf(files[i], sizeof files[i], "%s", s_rom_file[i]);
+    /* one game per firmware version (owner 2026-12-30): of copies, the one with the biggest save (most flash pages = most memory) */
+    static EXT_RAM_BSS_ATTR int pick[MAX_ROMS];
+    for (int i = 0; i < nr; i++) {
+        pick[i] = 1;
+        if (TL_TOUR_FULL) continue;
+        const RomInfo *ri = rom_info(files[i]);
+        if (ri->unsupported || ri->family == 0 || (ri->family == 4 && !ri->known)) { pick[i] = 0; continue; }
+        char sp[160]; struct stat st; save_path(sp, sizeof sp, files[i], ".sav");
+        const long sz = stat(sp, &st) == 0 ? (long)st.st_size : 0;
+        for (int j = 0; j < i; j++) {
+            if (!pick[j]) continue;
+            const RomInfo *rj = rom_info(files[j]);
+            /* the same firmware version: colour games by start address (each edition has its own, e.g. M!X Dream Purple,
+             * iD L 15th; translations share it), Digimon Color by cartridge fingerprint; Meets/On/Some all kept (the
+             * English patches draw another way) */
+            if (rj->family != ri->family || rj->m != ri->m || ri->family == 3) continue;
+            if (ri->family == 4 ? rj->fp != ri->fp : rj->rv != ri->rv) continue;
+            char sq[160]; save_path(sq, sizeof sq, files[j], ".sav");
+            const long sj = stat(sq, &st) == 0 ? (long)st.st_size : 0;
+            if (sz > sj) pick[j] = 0; else pick[i] = 0;
+            break;
+        }
+    }
     for (int i = 0; i < nr && n < MAXR; i++) {
         const RomInfo *ri = rom_info(files[i]);
+        if (!pick[i]) continue;
         if (ri->unsupported || ri->family == 0) continue;
+        if (ri->family == 4 && !ri->known) continue;   /* (an unknown cartridge stops on an error screen that waits for a key) */
 #if TL_TOUR_QUICK
         if (ri->family != 3 || n) continue;           /* quick tour: one Meets/On/Some game, then CHECK ONLINE */
 #endif
@@ -19612,6 +19642,11 @@ static void memory_tour(void)
     const int nc = TL_TOUR_QUICK ? 0 : cls_scan_cached(true);
     for (int i = 0; i < nc && n < MAXR; i++) {
         const ClsRom *c = &s_cls_cache[i];
+        if (!TL_TOUR_FULL) {                       /* (one per emulator core) */
+            bool seen = false;
+            for (int j = 0; j < i; j++) if (s_cls_cache[j].ci->kind == c->ci->kind) seen = true;
+            if (seen) continue;
+        }
         static EXT_RAM_BSS_ATTR char path[RF_PATH_MAX];
         cls_rom_path(c, path, sizeof path);
         TourRes *r = &res[n++];
