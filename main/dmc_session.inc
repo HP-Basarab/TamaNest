@@ -168,6 +168,7 @@ static void dc_pet_look(Dmc *d,int64_t now)
     s_pet_face_force=0;
     (void)now;
 }
+static void db_lcd_send(void);   /* (Rurounik's Digimon Bank, 2026-12-29) */
 static void dc_worker(void *unused)
 {
     (void)unused;
@@ -219,6 +220,9 @@ static void dc_worker(void *unused)
             dc_set(DC_PAUSED);
             pm_hold(s_pm_emu, false);
             while (dc_state() == DC_PAUSED) {
+                /* Only the Bank can hand us a finished image while paused.
+                 * This path does not read the guest, the SD or the controls. */
+                db_lcd_send();
                 vTaskDelay(1);
             }
             if(dc_state()==DC_END)break;
@@ -1160,6 +1164,7 @@ static void dc_release_keys(void)
 {
     while (s_keys) { keys_poll(); vTaskDelay(pdMS_TO_TICKS(5)); }
 }
+#include "digi_bank.inc"   /* (Rurounik's Digimon Bank / Digidex, 2026-12-29) */
 /* (owner 2026-12-22) the same quick menu as the other games: BRIGHTNESS, SOUND, PICTURE >, SHELL >, GAME >, SCREENSHOT,
  * then under a line SAVE & QUIT, SAVE & POWER OFF, RESTART ROM, EXPORT SAVE (the last three ask for B again). C goes
  * back to the game; saving happens on its own (every 60 s and on leaving). Digimon Color keeps its own picture settings
@@ -1179,13 +1184,13 @@ static bool dc_menu(Dmc *d, const char *save)
         list_item(shell, sizeof shell, IC_SHELL " SHELL", ">");   /* (2026-12-28: as the other games; at FULL the shell is hidden) */
         list_item(game, sizeof game, IC_EXTRAS " GAME", ">");
         char gl[24]; list_item(gl, sizeof gl, IC_CHILD " GIF LENGTH", s_gif_sec == 3 ? "3S" : s_gif_sec == 10 ? "10S" : "5S");
-        const char *items[] = { light, volume, pic, shell, game, dc_sb_possible() ? IC_CAMERA " SCREENSHOT" : IC_CAMERA " SCREENSHOT IN 3S",
+        const char *items[] = { light, volume, pic, shell, game, IC_CDIGI " DIGIMON BANK", dc_sb_possible() ? IC_CAMERA " SCREENSHOT" : IC_CAMERA " SCREENSHOT IN 3S",
             dc_sb_possible() ? gl : IC_CAMERA " RECORD GIF",   /* (2026-12-28: as the other games) */
             IC_QUIT " SAVE & QUIT",
             off_armed ? IC_POWER " SAVE+OFF: B AGAIN" : IC_POWER " SAVE & POWER OFF",
             restart_armed ? IC_RESTART " RESTART: B AGAIN" : IC_RESTART " RESTART ROM",
             export_armed ? IC_EXPORT " EXPORT: B AGAIN" : IC_EXPORT " EXPORT SAVE" };
-        enum { D_LIGHT, D_SOUND, D_PIC, D_SHELL, D_GAME, D_SHOT, D_GIF, D_QUIT, D_OFF, D_RESTART, D_EXPORT };
+        enum { D_LIGHT, D_SOUND, D_PIC, D_SHELL, D_GAME, D_BANK, D_SHOT, D_GIF, D_QUIT, D_OFF, D_RESTART, D_EXPORT };
         s_list_sep = D_QUIT;
         int r = run_list(IC_QUICK " QUICK MENU", items, sizeof items / sizeof items[0], sel);
         s_list_sep = -1;
@@ -1199,6 +1204,18 @@ static bool dc_menu(Dmc *d, const char *save)
         else if (r == D_PIC) dc_display_menu();
         else if (r == D_SHELL) border_menu();
         else if (r == D_GAME) { if (game_menu()) return false; }
+        else if (r == D_BANK) {                    /* (Rurounik's Digimon Bank) */
+            if (!dmc_bank_supported(d)) { tool_msg(IC_CDIGI " DIGIMON BANK", "THIS CARTRIDGE HAS ITS OWN DIGIMON, SO IT CANNOT USE THE BANK.", NULL); continue; }
+            if (dc_radio_busy() || dc_replaying()) {
+                show_error("BANK BUSY", "TRY AGAIN AT IDLE");
+                return false;
+            }
+            if (!dc_pause(false)) return false;
+            tone_reset();
+            if (db_run(d, save)) return true;
+            dc_set(DC_RUN);
+            return false;
+        }
         else if (r == D_SHOT) {
             if (dc_sb_possible()) { if (!dc_sb_on) touch_enable(true); dc_sb_on = true; s_shotbar_state = 0; dc_sb_until = 0; return false; }   /* (drawn with the border) */
             s_shot_show = 0; s_shot_at = esp_timer_get_time() + 3000000; return false;
@@ -1226,6 +1243,7 @@ static bool dc_menu(Dmc *d, const char *save)
             if (!dc_pause(false)) return true;          /* (the worker has stopped) */
             save_daily_backup(s_game_file, save);
             if (dmc_save(d, save) == DMC_OK) {
+                db_checkpoint(d);
                 dc_saved(d, s_game_file);
                 if (r == D_OFF) { ESP_LOGI(TAG, "Quick menu SAVE & POWER OFF"); s_power_req = true; }
                 return true;
@@ -1250,6 +1268,8 @@ static void dc_error(DmcResult r, bool pen)
 }
 static void dmc_session(const char *filename)
 {
+    if (!db_recover()) { show_error("BANK RECOVERY", "CHECK SD CARD"); return; }   /* (Digimon Bank: finish an interrupted move) */
+    db_known=0;
     char path[160], save[160];
     rom_path(path, sizeof path, filename);
     save_path(save, sizeof save, filename, ".sav");
@@ -1428,7 +1448,7 @@ static void dmc_session(const char *filename)
                 if (quit_hold) ESP_LOGI(TAG, "[DMC] C tap + hold: save and quit");
                 save_daily_backup(filename, save);
                 if (dmc_save(d, save) != DMC_OK) { report_problem("a Digimon save failed"); show_error("SAVE FAILED", "CHECK SD CARD"); }
-                else dc_saved(d,filename);
+                else { db_checkpoint(d); dc_saved(d,filename); }
                 quit = true;
                 pm_hold(s_pm_ui,false);
                 s_vlcd_direct=false;
@@ -1444,7 +1464,7 @@ static void dmc_session(const char *filename)
             } else {
                 save_daily_backup(filename, save);     /* (2026-12-22) first save of the day: the old one becomes a backup */
                 if (dmc_save(d, save) != DMC_OK) ESP_LOGW(TAG, "[DMC] autosave failed, retry in 60 s");
-                else pet_write(filename);              /* (the pet's picture + walking frames, as the other games) */
+                else { db_checkpoint(d); pet_write(filename); }   /* (the pet's picture + walking frames, as the other games) */
             }
             dc_wait_until=0;
             /* (every 60 s; hourly while the toy's screen is off, as the other games) */
