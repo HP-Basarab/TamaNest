@@ -37,6 +37,8 @@ esp_err_t net_get_utc(time_t *utc, int timeout_ms);
  * portal_start shows `nets` (from wifi_scan) on the page. portal_take: true once the phone sent a network
  * (copies it). portal_stop switches it all off. */
 void portal_names(char *ssid, size_t ns, char *pass, size_t np);
+void wifi_warmup(void);                     /* one start + stop at power-on (app_main): one-time pieces sit low */
+void wifi_task_prepare(void);               /* call once in a task that will use the network (ui task) */
 void portal_prepare(void);                   /* call before freeing memory for the access point */
 esp_err_t portal_start(const char *ap_ssid, const char *ap_pass, const wifi_ap_t *nets, int n);
 int portal_phones(void);

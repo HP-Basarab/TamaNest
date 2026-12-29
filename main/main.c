@@ -282,6 +282,9 @@ static void pic_game_end(void);
 static void pic_game_load(const char *filename);
 static void mem_watch_begin(const char *rom);
 static void mem_watch_end(void);
+#ifndef TL_TOUR_QUICK
+#define TL_TOUR_QUICK 0
+#endif
 #if TL_AUTOTEST == 10
 static void memory_tour(void);
 #endif
@@ -16481,7 +16484,7 @@ static void net_ui_begin(void)
 #include "esp_heap_trace.h"
 static uintptr_t s_lent_at;
 static heap_trace_record_t *s_trace_buf;
-#define TRACE_N 1500
+#define TRACE_N 8000
 static void lent_trace_start(void)
 {
     if (!s_trace_buf) s_trace_buf = heap_caps_calloc(TRACE_N, sizeof(heap_trace_record_t), MALLOC_CAP_SPIRAM);
@@ -16492,6 +16495,9 @@ static void lent_trace_dump(void)
 {
     heap_trace_stop();
     size_t n = heap_trace_get_count();
+    {   heap_trace_summary_t sm;
+        if (heap_trace_summary(&sm) == ESP_OK)
+            ESP_LOGI(TAG, "TRACE: %u records kept (of %u), overflowed: %s", (unsigned)sm.count, (unsigned)sm.capacity, sm.has_overflowed ? "YES" : "no"); }
     for (size_t i = 0; i < n; i++) {
         heap_trace_record_t r;
         if (heap_trace_get(i, &r) != ESP_OK) continue;
@@ -16543,10 +16549,10 @@ static void emu_lend(void)
 #if CONFIG_HEAP_TRACING_STANDALONE
         s_lent_at = (uintptr_t)s_emu_buf;
 #endif
+        lent_trace_start();                        /* (before the free: catches other tasks' allocations in between) */
         heap_caps_free(s_emu_buf);
         s_emu_buf = NULL;
         s_emu_lent = true;
-        lent_trace_start();
     }
 }
 /* R03: first preserve the normal path. Retry once with the idle
@@ -16555,6 +16561,12 @@ static void emu_lend(void)
 static esp_err_t r03_wifi_connect(const char *ssid,const char *pass,int timeout_ms,const char **why)
 {
     const char *reason = NULL;
+    /* (2026-12-29) borrowing the emulator memory is safe now (wifi_warmup makes the keep-for-good pieces at power-on),
+     * so when internal RAM is clearly too short, borrow it first instead of waiting ~12 s for a try that fails */
+    if (!s_emu_lent && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 44000) {
+        emu_lend();
+        if (s_emu_lent) ESP_LOGI(TAG, "[R03] Internal RAM short: Wi-Fi uses the idle emulator RAM from the start");
+    }
     esp_err_t err=wifi_connect(ssid,pass,timeout_ms,&reason);
     if (err != ESP_OK && !s_emu_lent &&
         (!reason || (strcmp(reason,"WRONG PASSWORD?") && strcmp(reason,"NETWORK NOT FOUND")))) {
@@ -18135,6 +18147,7 @@ static void ui_task(void *arg)
     s_theme = 0; s_theme_dark = false; s_menu_bar = 2; theme_apply();
 #endif
     tz_load();
+    wifi_task_prepare();                           /* (2026-12-29) this task's network semaphore, made now (see wifi_warmup) */
     startup_time_check();
     sys_time_from_rtc();                           /* again now that everything is up (the boot-time try may be too early) */
     {   /* this version reached the menu: confirm it (a fresh update starts on trial, see update_menu) */
@@ -19169,6 +19182,9 @@ static void memory_tour(void)
     for (int i = 0; i < nr && n < MAXR; i++) {
         const RomInfo *ri = rom_info(files[i]);
         if (ri->unsupported || ri->family == 0) continue;
+#if TL_TOUR_QUICK
+        if (ri->family != 3 || n) continue;           /* quick tour: one Meets/On/Some game, then CHECK ONLINE */
+#endif
         TourRes *r = &res[n++];
         snprintf(r->name, sizeof r->name, "%s", files[i]); r->kind = ri->family == 4 ? 'D' : ri->family == 3 ? 'T' : 'C';
         ESP_LOGW(TAG, "MEMTOUR %d: %s", n, files[i]);
@@ -19181,7 +19197,7 @@ static void memory_tour(void)
         for (int w = 0; w < 300 && s_gif_busy; w++) vTaskDelay(pdMS_TO_TICKS(100));
         tour_take(r);
     }
-    const int nc = cls_scan_cached(true);
+    const int nc = TL_TOUR_QUICK ? 0 : cls_scan_cached(true);
     for (int i = 0; i < nc && n < MAXR; i++) {
         const ClsRom *c = &s_cls_cache[i];
         char path[160];
@@ -19264,6 +19280,9 @@ void app_main(void)
     esp_wifi_bt_power_domain_off();
     esp_phy_modem_init();
     esp_phy_modem_deinit();
+#if !TL_T18BENCH
+    wifi_warmup();       /* (2026-12-29) one Wi-Fi start + stop BEFORE the big blocks are taken: its keep-for-good pieces sit low */
+#endif
 #if CONFIG_ESP_SYSTEM_MEMPROT || CONFIG_ESP_SYSTEM_MEMPROT_FEATURE
     {   /* (2026-12-05) memory protection on; the Meets/On translator opens "code from RAM" only while it runs */
         uint32_t f = 0; bool mon = false, lk = false;

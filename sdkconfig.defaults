@@ -190,3 +190,5 @@ CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=4
 CONFIG_ESP_SYSTEM_MEMPROT=y
 CONFIG_ESP_SYSTEM_MEMPROT_PMS=y
 # CONFIG_ESP_SYSTEM_MEMPROT_PMS_LOCK is not set
+# 2026-12-29: Wi-Fi event loop task + queue in PSRAM (Wi-Fi now starts once at power-on, its task stays for good)
+CONFIG_ESP_EVENT_LOOP_IN_EXT_RAM=y

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "esp_wifi.h"
+#include "esp_timer.h"
 #include "esp_netif.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -20,6 +21,7 @@
 #include "esp_mac.h"
 #include "nvs.h"
 #include "psa/crypto.h"
+#include "mbedtls/bignum.h"
 #include "lwip/sockets.h"
 #include "font_p2_woff2.h"
 #include "dns_server.h"
@@ -597,6 +599,50 @@ void portal_prepare(void)
             psa_destroy_key(k);
         }
     }
+    {   /* (2026-12-29, watchpoint) hashing more than a few hundred bytes (TLS handshake) runs the SHA engine by DMA,
+         * whose DMA channel (three small pieces) is made on first use and kept: one 1 KB hash makes it now */
+        uint8_t *big = heap_caps_calloc(1, 1024, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        if (big) {
+            uint8_t h[32]; size_t hl;
+            psa_hash_compute(PSA_ALG_SHA_256, big, 1024, h, sizeof h, &hl);
+            heap_caps_free(big);
+        }
+    }
+    {   /* (2026-12-29, heap trace) the website's certificate check uses the chip's big-number engine, whose lock and
+         * interrupt are made on its first use and kept: one small sum through it makes them now */
+        mbedtls_mpi x, a, ex, n;
+        mbedtls_mpi_init(&x); mbedtls_mpi_init(&a); mbedtls_mpi_init(&ex); mbedtls_mpi_init(&n);
+        if (!mbedtls_mpi_lset(&a, 3) && !mbedtls_mpi_lset(&ex, 65537) && !mbedtls_mpi_lset(&n, 1) &&
+            !mbedtls_mpi_shift_l(&n, 511) && !mbedtls_mpi_add_int(&n, &n, 0x3d))   /* an odd 512-bit number */
+            mbedtls_mpi_exp_mod(&x, &a, &ex, &n, NULL);
+        mbedtls_mpi_free(&x); mbedtls_mpi_free(&a); mbedtls_mpi_free(&ex); mbedtls_mpi_free(&n);
+    }
+}
+
+/* (2026-12-29) One Wi-Fi start + stop at power-on. The first Wi-Fi start of a run makes some small things the system
+ * keeps for good (driver locks, the network stack's task, PSA crypto locks, this task's lwIP semaphore). Made after a
+ * Meets/On game, when internal RAM is short, Wi-Fi borrowed the emulator's memory to start and those pieces landed in
+ * it -> the memory did not come back in one piece -> CHECK ONLINE ended in a restart (memory tour 2026-12-28).
+ * Made at power-on, before the big blocks (emulator, screen buffers) are taken, they sit low and later starts leave
+ * nothing behind. (A first try ran it in the ui task, after those blocks: the pieces split the largest free block
+ * 23 -> 13 KB and the menus could no longer get their 15 KB send buffer.) Call from app_main. */
+void wifi_warmup(void)
+{
+    const unsigned f0 = heap_caps_get_free_size(MALLOC_CAP_INTERNAL), b0 = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    const int64_t t0 = esp_timer_get_time();
+    portal_prepare();
+    esp_err_t e = wifi_on();
+    if (e == ESP_OK) wifi_off();
+    ESP_LOGI(TAG, "Wi-Fi warm-up at power-on: %s (%u ms) | internal free %u -> %u, largest %u -> %u", e == ESP_OK ? "done" : esp_err_to_name(e),
+             (unsigned)((esp_timer_get_time() - t0) / 1000), f0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             b0, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+}
+
+void wifi_task_prepare(void)                    /* lwIP keeps a semaphore per task from its first socket call */
+{
+    if (!s_base) return;
+    int sk = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sk >= 0) close(sk);
 }
 
 esp_err_t portal_start(const char *ap_ssid, const char *ap_pass, const wifi_ap_t *nets, int n)
