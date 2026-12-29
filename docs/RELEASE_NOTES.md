@@ -1,3 +1,45 @@
+# TamaNest 1.20.0
+
+## Thank you, Rurounik
+
+The Meets/On/Some speed-ups and the Digimon Bank in this update are Rurounik's work. Thank you!
+
+## New
+
+- **NESTMANAGER** (main menu > FILE TRANSFER, was WI-FI TRANSFER): manage TamaNest from any web browser on the same
+  Wi-Fi, with four tabs:
+  - **GAMES & SAVES:** every game with its pet, age and last save. Download, replace or delete a save, restore one of
+    the daily backups, or give a save without a game to the right game. The current save is copied to
+    `saves/backups/` before it is replaced.
+  - **SCREENSHOTS:** your screenshots and GIFs by game. Filter by game, show only pictures or only GIFs, sort by game
+    or date, view them full size, download them (pictures as PNG), rename or delete them. SELECT ALL picks every
+    picture of a game.
+  - **SHELLS:** your custom shells in their lists. Drop pictures onto a list to add them (any picture becomes a
+    480 x 480 PNG), move shells between lists, rename or delete them.
+  - **FILES:** the whole SD card, as before.
+
+  Every delete asks first.
+- **DIGIMON BANK** (Digimon Color / Pendulum Color, quick menu): keep Digimon on the SD card and swap them with the
+  one on your cartridge, with a Digidex of the Digimon you have met. Its colours follow your menu THEME; SETTINGS >
+  MENUS > DIGIBANK switches to its ORIGINAL look.
+- **ROM folders:** games can sit in folders at any depth inside `roms/`, long file names work, and each game list
+  holds up to 256 games. With SETTINGS > ROMS > ROM FOLDERS on AUTO, games copied anywhere else on the SD card are
+  moved into `roms/` and filed for you.
+
+## Faster
+
+- **Meets/On/Some:** smoother pictures, faster menus and quicker item saves. With FAST MENUS on (quick menu > GAME)
+  the faster menu drawing is used around menus and room changes.
+
+## Fixes
+
+- **Classic toys, PALETTE:** with a skin that only changes the icons, the background now takes new custom colours
+  straight away, instead of only after starting the game again.
+- **Pendulum Color GIFs** keep their colours.
+- **Pet pictures:** babies no longer show as big as adults in the game list, on the loading screen and in
+  NestManager.
+- **RECORD GIF on the LCD 1.54** now starts in the Plus Color, Hexagontchi and iD games when a custom shell is used.
+
 # TamaNest 1.19.0
 
 ## New
