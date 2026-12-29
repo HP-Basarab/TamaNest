@@ -1,4 +1,4 @@
-/* WI-FI TRANSFER (owner 2026-11-24): the SD card's files in any web browser on the same Wi-Fi. */
+/* NESTMANAGER (was WI-FI TRANSFER, owner 2026-11-24): TamaNest's web page for the SD card, in any browser on the same Wi-Fi. */
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,6 +17,9 @@ typedef struct {
 /* Serve /sdcard over http on port 80. `code` = the access code (also in the QR link as ?k=code). */
 esp_err_t file_server_start(const char *code);
 void file_server_stop(void);
+/* The game list for the page, as a JSON array (kept by pointer until the server stops): [{"k": the name the game is known
+ * by (saves use it), "n": shown name, "l": its menu, "f": its file on the card, "y": year}] */
+void file_server_set_games(const char *json);
 /* SCREENSHOTS: serve only one picture, `path` (a 24-bit BMP), as http://<address>/<token>.png, sent as a PNG named
  * `name`. Stop with file_server_stop(). */
 esp_err_t file_server_share_start(const char *path, const char *token, const char *name);

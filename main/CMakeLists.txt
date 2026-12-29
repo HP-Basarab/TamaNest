@@ -25,6 +25,17 @@ idf_component_register(
     REQUIRES dmc tama_core t18_core fatfs esp_timer esp_partition nvs_flash esp_driver_gpio perfmon esp_pm esp_driver_usb_serial_jtag app_update esp_wifi esp_netif esp_event esp_http_client mbedtls esp_http_server dns_server bt esp_adc
 )
 
+# 2026-12-29 NestManager: the web page (main/web/nest.html) is compressed at build time and built into the firmware;
+# file_server.c sends it as it is (Content-Encoding: gzip)
+idf_build_get_property(TN_PY PYTHON)
+set(NEST_GZ "${CMAKE_CURRENT_BINARY_DIR}/nest.html.gz")
+add_custom_command(OUTPUT ${NEST_GZ}
+    COMMAND ${TN_PY} -c "import gzip,sys;d=open(sys.argv[1],'rb').read();open(sys.argv[2],'wb').write(gzip.compress(d,9,mtime=0))"
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/nest.html" ${NEST_GZ}
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/nest.html" VERBATIM)
+add_custom_target(nest_page DEPENDS ${NEST_GZ})
+target_add_binary_data(${COMPONENT_LIB} ${NEST_GZ} BINARY DEPENDS nest_page)
+
 # 2026-12-28 crash reports: our hook runs inside ESP-IDF's crash handler first (main/report.c)
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
 

@@ -1,9 +1,12 @@
-/* WI-FI TRANSFER (owner 2026-11-24): a small file manager for the SD card, in any web browser on the same Wi-Fi
- * (phone, tablet or computer, no app). Browse, upload (several files, with progress), download, delete, new folder.
+/* NESTMANAGER (was WI-FI TRANSFER, owner 2026-11-24; renamed and given its managers 2026-12-29): TamaNest's web page for
+ * the SD card, in any web browser on the same Wi-Fi (phone, tablet or computer, no app). The page (main/web/nest.html,
+ * built in compressed) has tabs GAMES & SAVES, SCREENSHOTS, SHELLS and FILES; it does its work with the small API here:
+ * list, get, put, del, mkdir, move, copy, plus games (TamaNest's game list, from main.c), thumb and png (a screenshot BMP
+ * as a PNG, small or full size).
  *
  * Access: a new 6-digit code for every session, shown on TamaNest's screen and included in its QR link
  * (http://<address>/?k=<code>); the browser then keeps it as a cookie. After 20 wrong codes no more codes are
- * accepted until the session is restarted. The server only runs while the WI-FI TRANSFER screen is open.
+ * accepted until the session is restarted. The server only runs while the NESTMANAGER screen is open.
  *
  * Memory: SD writes go from an internal, DMA-capable buffer in whole 4 KB sectors, so the SD driver needs no extra
  * internal memory while Wi-Fi runs (that failed once during the update work). TamaNest lends the emulator's memory
@@ -28,6 +31,10 @@
 #include "freertos/task.h"
 #include "font_p2_woff2.h"
 #include "png_out.h"
+#include "esp_app_desc.h"
+
+extern const uint8_t s_nest_gz[] asm("_binary_nest_html_gz_start");
+extern const uint8_t s_nest_gz_end[] asm("_binary_nest_html_gz_end");
 
 static const char *TAG = "TamaNest-files";
 #define ROOT "/sdcard"
@@ -151,157 +158,10 @@ static bool authed(httpd_req_t *r)
     return ok;
 }
 static esp_err_t deny(httpd_req_t *r) { return send_json_err(r, "403 Forbidden", "Please open TamaNest's link again (scan its QR code)."); }
+static const char *s_games = "[]";                 /* the game list as JSON (main.c builds it before the start) */
+void file_server_set_games(const char *json) { s_games = json && json[0] ? json : "[]"; }
 
-/* ---- pages ---- */
-static const char PAGE_CSS[] =
-    "<!doctype html><html lang=en><head><meta charset=utf-8>"
-    "<meta name=viewport content=\"width=device-width,initial-scale=1\"><title>TamaNest files</title>"
-    "<link rel=icon href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect width='16' height='16' rx='3' fill='%23a8d47c'/%3E%3Cpath fill='%231c2a14' d='M6 2h4v1h-4zM5 3h1v1h-1zM10 3h1v1h-1zM4 4h1v1h-1zM6 4h1v1h-1zM11 4h1v1h-1zM4 5h2v1h-2zM11 5h1v1h-1zM3 6h1v1h-1zM5 6h1v1h-1zM12 6h1v1h-1zM3 7h1v1h-1zM12 7h1v1h-1zM3 8h1v1h-1zM12 8h1v1h-1zM2 9h12v1h-12zM2 10h1v1h-1zM4 10h1v1h-1zM6 10h1v1h-1zM9 10h1v1h-1zM11 10h1v1h-1zM13 10h1v1h-1zM3 11h1v1h-1zM5 11h1v1h-1zM7 11h2v1h-2zM10 11h1v1h-1zM12 11h1v1h-1zM4 12h8v1h-8z'/%3E%3C/svg%3E\"><style>"
-    "@font-face{font-family:P2;src:url(/p2.woff2) format('woff2')}"
-    "body{margin:0;background:#a8d47c;color:#1c2a14;font:16px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;padding:18px 14px 40px}"
-    "main{max-width:720px;margin:0 auto}"
-    "h1{font:1.6rem/1.3 P2,ui-monospace,monospace;margin:4px 0 8px}"
-    ".sub{margin:2px 0 14px;color:#34482a}"
-    ".band{background:#80a862;border-bottom:3px solid #1c2a14;padding:10px 12px 8px;font:.7rem/1.6 P2,ui-monospace,monospace;overflow-wrap:anywhere}"
-    ".band a{color:#1c2a14;text-decoration:none}.band a:hover{text-decoration:underline}"
-    ".box{background:#c4e4a0;border:2px solid #1c2a14;border-top:0;padding:10px 12px 12px}"
-    ".quick{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px}"
-    "button,.btn{font:.65rem/1.4 P2,ui-monospace,monospace;background:#1c2a14;color:#a8d47c;border:0;padding:10px 12px 8px;cursor:pointer;text-decoration:none;display:inline-block}"
-    ".quick button{background:#c4e4a0;color:#1c2a14;border:2px solid #1c2a14;padding:8px 9px 6px;font-size:.6rem}"
-    ".tools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}"
-    ".hint{font-size:.9rem;color:#34482a;margin:0 0 8px}"
-    "ul{list-style:none;margin:0;padding:0}"
-    "li{display:flex;align-items:center;gap:8px;padding:8px 2px;border-top:1px solid #80a862}"
-    "li .n{flex:1;min-width:0;overflow-wrap:anywhere}li .n a{color:#1c2a14;font-weight:700;text-decoration:none}"
-    "li .s{color:#34482a;font-size:.85rem;white-space:nowrap}"
-    "li .a{display:flex;gap:6px}li .a a,li .a button{padding:7px 8px 5px;font-size:.55rem}"
-    "li .a .del{background:#a8321e;color:#fff}"
-    ".bar{height:14px;border:2px solid #1c2a14;background:#eef7e2;margin:4px 0 2px}.bar div{height:100%;background:#1c2a14;width:0}"
-    "#prog p{margin:6px 0 0;font-size:.9rem}"
-    ".drop{outline:3px dashed #1c2a14;outline-offset:-6px}"
-    ".note{font-size:.85rem;color:#34482a;margin-top:14px}"
-    ".sel{display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:#eef7e2;border:2px solid #1c2a14;padding:8px;margin:0 0 8px}"
-    ".sel span{flex:1 1 100%;font:.6rem/1.5 P2,ui-monospace,monospace;overflow-wrap:anywhere}.sel button{padding:7px 8px 5px;font-size:.55rem}"
-    "li input[type=checkbox]{width:22px;height:22px;margin:0;flex:none;accent-color:#1c2a14}"
-    "input[type=text]{width:100%;box-sizing:border-box;font:inherit;padding:10px;border:2px solid #1c2a14;background:#eef7e2}"
-    "</style></head><body><main><h1>TAMANEST</h1>";
-
-static const char PAGE_LOGIN[] =
-    "<p class=sub>SD card files</p><div class=band>ACCESS CODE</div><div class=box>"
-    "<p class=hint>Type the code shown on TamaNest's WI-FI TRANSFER screen (or scan its QR code).</p>"
-    "<form method=get action=/><input type=text name=k inputmode=numeric autocomplete=off maxlength=6>"
-    "<p><button type=submit>OPEN</button></p></form></div></main></body></html>";
-
-static const char PAGE_APP[] =
-    "<p class=sub>SD card files <span id=free></span></p>"
-    "<div class=quick><button data-d=/>ALL</button><button data-d=/roms>ROMS</button><button data-d=/saves>SAVES</button>"
-    "<button data-d=/dlc>DLC</button><button data-d=/screenshots>SCREENSHOTS</button><button data-d=/exports>EXPORTS</button>"
-    "<button data-d=/update>UPDATE</button></div>"
-    "<div class=band id=path></div><div class=box id=box>"
-    "<p class=hint id=hint></p>"
-    "<div class=tools><label class=btn>UPLOAD FILES<input type=file id=up multiple hidden></label>"
-    "<label class=btn>UPLOAD FOLDER<input type=file id=upd webkitdirectory multiple hidden></label>"
-    "<button id=nf>NEW FOLDER</button></div><div id=sel></div><div id=prog></div><ul id=list></ul></div>"
-    "<p class=note>Tick files or folders to rename, move or copy them: MOVE or COPY, open the folder they should go to, then PASTE HERE.</p>"
-    "<p class=note>You can also drop files or whole folders on this page to upload them into the open folder. "
-    "Keep TamaNest on its WI-FI TRANSFER screen while you work.</p>"
-    "<p class=note>Chrome may call a download insecure. That is because this page uses http: devices on a home "
-    "network cannot get the certificate https needs. The file comes straight from your TamaNest, so choose Keep.</p>"
-    "</main><script>"
-    "var D='/',L=[];function $(i){return document.getElementById(i)}"
-    "function E(s){return String(s).replace(/[&<>\"']/g,function(c){return'&#'+c.charCodeAt(0)+';'})}"
-    "function F(n){return n>=1073741824?(n/1073741824).toFixed(1)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?Math.round(n/1024)+' KB':n+' B'}"
-    "function J(d,n){return d=='/'?'/'+n:d+'/'+n}"
-    "var H={'/roms':'Your game ROMs (.bin files).','/saves':'TamaNest saves (one per game, plus safety copies). Download them to back them up.',"
-    "'/dlc':'DLC files, one folder per game: ID, IDL, PS, 4U, 4UPLUS. Then in the game: quick menu > DLC > ADD FROM SD.',"
-    "'/screenshots':'Screenshots (quick menu > SCREENSHOT IN 3S).','/exports':'Exported saves (quick menu > EXPORT SAVE).',"
-    "'/update':'Put tamanest.bin here, then on TamaNest: SETTINGS > UPDATE > SD CARD.'};"
-    "function load(d){fetch('/api/list?d='+encodeURIComponent(d)).then(function(r){return r.json()}).then(function(j){"
-    "if(j.error){alert(j.error);if(d!='/')load('/');return}D=d;L=j.items;"
-    "$('free').textContent='- '+F(j.free)+' free of '+F(j.total);"
-    "var p=d.split('/').filter(Boolean),h='<a href=# data-d=/>SD CARD</a>',a='';"
-    "p.forEach(function(x){a+='/'+x;h+=' / <a href=# data-d=\"'+E(a)+'\">'+E(x.toUpperCase())+'</a>'});$('path').innerHTML=h;"
-    "$('hint').textContent=H[d.toLowerCase()]||'';"
-    "var it=j.items.slice().sort(function(x,y){return(y.d-x.d)||x.n.toLowerCase().localeCompare(y.n.toLowerCase())}),s='';"
-    "if(d!='/')s+='<li><span class=n><a href=# data-d=\"'+E(d.substring(0,d.lastIndexOf('/'))||'/')+'\">.. (up)</a></span></li>';"
-    "it.forEach(function(x){var f=J(d,x.n),q=encodeURIComponent(f);"
-    "if(x.d)s+='<li><input type=checkbox data-k=1 data-c=\"'+E(f)+'\"><span class=n><a href=# data-d=\"'+E(f)+'\">'+E(x.n)+' /</a></span><span class=a><button class=del data-x=\"'+E(f)+'\">DELETE</button></span></li>';"
-    "else s+='<li><input type=checkbox data-k=0 data-c=\"'+E(f)+'\"><span class=n>'+E(x.n)+'</span><span class=s>'+F(x.s)+'</span><span class=a>'"
-    "+(/\\.bmp$/i.test(x.n)?'<a class=btn target=_blank href=\"/api/get?inline=1&f='+q+'\">VIEW</a>':'')"
-    "+'<a class=btn href=\"/api/get?f='+q+'\" download>DOWNLOAD</a><button class=del data-x=\"'+E(f)+'\">DELETE</button></span></li>'});"
-    "if(!it.length)s+='<li><span class=n>(empty folder)</span></li>';$('list').innerHTML=s;bars()})"
-    ".catch(function(){alert('TamaNest did not answer. Is its WI-FI TRANSFER screen still open?')})}"
-    "document.addEventListener('click',function(e){var t=e.target.closest('[data-d],[data-x],[data-o]');if(!t)return;e.preventDefault();if(t.dataset.o!==undefined)return op(t.dataset.o);"
-    "if(t.dataset.d!==undefined)return load(t.dataset.d);var f=t.dataset.x;"
-    "if(!confirm('Delete '+f.substring(f.lastIndexOf('/')+1)+'? This cannot be undone.'))return;"
-    "fetch('/api/del?f='+encodeURIComponent(f),{method:'POST'}).then(function(r){return r.json()}).then(function(j){if(j.error)alert(j.error);load(D)})});"
-    "var C=null,NA='TamaNest did not answer. Is its WI-FI TRANSFER screen still open?';"
-    "function S(){return Array.prototype.slice.call(document.querySelectorAll('[data-c]:checked'))}"
-    "function bars(){var s=S(),h='';if(s.length){var fo=s.every(function(c){return c.dataset.k=='0'});"
-    "h+='<div class=sel><span>'+s.length+' SELECTED</span>'+(s.length==1?'<button data-o=ren>RENAME</button>':'')+'<button data-o=mv>MOVE</button>'+(fo?'<button data-o=cp>COPY</button>':'')+'<button data-o=clr>CLEAR</button></div>'}"
-    "if(C){var nm=C.items.map(function(x){return x.n}).join(', ');if(nm.length>70)nm=nm.slice(0,67)+'...';"
-    "h+='<div class=sel><span>'+(C.op=='mv'?'TO MOVE':'TO COPY')+' ('+C.items.length+'): '+E(nm)+'</span><button data-o=paste>PASTE HERE</button><button data-o=cancel>CANCEL</button></div>'}"
-    "$('sel').innerHTML=h}"
-    "function post(u){return fetch(u,{method:'POST'}).then(function(r){return r.json()})}"
-    "function op(o){var s=S();"
-    "if(o=='clr'){s.forEach(function(c){c.checked=false});return bars()}"
-    "if(o=='cancel'){C=null;return bars()}"
-    "if(o=='mv'||o=='cp'){C={op:o,items:s.map(function(c){var f=c.dataset.c;return{f:f,n:f.substring(f.lastIndexOf('/')+1),d:c.dataset.k=='1'}})};s.forEach(function(c){c.checked=false});return bars()}"
-    "if(o=='ren'){var f=s[0].dataset.c,n=f.substring(f.lastIndexOf('/')+1),rom=s[0].dataset.k=='0'&&/^\\/roms(\\/|$)/i.test(D);"
-    "var m=prompt('New name for '+n+':'+(rom?'\\n(A game keeps its save under its file name. Rename its files in SAVES too, or it starts fresh.)':''),n);"
-    "if(!m||(m=m.trim())==n)return;if(/[\\/\\\\:*?\"<>|]/.test(m))return alert('A name cannot contain / \\\\ : * ? \" < > |');"
-    "return post('/api/move?f='+encodeURIComponent(f)+'&t='+encodeURIComponent(J(D,m))).then(function(j){if(j.error)alert(j.error);load(D)}).catch(function(){alert(NA);load(D)})}"
-    "if(o=='paste')paste()}"
-    "function paste(){var c=C,i=0,P=$('prog');C=null;bars();"
-    "function have(m){return L.filter(function(y){return y.n.toLowerCase()==m.toLowerCase()})[0]}"
-    "function next(){if(i>=c.items.length){P.innerHTML='';return load(D)}"
-    "var x=c.items[i++],par=x.f.substring(0,x.f.lastIndexOf('/'))||'/',n=x.n,o=0;"
-    "if(c.op=='mv'){if(par==D)return next();if(x.d&&(D+'/').toLowerCase().indexOf((x.f+'/').toLowerCase())==0){alert(n+' cannot go inside itself.');return next()}}"
-    "else if(par==D){var b=n,e='',k=n.lastIndexOf('.');if(k>0){b=n.slice(0,k);e=n.slice(k)}n=b+' copy'+e;for(var q=2;have(n);q++)n=b+' copy '+q+e}"
-    "var h=have(n);if(h){if(h.d||x.d){alert(n+' is already in this folder, so it was left where it was.');return next()}"
-    "if(!confirm(n+' is already in this folder. Replace it?'))return next();o=1}"
-    "P.innerHTML='<p>'+(c.op=='mv'?'Moving ':'Copying ')+E(n)+' ('+i+' of '+c.items.length+')</p>';"
-    "post('/api/'+(c.op=='mv'?'move':'copy')+'?f='+encodeURIComponent(x.f)+'&t='+encodeURIComponent(J(D,n))+(o?'&o=1':'')).then(function(j){if(j.error)alert(n+': '+j.error);next()}).catch(function(){alert(NA);load(D)})}"
-    "next()}"
-    "$('list').addEventListener('change',bars);"
-    "$('nf').onclick=function(){var n=prompt('Name of the new folder:');if(!n)return;"
-    "fetch('/api/mkdir?d='+encodeURIComponent(J(D,n.trim())),{method:'POST'}).then(function(r){return r.json()}).then(function(j){if(j.error)alert(j.error);load(D)})};"
-    /* (2026-12-22, player: dropping a folder failed) items = [{f: File, p: path below the open folder}]; the folders
-     * they need (and empty dropped folders, dirs) are made first - one that is already there is fine */
-    "function up(items,dirs){var i=0,P=$('prog'),need={};(dirs||[]).forEach(function(d){need[d]=1});"
-    "items.forEach(function(x){var k=x.p.split('/');for(var n=1;n<k.length;n++)need[k.slice(0,n).join('/')]=1});"
-    "var mk=Object.keys(need).sort(function(a,b){return a.split('/').length-b.split('/').length||a.localeCompare(b)});"
-    "function mkd(){if(!mk.length)return next();var d=mk.shift();P.innerHTML='<p>Making folder '+E(d)+'</p>';"
-    "fetch('/api/mkdir?d='+encodeURIComponent(J(D,d)),{method:'POST'}).then(function(r){return r.json().then(function(j){"
-    "if(j.error&&r.status!=409){alert('Could not make the folder '+d+': '+j.error);return load(D)}mkd()})})"
-    ".catch(function(){alert('TamaNest did not answer. Is its WI-FI TRANSFER screen still open?');load(D)})}"
-    "function next(){if(i>=items.length){setTimeout(function(){P.innerHTML=''},4000);return load(D)}var it=items[i++],f=it.f;"
-    "if(it.p.indexOf('/')<0&&L.some(function(x){return!x.d&&x.n.toLowerCase()==f.name.toLowerCase()})&&!confirm(f.name+' is already there. Replace it?'))return next();"
-    "P.innerHTML='<p>Uploading '+E(it.p)+' ('+i+' of '+items.length+')</p><div class=bar><div id=b></div></div><p id=pt></p>';"
-    "var x=new XMLHttpRequest();x.open('POST','/api/put?f='+encodeURIComponent(J(D,it.p)));"
-    "x.upload.onprogress=function(e){if(e.lengthComputable){$('b').style.width=(100*e.loaded/e.total)+'%';$('pt').textContent=F(e.loaded)+' of '+F(e.total)}};"
-    "x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}"
-    "if(x.status!=200){alert('Could not upload '+it.p+': '+(j.error||x.status));return load(D)}next()};"
-    "x.onerror=function(){alert('Upload of '+it.p+' was cut off. Is TamaNest still on its WI-FI TRANSFER screen?');load(D)};"
-    "x.send(f)}mkd()}"
-    "function ok(n){return n.charAt(0)!='.'}"   /* (macOS ._ files and .DS_Store stay behind) */
-    "$('up').onchange=function(){up(Array.prototype.map.call(this.files,function(f){return{f:f,p:f.name}}).filter(function(x){return ok(x.f.name)}));this.value=''};"
-    "$('upd').onchange=function(){up(Array.prototype.map.call(this.files,function(f){return{f:f,p:f.webkitRelativePath||f.name}})"
-    ".filter(function(x){return x.p.split('/').every(ok)}));this.value=''};"
-    "function walk(en,base,items,dirs){return new Promise(function(res){"
-    "if(!ok(en.name))return res();"
-    "if(en.isFile)return en.file(function(f){items.push({f:f,p:base+en.name});res()},function(){res()});"
-    "var p=base+en.name;dirs.push(p);var rd=en.createReader(),all=[];"
-    "(function more(){rd.readEntries(function(es){if(!es.length)return Promise.all(all.map(function(c){return walk(c,p+'/',items,dirs)})).then(res);"
-    "all=all.concat(Array.prototype.slice.call(es));more()},function(){res()})})()})}"
-    "var B=document.body;B.addEventListener('dragover',function(e){e.preventDefault();B.classList.add('drop')});"
-    "B.addEventListener('dragleave',function(){B.classList.remove('drop')});"
-    "B.addEventListener('drop',function(e){e.preventDefault();B.classList.remove('drop');var dt=e.dataTransfer,ens=[];"
-    "if(dt.items)for(var k=0;k<dt.items.length;k++){var g=dt.items[k].webkitGetAsEntry&&dt.items[k].webkitGetAsEntry();if(g)ens.push(g)}"
-    "if(!ens.length){if(dt.files.length)up(Array.prototype.map.call(dt.files,function(f){return{f:f,p:f.name}}));return}"
-    "var items=[],dirs=[];Promise.all(ens.map(function(en){return walk(en,'',items,dirs)})).then(function(){if(items.length||dirs.length)up(items,dirs)})});"
-    "load('/')</script></body></html>";
-
+/* ---- the page ---- */
 static esp_err_t h_root(httpd_req_t *r)
 {
     st_touch();
@@ -320,14 +180,26 @@ static esp_err_t h_root(httpd_req_t *r)
         taskENTER_CRITICAL(&s_mux); s_st.bad_codes++; taskEXIT_CRITICAL(&s_mux);
         ESP_LOGW(TAG, "Wrong access code (%d)", s_st.bad_codes);
     }
-    const bool ok = authed(r);                      /* before replying: httpd forgets the request headers then */
+    /* the same page for everyone: it asks /api/games and shows the code box when that says no */
     httpd_resp_set_type(r, "text/html");
-    httpd_resp_send_chunk(r, PAGE_CSS, HTTPD_RESP_USE_STRLEN);
-    if (ok) httpd_resp_send_chunk(r, PAGE_APP, HTTPD_RESP_USE_STRLEN);
-    else if (s_st.bad_codes >= MAX_BAD)
-        httpd_resp_sendstr_chunk(r, "<div class=band>LOCKED</div><div class=box><p>Too many wrong codes. Close WI-FI TRANSFER "
-                                    "on TamaNest and open it again.</p></div></main></body></html>");
-    else httpd_resp_send_chunk(r, PAGE_LOGIN, HTTPD_RESP_USE_STRLEN);
+    httpd_resp_set_hdr(r, "Content-Encoding", "gzip");
+    return httpd_resp_send(r, (const char *)s_nest_gz, (ssize_t)(s_nest_gz_end - s_nest_gz));
+}
+static esp_err_t h_games(httpd_req_t *r)            /* TamaNest's games (and card size, version) for the page */
+{
+    if (s_st.bad_codes >= MAX_BAD) { httpd_resp_set_type(r, "application/json"); return httpd_resp_sendstr(r, "{\"locked\":1}"); }
+    if (!authed(r)) return deny(r);
+    st_touch();
+    uint64_t tot = 0, fr = 0;
+    esp_vfs_fat_info(ROOT, &tot, &fr);
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    char b[160];
+    snprintf(b, sizeof b, "{\"v\":\"%.31s\",\"total\":%llu,\"free\":%llu,\"games\":", esp_app_get_description()->version,
+             (unsigned long long)tot, (unsigned long long)fr);
+    httpd_resp_sendstr_chunk(r, b);
+    httpd_resp_sendstr_chunk(r, s_games);
+    httpd_resp_sendstr_chunk(r, "}");
     return httpd_resp_send_chunk(r, NULL, 0);
 }
 
@@ -367,12 +239,12 @@ static esp_err_t h_list(httpd_req_t *r)
         struct stat st;
         snprintf(fp, sizeof fp, "%s/%s", full, e->d_name);
         bool isdir = e->d_type == DT_DIR;
-        long sz = 0;
-        if (!isdir && stat(fp, &st) == 0) sz = (long)st.st_size;
+        long sz = 0, mt = 0;
+        if (stat(fp, &st) == 0) { if (!isdir) sz = (long)st.st_size; mt = (long)st.st_mtime; }
         httpd_resp_sendstr_chunk(r, first ? "{\"n\":" : ",{\"n\":");
         first = false;
         send_json_str(r, e->d_name);
-        snprintf(b, sizeof b, ",\"s\":%ld,\"d\":%d}", sz, isdir ? 1 : 0);
+        snprintf(b, sizeof b, ",\"s\":%ld,\"d\":%d,\"t\":%ld}", sz, isdir ? 1 : 0, mt);
         httpd_resp_sendstr_chunk(r, b);
     }
     closedir(dir);
@@ -380,7 +252,7 @@ static esp_err_t h_list(httpd_req_t *r)
         ESP_LOGW(TAG, "Folder listing stopped after %d entries: %s (internal RAM free %u, largest %u)", n, strerror(err),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         httpd_resp_sendstr_chunk(r, "],\"error\":\"TamaNest could not read this folder from the SD card. Please try again. "
-                                    "If it keeps happening, close WI-FI TRANSFER, restart TamaNest and open it again.\"}");
+                                    "If it keeps happening, close NESTMANAGER, restart TamaNest and open it again.\"}");
         return httpd_resp_send_chunk(r, NULL, 0);
     }
     ESP_LOGI(TAG, "Listed a folder (%d entries)", n);
@@ -400,7 +272,9 @@ static esp_err_t do_get(httpd_req_t *r)
     const bool inl = qarg(r, "inline", tmp, sizeof tmp);
     const char *base = strrchr(f, '/') + 1;
     const size_t bl = strlen(base);
-    const bool bmp = bl > 4 && !strcasecmp(base + bl - 4, ".bmp");
+    const char *ext = bl > 4 ? base + bl - 4 : "";
+    const char *ctype = !strcasecmp(ext, ".bmp") ? "image/bmp" : !strcasecmp(ext, ".png") ? "image/png" : !strcasecmp(ext, ".gif") ? "image/gif"
+                      : (!strcasecmp(ext, ".jpg") || !strcasecmp(ext, "jpeg")) ? "image/jpeg" : NULL;
     char hdr[1000], fn[640];                        /* fn: the name %-encoded (up to 3 characters per byte) */
     size_t k = 0;                                    /* file name for the "save as": RFC 5987 encoded */
     for (const char *c = base; *c && k < sizeof fn - 4; c++) {
@@ -411,7 +285,7 @@ static esp_err_t do_get(httpd_req_t *r)
     fn[k] = 0;
     int hl = snprintf(hdr, sizeof hdr, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %ld\r\n"
                       "Content-Disposition: %s; filename*=UTF-8''%s\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-                      (inl && bmp) ? "image/bmp" : "application/octet-stream", (long)st.st_size, inl ? "inline" : "attachment", fn);
+                      (inl && ctype) ? ctype : "application/octet-stream", (long)st.st_size, inl ? "inline" : "attachment", fn);
     st_set("SENDING", f, 0, (long)st.st_size, 1);
     const int64_t t0 = esp_timer_get_time();
     esp_err_t res = ESP_OK;
@@ -640,14 +514,34 @@ static esp_err_t h_mkdir(httpd_req_t *r)
  * made row by row while it is sent (png_out.c). */
 static char s_sh_path[160], s_sh_uri[24], s_sh_name[72];
 static bool s_sh_gif;                              /* (a GIF recording is sent as it is) */
-typedef struct { httpd_req_t *r; FILE *f; uint8_t *bgr; int w, h, stride; long off; bool up; long sent; } ShareCtx;
+typedef struct { httpd_req_t *r; FILE *f; uint8_t *bgr; int w, h, stride, step; long off; bool up; long sent; } ShareCtx;
 static bool sh_row(void *c, int y, uint8_t *rgb)
 {
     ShareCtx *x = c;
-    const int fy = x->up ? x->h - 1 - y : y;          /* BMP rows usually go bottom-up */
+    const int sy = y * x->step, fy = x->up ? x->h - 1 - sy : sy;   /* BMP rows usually go bottom-up */
     if (fseek(x->f, x->off + (long)fy * x->stride, SEEK_SET) != 0 || fread(x->bgr, 1, (size_t)x->w * 3, x->f) != (size_t)x->w * 3) return false;
-    for (int i = 0; i < x->w; i++) { rgb[3 * i] = x->bgr[3 * i + 2]; rgb[3 * i + 1] = x->bgr[3 * i + 1]; rgb[3 * i + 2] = x->bgr[3 * i]; }
+    for (int i = 0, n = x->w / x->step; i < n; i++) {
+        const uint8_t *p = x->bgr + 3 * i * x->step;
+        rgb[3 * i] = p[2]; rgb[3 * i + 1] = p[1]; rgb[3 * i + 2] = p[0];
+    }
     return !s_stopping;
+}
+static bool bmp_open(ShareCtx *x, const char *path)  /* a 24-bit BMP: x->f, w, h, off, up, stride, bgr */
+{
+    uint8_t hd[54];
+    x->f = fopen(path, "rb");
+    bool ok = x->f && fread(hd, 1, 54, x->f) == 54 && hd[0] == 'B' && hd[1] == 'M';
+    if (ok) {
+        #define LE32(o) ((uint32_t)hd[o] | (uint32_t)hd[o + 1] << 8 | (uint32_t)hd[o + 2] << 16 | (uint32_t)hd[o + 3] << 24)
+        const int32_t hh = (int32_t)LE32(22);
+        x->off = (long)LE32(10); x->w = (int)LE32(18); x->up = hh > 0; x->h = hh > 0 ? hh : -hh;
+        ok = hd[28] == 24 && LE32(30) == 0 && x->w > 0 && x->w <= 2048 && x->h > 0 && x->h <= 2048;
+        #undef LE32
+        x->stride = (x->w * 3 + 3) & ~3;
+    }
+    if (ok) ok = (x->bgr = heap_caps_malloc((size_t)x->w * 3, MALLOC_CAP_SPIRAM)) != NULL;
+    if (!ok && x->f) { fclose(x->f); x->f = NULL; }
+    return ok;
 }
 static bool sh_write(void *c, const uint8_t *d, uint32_t n)
 {
@@ -694,21 +588,9 @@ static esp_err_t h_share(httpd_req_t *r)
         ESP_LOGI(TAG, "GIF sent: %s (%ld bytes)", ok ? "ok" : "FAILED", sent);
         return ok ? ESP_OK : ESP_FAIL;
     }
-    ShareCtx x = { .r = r };
-    uint8_t hd[54];
-    x.f = fopen(s_sh_path, "rb");
-    bool ok = x.f && fread(hd, 1, 54, x.f) == 54 && hd[0] == 'B' && hd[1] == 'M';
-    if (ok) {
-        #define LE32(o) ((uint32_t)hd[o] | (uint32_t)hd[o + 1] << 8 | (uint32_t)hd[o + 2] << 16 | (uint32_t)hd[o + 3] << 24)
-        const int32_t hh = (int32_t)LE32(22);
-        x.off = (long)LE32(10); x.w = (int)LE32(18); x.up = hh > 0; x.h = hh > 0 ? hh : -hh;
-        ok = hd[28] == 24 && LE32(30) == 0 && x.w > 0 && x.w <= 2048 && x.h > 0 && x.h <= 2048;
-        #undef LE32
-        x.stride = (x.w * 3 + 3) & ~3;
-    }
-    if (ok) ok = (x.bgr = malloc((size_t)x.w * 3)) != NULL;
+    ShareCtx x = { .r = r, .step = 1 };
+    bool ok = bmp_open(&x, s_sh_path);
     if (!ok) {
-        if (x.f) fclose(x.f);
         st_set("FAILED", s_sh_name, 0, 0, 0);
         httpd_resp_set_status(r, "500 Internal Server Error");
         return httpd_resp_sendstr(r, "TamaNest could not read this screenshot.");
@@ -722,12 +604,40 @@ static esp_err_t h_share(httpd_req_t *r)
     const int64_t t0 = esp_timer_get_time();
     ok = png_out(x.w, x.h, sh_row, sh_write, &x);
     if (ok) httpd_resp_send_chunk(r, NULL, 0);
-    fclose(x.f); free(x.bgr);
+    fclose(x.f); heap_caps_free(x.bgr);
     st_set(ok ? "SENT" : "FAILED", s_sh_name, x.sent, x.sent, 0);
     ESP_LOGI(TAG, "Screenshot sent as a PNG: %s (%ld bytes, %lld ms)", ok ? "ok" : "FAILED", x.sent,
              (long long)((esp_timer_get_time() - t0) / 1000));
     return ok ? ESP_OK : ESP_FAIL;
 }
+/* NestManager: a screenshot BMP as a PNG - /api/png full size, /api/thumb one PNG pixel per game pixel (the BMP is 4x) */
+static esp_err_t do_bmp_png(httpd_req_t *r, int step)
+{
+    char f[256], full[300];
+    if (!qarg(r, "f", f, sizeof f) || !path_ok(f)) return send_json_err(r, "400 Bad Request", "Not a valid file name.");
+    full_path(full, sizeof full, f);
+    ShareCtx x = { .r = r, .step = step };
+    if (!bmp_open(&x, full)) return send_json_err(r, "404 Not Found", "That picture is not there, or is not a TamaNest screenshot.");
+    if (x.w / step < 1 || x.h / step < 1) x.step = step = 1;
+    const char *base = strrchr(f, '/') + 1;
+    char cd[200]; int k = snprintf(cd, sizeof cd, "inline; filename=\"");
+    for (const char *c = base; *c && *c != '.' && k < (int)sizeof cd - 8; c++) cd[k++] = (*c == '"' || (unsigned char)*c < 0x20) ? '_' : *c;
+    snprintf(cd + k, sizeof cd - k, ".png\"");
+    httpd_resp_set_type(r, "image/png");
+    httpd_resp_set_hdr(r, "Content-Disposition", cd);
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    if (step == 1) st_set("SENDING", f, 0, 0, 1);
+    const bool ok = png_out(x.w / step, x.h / step, sh_row, sh_write, &x);
+    if (ok) httpd_resp_send_chunk(r, NULL, 0);
+    fclose(x.f); heap_caps_free(x.bgr);
+    if (step == 1) st_set(ok ? "SENT" : "FAILED", f, x.sent, x.sent, 0); else st_touch();
+    return ok ? ESP_OK : ESP_FAIL;
+}
+static esp_err_t do_png(httpd_req_t *r) { return do_bmp_png(r, 1); }
+static esp_err_t do_thumb(httpd_req_t *r) { return do_bmp_png(r, 4); }
+static esp_err_t h_png(httpd_req_t *r) { return queue_job(r, do_png); }
+static esp_err_t h_thumb(httpd_req_t *r) { return queue_job(r, do_thumb); }
+
 esp_err_t file_server_share_start(const char *path, const char *token, const char *name)
 {
     if (s_srv) return ESP_ERR_INVALID_STATE;
@@ -772,7 +682,7 @@ esp_err_t file_server_start(const char *code)
     hc.max_open_sockets = 7;                         /* lwIP has 10; httpd keeps 3 for itself */
     hc.lru_purge_enable = true;
     hc.stack_size = 8192;                            /* internal: it calls the SD card driver */
-    hc.max_uri_handlers = 10;
+    hc.max_uri_handlers = 13;
     hc.recv_wait_timeout = 15;
     hc.send_wait_timeout = 15;
     esp_err_t e = httpd_start(&s_srv, &hc);
@@ -787,6 +697,9 @@ esp_err_t file_server_start(const char *code)
         { .uri = "/api/move", .method = HTTP_POST, .handler = h_move },
         { .uri = "/api/copy", .method = HTTP_POST, .handler = h_copy },
         { .uri = "/p2.woff2", .method = HTTP_GET, .handler = h_font },
+        { .uri = "/api/games", .method = HTTP_GET, .handler = h_games },
+        { .uri = "/api/png", .method = HTTP_GET, .handler = h_png },
+        { .uri = "/api/thumb", .method = HTTP_GET, .handler = h_thumb },
     };
     for (size_t i = 0; i < sizeof U / sizeof U[0]; i++) httpd_register_uri_handler(s_srv, &U[i]);
     ESP_LOGI(TAG, "File server on (internal RAM free %u, largest %u)", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),

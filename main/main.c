@@ -10433,7 +10433,10 @@ static void scan_roms(void)
             if (!strcmp(t, "en") || !strcmp(t, "eng") || !strcmp(t, "english")) lang = "EN";
             else if (!strcmp(t, "jp") || !strcmp(t, "jpn") || !strcmp(t, "ja") || !strcmp(t, "japan") || !strcmp(t, "japanese")) lang = "JP";
             else if (!strcmp(t, "ko") || !strcmp(t, "kor") || !strcmp(t, "korea") || !strcmp(t, "korean")) lang = "KO";
-        if (lang && strlen(s_rom_name[i]) + 3 < sizeof s_rom_name[0]) { strcat(s_rom_name[i], " "); strcat(s_rom_name[i], lang); }
+        /* (2026-12-29) not when the name already says it ("DMC REVIVAL EN" showed as "DMC REVIVAL EN EN") */
+        const size_t nl = strlen(s_rom_name[i]);
+        const bool has = lang && nl >= 3 && s_rom_name[i][nl - 3] == ' ' && !strcmp(s_rom_name[i] + nl - 2, lang);
+        if (lang && !has && nl + 3 < sizeof s_rom_name[0]) { strcat(s_rom_name[i], " "); strcat(s_rom_name[i], lang); }
     }
     rom_idx_save();
     ESP_LOGI(TAG, "Found %d ROM(s) in /sdcard/roms in %lld ms (%d file(s) read)", s_rom_count, (esp_timer_get_time() - scan_t0) / 1000, s_ridx_reads - reads0);
@@ -17534,7 +17537,7 @@ static void fit_small(char *t, int px)               /* shorten with ".." to fit
 static void xfer_screen(const char *ip, const char *code, const uint8_t *qr, const char *l1, const char *l2, const char *hint)
 {
     vlcd_clear(0);
-    vlcd_title(IC_WIFI " WI-FI TRANSFER");
+    vlcd_title(IC_WIFI " NESTMANAGER");
     if (qr) {
         const int n = qrcodegen_getSize(qr), sc = 2, x0 = 8, y0 = 37;
         for (int r = 0; r < n; r++)
@@ -17558,6 +17561,53 @@ static void xfer_screen(const char *ip, const char *code, const uint8_t *qr, con
     vlcd_battery();
     vlcd_present();
 }
+/* NESTMANAGER's game list (2026-12-29): every game on the card with the name its saves use, its menu, its file and year,
+ * as JSON for the page (file_server_set_games). Built from the lists the menus read; PSRAM, kept until the next build. */
+static char *s_nest_games;
+static void js_str(char **p, char *end, const char *t)
+{
+    char *o = *p;
+    if (o < end) *o++ = '"';
+    for (; *t && o < end - 7; t++) {
+        const unsigned char c = (unsigned char)*t;
+        if (c == '"' || c == '\\') { *o++ = '\\'; *o++ = (char)c; }
+        else if (c < 0x20) o += snprintf(o, (size_t)(end - o), "\\u%04x", c);
+        else *o++ = (char)c;
+    }
+    if (o < end) *o++ = '"';
+    *p = o;
+}
+static const char *nest_games_json(void)
+{
+    scan_roms();
+    const int nc = cls_scan_cached(false);
+    const size_t cap = (size_t)(s_rom_count + nc) * 700 + 16;
+    free(s_nest_games);
+    s_nest_games = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    if (!s_nest_games) return "[]";
+    char *o = s_nest_games, *end = s_nest_games + cap - 4;
+    *o++ = '[';
+    static EXT_RAM_BSS_ATTR char fp[RF_PATH_MAX];
+    for (int i = 0; i < s_rom_count + nc && o < end - 600; i++) {
+        const bool colour = i < s_rom_count;
+        const ClsRom *c = colour ? NULL : &s_cls_cache[i - s_rom_count];
+        const char *key = colour ? s_rom_file[i] : c->file, *name = colour ? s_rom_name[i] : c->ci->name;
+        const char *dir = colour ? s_rom_dir[i] : c->dir, *real = colour ? (s_rom_real[i] ? s_rom_real[i] : key) : (c->real ? c->real : key);
+        const RomModel b = colour ? rom_base(key) : M_UNKNOWN;
+        const char *list = colour ? ((b == M_DMC || b == M_PENC) ? RF_CDIGI : RF_COLOUR) : RF_CLS_DIR[cls_group(c->ci)];
+        snprintf(fp, sizeof fp, "/roms%s%s/%s", dir[0] ? "/" : "", dir, real);
+        if (o > s_nest_games + 1) *o++ = ',';
+        o += snprintf(o, (size_t)(end - o), "{\"k\":"); js_str(&o, end, key);
+        o += snprintf(o, (size_t)(end - o), ",\"n\":"); js_str(&o, end, name);
+        o += snprintf(o, (size_t)(end - o), ",\"l\":"); js_str(&o, end, list);
+        o += snprintf(o, (size_t)(end - o), ",\"f\":"); js_str(&o, end, fp);
+        o += snprintf(o, (size_t)(end - o), ",\"y\":"); js_str(&o, end, colour ? rom_year(key) : c->ci->year);
+        *o++ = '}';
+    }
+    *o++ = ']'; *o = 0;
+    ESP_LOGI(TAG, "NestManager: %d game(s) listed for the page (%u bytes)", s_rom_count + nc, (unsigned)(o - s_nest_games));
+    return s_nest_games;
+}
 static void xfer_run(void);
 static void wifi_transfer_mode(void)
 {
@@ -17569,7 +17619,7 @@ static void wifi_transfer_mode(void)
     }
     wifi_creds_load();
     wifi_txt_import();
-    s_msg_title = IC_WIFI " WI-FI TRANSFER";
+    s_msg_title = IC_WIFI " NESTMANAGER";
     xfer_run();
     s_msg_title = IC_UPDATE " UPDATE";
 }
@@ -17600,6 +17650,7 @@ static void xfer_run(void)
     snprintf(url, sizeof url, "http://%s/?k=%s", ip, code);
     static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(4)], tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(4)];
     const bool qok = qrcodegen_encodeText(url, tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 4, qrcodegen_Mask_AUTO, true);
+    file_server_set_games(nest_games_json());
     if (file_server_start(code) != ESP_OK) {
         wifi_off();
         const char *const E[2] = { "THE FILE SERVER DID NOT", "START. PLEASE TRY AGAIN." };
@@ -17608,7 +17659,10 @@ static void xfer_run(void)
         net_ui_end();
         return;
     }
-    ESP_LOGI(TAG, "Wi-Fi transfer on");
+    ESP_LOGI(TAG, "NestManager on%s", TL_DEVLOG ? "" : "");
+#if TL_DEVLOG
+    ESP_LOGW(TAG, "NESTMANAGER %s", url);           /* (developer builds: the link, to test from a computer) */
+#endif
     char last[96] = "", l1[40], l2[56];
     int64_t check_t = 0;
     bool lost = false;
@@ -18098,7 +18152,7 @@ static void file_transfer_menu(void)
 {
     int sel = 0;
     for (;;) {
-        const char *const items[2] = { IC_USB " USB DRIVE", IC_WIFI " WI-FI TRANSFER" };
+        const char *const items[2] = { IC_USB " USB DRIVE", IC_WIFI " NESTMANAGER" };
         int r = run_list(IC_XFER " FILE TRANSFER", items, 2, sel);
         if (r < 0) return;
         sel = r;
@@ -18460,6 +18514,9 @@ static void ui_task(void *arg)
         }
         ESP_LOGW(TAG, "GIFTEST end");
     }
+#elif TL_AUTOTEST == 13
+    ESP_LOGW(TAG, "NESTMANAGER TEST: opening NESTMANAGER");   /* (2026-12-29: test the page from a computer, no keys) */
+    wifi_transfer_mode();
 #elif TL_AUTOTEST == 12
     {   const esp_reset_reason_t why = esp_reset_reason();
         if (why != ESP_RST_SW && why != ESP_RST_PANIC) { ESP_LOGW(TAG, "USB WINDOW: opening USB DRIVE for %d s", USB_AUTO_S); usb_drive_mode_(true); }

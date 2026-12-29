@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>TamaNest NestManager</title>
+<!-- NestManager (2026-12-29): TamaNest's web page for the SD card, served by the board while NESTMANAGER is open
+     (main/file_server.c, compressed into the firmware at build time). Tabs: GAMES & SAVES, SCREENSHOTS, SHELLS, FILES.
+     Everything uses the board's small file API; nothing is loaded from the internet. -->
+<link rel=icon href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect width='16' height='16' rx='3' fill='%23a8d47c'/%3E%3Cpath fill='%231c2a14' d='M6 2h4v1h-4zM5 3h1v1h-1zM10 3h1v1h-1zM4 4h1v1h-1zM6 4h1v1h-1zM11 4h1v1h-1zM4 5h2v1h-2zM11 5h1v1h-1zM3 6h1v1h-1zM5 6h1v1h-1zM12 6h1v1h-1zM3 7h1v1h-1zM12 7h1v1h-1zM3 8h1v1h-1zM12 8h1v1h-1zM2 9h12v1h-12zM2 10h1v1h-1zM4 10h1v1h-1zM6 10h1v1h-1zM9 10h1v1h-1zM11 10h1v1h-1zM13 10h1v1h-1zM3 11h1v1h-1zM5 11h1v1h-1zM7 11h2v1h-2zM10 11h1v1h-1zM12 11h1v1h-1zM4 12h8v1h-8z'/%3E%3C/svg%3E">
+<style>
+@font-face{font-family:P2;src:url(/p2.woff2) format('woff2')}
+:root{--bg:#a8d47c;--ink:#1c2a14;--mid:#80a862;--soft:#c4e4a0;--pale:#eef7e2;--sub:#34482a;--red:#a8321e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;padding:14px 12px 48px}
+main{max-width:860px;margin:0 auto}
+h1{font:1.45rem/1.3 P2,ui-monospace,monospace;margin:4px 0 2px}
+.sub{margin:2px 0 12px;color:var(--sub)}
+.P{font-family:P2,ui-monospace,monospace}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.tabs button{background:var(--soft);color:var(--ink);border:2px solid var(--ink);padding:9px 10px 7px;font-size:.62rem}
+.tabs button.on{background:var(--ink);color:var(--bg)}
+.band{background:var(--mid);border-bottom:3px solid var(--ink);padding:10px 12px 8px;font:.68rem/1.6 P2,ui-monospace,monospace;overflow-wrap:anywhere;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.band .r{margin-left:auto}
+.band a{color:var(--ink);text-decoration:none}.band a:hover{text-decoration:underline}
+.box{background:var(--soft);border:2px solid var(--ink);border-top:0;padding:10px 12px 12px;margin-bottom:16px}
+button,.btn{font:.62rem/1.4 P2,ui-monospace,monospace;background:var(--ink);color:var(--bg);border:0;padding:9px 11px 7px;cursor:pointer;text-decoration:none;display:inline-block}
+button.lite,.btn.lite{background:var(--pale);color:var(--ink);border:2px solid var(--ink);padding:7px 9px 5px}
+button.del,.btn.del{background:var(--red);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,.btn:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#pickr .po button:focus{outline:3px solid var(--ink);outline-offset:1px}
+.hint{font-size:.92rem;color:var(--sub);margin:0 0 8px}
+.note{font-size:.85rem;color:var(--sub);margin:10px 0 0}
+.tools{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px}
+ul{list-style:none;margin:0;padding:0}
+li.f{display:flex;align-items:center;gap:8px;padding:8px 2px;border-top:1px solid var(--mid)}
+li.f .n{flex:1;min-width:0;overflow-wrap:anywhere}li.f .n a{color:var(--ink);font-weight:700;text-decoration:none}
+li.f .s{color:var(--sub);font-size:.85rem;white-space:nowrap}
+li.f .a{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}li.f .a .btn,li.f .a button{padding:7px 8px 5px;font-size:.55rem}
+input[type=checkbox]{width:22px;height:22px;margin:0;flex:none;accent-color:var(--ink)}
+input[type=text]{width:100%;font:inherit;padding:10px;border:2px solid var(--ink);background:var(--pale)}
+select{font:inherit;padding:6px;border:2px solid var(--ink);background:var(--pale);color:var(--ink);max-width:100%}
+.bar{height:14px;border:2px solid var(--ink);background:var(--pale);margin:4px 0 2px}.bar div{height:100%;background:var(--ink);width:0}
+.prog p{margin:6px 0 0;font-size:.9rem}
+.drop{outline:3px dashed var(--ink);outline-offset:-6px}
+.sel{display:flex;flex-wrap:wrap;gap:6px;align-items:center;background:var(--pale);border:2px solid var(--ink);padding:8px;margin:0 0 8px}
+#shprog:empty{display:none}#shprog{position:sticky;top:6px;z-index:6;background:var(--pale);border:2px solid var(--ink);padding:4px 10px 8px;margin:0 0 8px}
+#ssel,#shsel{position:sticky;top:6px;z-index:5;box-shadow:0 3px 0 var(--ink)}
+.sel[hidden]{display:none}.sel span{flex:1 1 100%;font:.58rem/1.5 P2,ui-monospace,monospace;overflow-wrap:anywhere}.sel button{padding:7px 8px 5px;font-size:.55rem}
+/* games */
+.game{display:flex;gap:10px;padding:10px 2px;border-top:1px solid var(--mid);align-items:flex-start}
+.game:first-child{border-top:0}
+.pet{width:72px;height:72px;flex:none;background:var(--pale);border:2px solid var(--ink);display:flex;align-items:center;justify-content:center}
+.pet canvas{image-rendering:pixelated;image-rendering:crisp-edges}
+.gi{flex:1;min-width:0}
+.gn{font:.72rem/1.5 P2,ui-monospace,monospace;overflow-wrap:anywhere}
+.gl{font-size:.9rem;color:var(--sub);overflow-wrap:anywhere}
+.ga{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.ga button,.ga .btn{padding:7px 8px 5px;font-size:.55rem}
+.bk{margin-top:8px;background:var(--pale);border:2px solid var(--ink);padding:6px 8px}
+.bk div{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:4px 0;border-top:1px solid var(--mid)}
+.bk div:first-child{border-top:0}.bk span{flex:1;min-width:140px;font-size:.9rem}
+.bk button,.bk .btn{padding:6px 7px 4px;font-size:.5rem}
+.group{font:.62rem/1.5 P2,ui-monospace,monospace;margin:14px 0 6px}
+.group:first-child{margin-top:0}
+/* picture grids */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
+.tile{position:relative;background:var(--pale);border:2px solid var(--ink);cursor:pointer;display:flex;flex-direction:column}
+.tile .im{aspect-ratio:1;display:flex;align-items:center;justify-content:center;overflow:hidden;background:var(--mid)}
+.tile img{width:100%;height:100%;object-fit:contain;image-rendering:pixelated}
+.tile .cap{font-size:.75rem;padding:3px 5px;overflow-wrap:anywhere;line-height:1.3}
+.tile .cap{display:flex;gap:6px;align-items:center}.tile .cap input{width:20px;height:20px;flex:none}.tile .cap span{min-width:0}
+.tile .tag{position:absolute;top:4px;right:4px;background:var(--ink);color:var(--bg);font:.45rem/1 P2,monospace;padding:4px 4px 3px}
+.tile .sa{display:flex;flex-wrap:wrap;gap:4px;padding:0 4px 5px}.tile .sa button{padding:5px 5px 3px;font-size:.46rem}
+.tile.on{outline:3px solid var(--ink);outline-offset:2px}
+/* viewer */
+#view{position:fixed;inset:0;background:rgba(20,30,14,.92);display:none;flex-direction:column;align-items:center;justify-content:center;padding:12px;z-index:9}
+#view.on{display:flex}
+#view img{max-width:min(92vw,640px);max-height:66vh;image-rendering:pixelated;background:var(--mid);border:3px solid var(--bg)}
+#view .vc{color:var(--bg);font:.62rem/1.6 P2,monospace;margin:10px 0;text-align:center;overflow-wrap:anywhere;max-width:92vw}
+#view .va{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+#view .va button,#view .va .btn{background:var(--bg);color:var(--ink)}
+#view .va .del{background:var(--red);color:#fff}
+#pickr{position:fixed;inset:0;background:rgba(20,30,14,.7);display:none;align-items:center;justify-content:center;padding:14px;z-index:10}
+#pickr.on{display:flex}
+#pickr .pk{background:var(--soft);border:3px solid var(--ink);width:min(440px,100%);max-height:90vh;overflow:auto}
+#pickr .pk .band{border-bottom:3px solid var(--ink)}
+#pickr .pb{padding:10px 12px 12px}
+#pickr .pb p{margin:0 0 10px;font-size:.95rem;overflow-wrap:anywhere;white-space:pre-line}
+#pickr .pq{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px}
+#pickr input[type=text]{margin-top:2px}
+#pickr .po{display:flex;flex-direction:column;gap:6px}
+#pickr .po button{text-align:left;background:var(--pale);color:var(--ink);border:2px solid var(--ink);padding:11px 12px 9px;font-size:.62rem;display:flex;gap:8px;align-items:center}
+#pickr .po button:hover{background:var(--ink);color:var(--bg)}
+#pickr .po button:disabled{background:var(--mid);color:var(--sub)}
+#pickr .po small{margin-left:auto;font:.8rem system-ui,sans-serif}
+#pickr .pc{margin-top:10px;text-align:right}
+#login{max-width:420px}
+.empty{padding:10px 2px;color:var(--sub)}
+.warn{background:var(--pale);border:2px solid var(--red);padding:8px 10px;margin:0 0 10px;font-size:.92rem}
+</style>
+</head>
+<body><main>
+<h1>TAMANEST</h1>
+<p class=sub><span class=P style="font-size:.62rem">NESTMANAGER</span> <span id=free></span></p>
+<div id=login hidden>
+ <div class=band>ACCESS CODE</div>
+ <div class=box>
+  <p class=hint id=lmsg>Type the code shown on TamaNest's NESTMANAGER screen (or scan its QR code).</p>
+  <form method=get action=/><input type=text name=k inputmode=numeric autocomplete=off maxlength=6>
+  <p><button type=submit>OPEN</button></p></form>
+ </div>
+</div>
+<div id=app hidden>
+ <div class=tabs id=tabs>
+  <button data-t=games>GAMES &amp; SAVES</button><button data-t=shots>SCREENSHOTS</button>
+  <button data-t=shells>SHELLS</button><button data-t=files>FILES</button>
+ </div>
+ <div id=tab></div>
+ <p class=note>Keep TamaNest on its NESTMANAGER screen while you work. Chrome may call a download insecure: this page
+ uses http, because devices on a home network cannot get the certificate https needs. The file comes straight from your
+ TamaNest, so choose Keep.</p>
+</div>
+<div id=pickr><div class=pk><div class=band id=pkt></div><div class=pb><p id=pkx></p><div id=pko></div></div></div></div>
+<div id=view><img id=vimg alt=""><div class=vc id=vcap></div><div class=va id=vact></div></div>
+</main>
+<input type=file id=pick hidden>
+<script>
+'use strict';
+var $=function(i){return document.getElementById(i)};
+function E(s){return String(s).replace(/[&<>"']/g,function(c){return'&#'+c.charCodeAt(0)+';'})}
+function F(n){return n>=1073741824?(n/1073741824).toFixed(1)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?Math.round(n/1024)+' KB':n+' B'}
+function J(d,n){return d=='/'?'/'+n:d+'/'+n}
+function base(f){return f.substring(f.lastIndexOf('/')+1)}
+function stem(n){var k=n.lastIndexOf('.');return k>0?n.slice(0,k):n}
+var NA='TamaNest did not answer. Is its NESTMANAGER screen still open?';
+var MON=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+/* TamaNest's clock is the local time, stored as if it were UTC (the card's file dates too) */
+function day(t){var d=new Date(t*1000);return MON[d.getUTCMonth()]+' '+d.getUTCDate()+', '+d.getUTCFullYear()}
+function hm(t){var d=new Date(t*1000);return ('0'+d.getUTCHours()).slice(-2)+':'+('0'+d.getUTCMinutes()).slice(-2)}
+function stamp(){var d=new Date(),p=function(v){return('0'+v).slice(-2)};
+ return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds())}
+function api(u,post){return fetch(u,post?{method:'POST'}:undefined).then(function(r){
+ if(r.status==403){showLogin();throw new Error('login')}
+ return r.json().then(function(j){if(j.error&&r.status!=409)throw new Error(j.error);j._st=r.status;return j})},
+ function(){throw new Error(NA)})}
+function P(u,o){var q=[];for(var k in o)q.push(k+'='+encodeURIComponent(o[k]));return u+(q.length?'?'+q.join('&'):'')}
+function list(d){return api(P('/api/list',{d:d})).catch(function(e){if(/not there/.test(e.message))return{items:[]};throw e})}
+function del(f){return api(P('/api/del',{f:f}),1)}
+function move(f,t,o){return api(P('/api/move',o?{f:f,t:t,o:1}:{f:f,t:t}),1)}
+function copy(f,t,o){return api(P('/api/copy',o?{f:f,t:t,o:1}:{f:f,t:t}),1)}
+function mkdir(d){return api(P('/api/mkdir',{d:d}),1)}
+function fail(e){if(e&&e.message!='login')tell(e.message||NA,'SOMETHING WENT WRONG')}
+function put(path,blob,prog){return new Promise(function(res,rej){var x=new XMLHttpRequest();x.open('POST',P('/api/put',{f:path}));
+ if(prog)x.upload.onprogress=function(e){if(e.lengthComputable)prog(e.loaded,e.total)};
+ x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}if(x.status==403){showLogin();return rej(new Error('login'))}
+  if(x.status!=200)return rej(new Error(j.error||('Upload failed ('+x.status+')')));res(j)};
+ x.onerror=function(){rej(new Error('The upload was cut off. Is TamaNest still on its NESTMANAGER screen?'))};x.send(blob)})}
+function pickFiles(accept,multi){return new Promise(function(res){var p=$('pick');p.accept=accept||'';p.multiple=!!multi;p.value='';
+ p.onchange=function(){res(Array.prototype.slice.call(p.files))};p.click()})}
+/* Themed pop-ups (not the browser's own): o = {title, text, input: start text (a name box), opts: list choices
+   [{t, s: note on the right, off: shown but not choosable}], btns: [{t, v, c: class}]}. Escape, a click outside or CANCEL
+   give o.no. */
+function dlg(o){return new Promise(function(res){var w=$('pickr');$('pkt').textContent=o.title||'TAMANEST';$('pkx').textContent=o.text||'';
+ var h='';if(o.opts)h+='<div class=po>'+o.opts.map(function(x,i){return'<button data-k='+i+(x.off?' disabled':'')+'>'+E(x.t)+(x.s?'<small>'+E(x.s)+'</small>':'')+'</button>'}).join('')+'</div>';
+ if(o.input!==undefined)h+='<input type=text id=pki autocomplete=off spellcheck=false>';
+ var bs=o.btns||[{t:'CANCEL',v:o.no,c:'lite'}];h+='<div class=pq>'+bs.map(function(b,i){return'<button data-q='+i+' class="'+(b.c||'')+'">'+E(b.t)+'</button>'}).join('')+'</div>';
+ $('pko').innerHTML=h;
+ function done(v){w.classList.remove('on');w.onclick=null;document.removeEventListener('keydown',key,true);res(v)}
+ function key(e){if(e.key=='Escape'){e.stopPropagation();done(o.no)}else if(e.key=='Enter'&&o.input!==undefined&&e.target.id=='pki'){e.preventDefault();done($('pki').value)}}
+ w.onclick=function(e){var b=e.target.closest('[data-k],[data-q]');if(e.target==w)return done(o.no);if(!b)return;
+  if(b.dataset.k!==undefined)return done(+b.dataset.k);var v=bs[+b.dataset.q].v;done(v==='input'?$('pki').value:v)};
+ document.addEventListener('keydown',key,true);w.classList.add('on');
+ var f=o.input!==undefined?$('pki'):$('pko').querySelector('[data-k]:not([disabled])')||$('pko').querySelector('.pq button');   /* (CANCEL first: Enter never deletes) */
+ if(o.input!==undefined){f.value=o.input;f.focus();f.select()}else if(f)f.focus()})}
+function choose(title,text,opts){return dlg({title:title,text:text,opts:opts,no:-1})}
+function tell(text,title){return dlg({title:title||'TAMANEST',text:text,no:0,btns:[{t:'OK',v:0}]})}
+function ask(text,ok,title,danger){return dlg({title:title||'ARE YOU SURE?',text:text,no:false,btns:[{t:'CANCEL',v:false,c:'lite'},{t:ok||'OK',v:true,c:danger?'del':''}]})}
+/* a new name; null = cancelled or unchanged; names with / \ : * ? " < > | are refused */
+function askName(text,start,title){return dlg({title:title||'NEW NAME',text:text,input:start||'',no:null,btns:[{t:'CANCEL',v:null,c:'lite'},{t:'OK',v:'input'}]}).then(function(m){
+ if(m==null||!(m=m.trim())||m==start)return null;if(/[\/\\:*?"<>|]/.test(m))return tell('A name cannot contain / \\ : * ? " < > |','NAME NOT ALLOWED').then(function(){return null});return m})}
+function dl(u,name){var a=document.createElement('a');a.href=u;a.download=name||'';document.body.appendChild(a);a.click();a.remove()}
+/* one request at a time for pictures (TamaNest sends one file at a time) */
+var Q=[],qBusy=0,qGen=0;
+function queue(fn){Q.push({g:qGen,fn:fn});pump()}
+function pump(){if(qBusy||!Q.length)return;var j=Q.shift();if(j.g!=qGen)return pump();qBusy=1;
+ Promise.resolve().then(j.fn).catch(function(){}).then(function(){qBusy=0;pump()})}
+function qimg(img,src){queue(function(){return new Promise(function(res){img.onload=img.onerror=function(){res()};img.src=src})})}
+
+/* ---- start ---- */
+var TAB='games',INFO={games:[]};
+function showLogin(msg){$('app').hidden=true;$('login').hidden=false;if(msg)$('lmsg').textContent=msg}
+function go(t){TAB=t;if(history.replaceState)history.replaceState(null,'',t=='games'?location.pathname:'#'+t);qGen++;Q=[];document.querySelectorAll('#tabs button').forEach(function(b){b.classList.toggle('on',b.dataset.t==t)});
+ $('tab').innerHTML='<div class=box style="border-top:2px solid var(--ink)"><p class=hint>Reading the SD card...</p></div>';
+ ({games:tGames,shots:tShots,shells:tShells,files:tFiles})[t]()}
+$('tabs').addEventListener('click',function(e){var b=e.target.closest('button');if(b)go(b.dataset.t)});
+api('/api/games').then(function(j){
+ if(j.locked)return showLogin('Too many wrong codes. Close NESTMANAGER on TamaNest and open it again.');
+ INFO=j;$('login').hidden=true;$('app').hidden=false;
+ if(j.total)$('free').textContent='- '+F(j.free)+' free of '+F(j.total)+(j.v?' - TAMANEST '+j.v:'');
+ go(({'#shots':'shots','#shells':'shells','#files':'files'})[location.hash]||'games')}).catch(fail);
+
+/* ---- pet pictures (saves/<game>.pet: "PET1", w, h, x, y, then w*h RGB565, 0xF81F = see-through) ---- */
+function petCanvas(buf){var b=new Uint8Array(buf);if(b.length<8||b[0]!=80||b[1]!=69||b[2]!=84||b[3]!=49)return null;
+ var w=b[4],h=b[5];if(!w||!h||b.length<8+w*h*2)return null;
+ var c=document.createElement('canvas');c.width=w;c.height=h;var x=c.getContext('2d'),im=x.createImageData(w,h),d=im.data;
+ for(var i=0;i<w*h;i++){var v=b[8+2*i]|(b[9+2*i]<<8);if(v==0xF81F)continue;
+  d[4*i]=(v>>11&31)*255/31;d[4*i+1]=(v>>5&63)*255/63;d[4*i+2]=(v&31)*255/31;d[4*i+3]=255}
+ x.putImageData(im,0,0);var s=Math.max(1,Math.floor(64/Math.max(w,h)));c.style.width=w*s+'px';c.style.height=h*s+'px';return c}
+/* no pet picture yet: TamaNest's SPIN egg (main/loading_eggs.h EGG_B, first frame), in the menu greens */
+var EGG='00000333300000|00033114433000|00311111144300|00311211144300|03115521114430|03115221114430|31112211114443|31111111111663|31111111116663|31111111142663|34112211114443|34112224144443|03446261444430|03444644444430|00334444443300|00003333330000',EGC=[null,'#a8d47c','#80a862','#1c2a14','#8eba68','#d2ecb0','#709656','#94be6f','#7fa85f'];
+function eggCanvas(){var r=EGG.split('|'),h=r.length,w=r[0].length,c=document.createElement('canvas');c.width=w;c.height=h;var x=c.getContext('2d');
+ for(var y=0;y<h;y++)for(var i=0;i<w;i++){var v=+r[y][i];if(v){x.fillStyle=EGC[v];x.fillRect(i,y,1,1)}}
+ c.style.width=w*3+'px';c.style.height=h*3+'px';return c}
+/* saves/<game>.age: "PAG1", age, generation (255 = none), 2 spare, name from byte 8 */
+function ageText(buf){var b=new Uint8Array(buf);if(b.length<8||b[0]!=80||b[1]!=65||b[2]!=71||b[3]!=49)return'';
+ var n='';for(var i=8;i<b.length&&b[i];i++)n+=String.fromCharCode(b[i]);
+ var t=(n?n.trim()+' - ':'')+'AGE '+b[4];if(b[5]!=255)t+=' - GEN '+b[5];return t}
+
+/* ---- GAMES & SAVES ---- */
+var LISTS=['COLOUR TMGC','COLOUR DIGIMON','CLASSIC TMGC','CLASSIC DIGIMON','CLASSIC OTHER'];
+function tGames(){Promise.all([list('/saves'),list('/saves/backups')]).then(function(r){
+ var sv={},bk=r[1].items.filter(function(x){return!x.d});r[0].items.forEach(function(x){if(!x.d)sv[x.n.toLowerCase()]=x});
+ var mine={},h='';
+ INFO.games.forEach(function(g){mine[stem(g.k).toLowerCase()]=1});
+ var orph=Object.keys(sv).filter(function(n){return /\.sav$/.test(n)&&!mine[stem(n)]}).map(function(n){return sv[n]});
+ LISTS.forEach(function(L){var gs=INFO.games.filter(function(g){return g.l==L});if(!gs.length)return;
+  h+='<div class=band>'+E(L)+'<span class=r>'+gs.length+'</span></div><div class=box>';
+  gs.forEach(function(g){h+=gameRow(g,sv,bk)});h+='</div>'});
+ if(orph.length){h+='<div class=band>SAVES WITHOUT A GAME<span class=r>'+orph.length+'</span></div><div class=box>'
+  +'<p class=hint>These saves belong to no game on the card (the game was removed or renamed). A game finds its save by its file name.</p>';
+  orph.forEach(function(x){h+='<div class=game><div class=gi><div class=gn style="font:700 1rem/1.4 system-ui,sans-serif">'+E(x.n)+'</div><div class=gl>'+F(x.s)+(x.t?' - saved '+day(x.t):'')+'</div>'
+   +'<div class=ga><a class="btn lite" href="'+E(P('/api/get',{f:'/saves/'+x.n}))+'" download>DOWNLOAD</a>'
+   +'<button class=lite data-a=link data-f="'+E(x.n)+'">USE FOR A GAME</button><button class=del data-a=odel data-f="'+E(x.n)+'">DELETE</button></div></div></div>'});
+  h+='</div>'}
+ if(!INFO.games.length)h='<div class=box style="border-top:2px solid var(--ink)"><p class=hint>No games found on the card. Put ROMs in the roms folder (FILES tab).</p></div>';
+ $('tab').innerHTML='<p class=hint>Your games and their saves. Download saves to keep a copy on this device. TamaNest also keeps the save from the start of each day for the last 7 days (BACKUPS).</p>'+h;
+ INFO.games.forEach(function(g,i){var s=stem(g.k),pb=$('pet'+i);if(pb)pb.appendChild(eggCanvas());
+  if(sv[(s+'.pet').toLowerCase()])queue(function(){return fetch(P('/api/get',{f:'/saves/'+s+'.pet'})).then(function(r){return r.arrayBuffer()}).then(function(b){
+   var c=petCanvas(b),el=$('pet'+i);if(c&&el){el.innerHTML='';el.appendChild(c)}})});
+  if(sv[(s+'.age').toLowerCase()])queue(function(){return fetch(P('/api/get',{f:'/saves/'+s+'.age'})).then(function(r){return r.arrayBuffer()}).then(function(b){
+   var t=ageText(b),el=$('age'+i);if(t&&el)el.textContent=t})})});
+ $('tab').onclick=gameClick;GS={sv:sv,bk:bk,orph:orph}}).catch(fail)}
+var GS={};
+function backupsOf(s,bk){var re=new RegExp('^'+s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'_(\\d{4})-(\\d\\d)-(\\d\\d)(?:_(\\d\\d)(\\d\\d)(\\d\\d))?\\.sav$','i');
+ return bk.map(function(x){var m=re.exec(x.n);if(!m)return null;x.when=m[1]+m[2]+m[3]+(m[4]||'99')+(m[5]||'99')+(m[6]||'99');
+  x.label=MON[+m[2]-1]+' '+(+m[3])+', '+m[1]+(m[4]?' '+m[4]+':'+m[5]+' (before a change here)':' (start of the day)');return x})
+ .filter(Boolean).sort(function(a,b){return a.when<b.when?1:-1})}
+function gameRow(g,sv,bk){var s=stem(g.k),x=sv[(s+'.sav').toLowerCase()],b=backupsOf(s,bk),i=INFO.games.indexOf(g);
+ var h='<div class=game id=g'+i+'><div class=pet id=pet'+i+'></div><div class=gi><div class=gn>'+E(g.n)+(g.y?' <span style="color:var(--sub)">'+E(g.y)+'</span>':'')+'</div>'
+  +'<div class=gl id=age'+i+'></div><div class=gl>'+(x?'Saved '+day(x.t)+' '+hm(x.t)+' - '+F(x.s):'No save yet (it starts fresh)')+'</div>'
+  +'<div class=gl style="font-size:.78rem">'+E(g.f)+'</div><div class=ga>';
+ if(x)h+='<a class="btn lite" href="'+E(P('/api/get',{f:'/saves/'+x.n}))+'" download>DOWNLOAD SAVE</a>';
+ h+='<button class=lite data-a=up data-i='+i+'>'+(x?'REPLACE SAVE':'UPLOAD SAVE')+'</button>';
+ if(b.length)h+='<button class=lite data-a=bk data-i='+i+'>BACKUPS ('+b.length+')</button>';
+ if(x)h+='<button class=del data-a=sdel data-i='+i+'>DELETE SAVE</button>';
+ return h+'</div><div id=bk'+i+'></div></div></div>'}
+/* before a save is replaced, the one there now goes to saves/backups/<game>_<date>_<time>.sav */
+function keepCurrent(s){if(!GS.sv[(s+'.sav').toLowerCase()])return Promise.resolve();
+ return mkdir('/saves/backups').catch(function(){}).then(function(){return copy('/saves/'+s+'.sav','/saves/backups/'+s+'_'+stamp()+'.sav')})}
+function gameClick(e){var t=e.target.closest('[data-a]');if(!t)return;var a=t.dataset.a,g=INFO.games[+t.dataset.i],s=g?stem(g.k):'';
+ if(a=='bk'){var el=$('bk'+t.dataset.i);if(el.innerHTML){el.innerHTML='';return}
+  var h='<div class=bk>';backupsOf(s,GS.bk).forEach(function(x){h+='<div><span>'+E(x.label)+' - '+F(x.s)+'</span>'
+   +'<a class="btn lite" href="'+E(P('/api/get',{f:'/saves/backups/'+x.n}))+'" download>DOWNLOAD</a>'
+   +'<button data-a=rest data-i='+t.dataset.i+' data-f="'+E(x.n)+'">RESTORE</button><button class=del data-a=bdel data-f="'+E(x.n)+'">DELETE</button></div>'});
+  el.innerHTML=h+'</div>';return}
+ if(a=='rest'){var bf=t.dataset.f;ask(g.n+': go back to the save from '+backupsOf(s,GS.bk).filter(function(x){return x.n==bf})[0].label+'?\n\nThe save there now is kept in BACKUPS first.','RESTORE','RESTORE A BACKUP').then(function(y){if(!y)return;
+  return keepCurrent(s).then(function(){return copy('/saves/backups/'+bf,'/saves/'+s+'.sav',1)}).then(function(){return del('/saves/'+s+'.sav.prev').catch(function(){})})
+  .then(function(){return tell(g.n+' starts from that save next time.','DONE')}).then(tGames)}).catch(fail);return}
+ if(a=='bdel'){var bd=t.dataset.f;ask('Delete the backup '+bd+'? This cannot be undone.','DELETE','DELETE BACKUP',1).then(function(y){if(y)return del('/saves/backups/'+bd).then(tGames)}).catch(fail);return}
+ if(a=='sdel'){ask('Delete the save of '+g.n+'? The game starts fresh next time.\n\nIts BACKUPS stay. This cannot be undone.','DELETE','DELETE SAVE',1).then(function(y){if(!y)return;
+  var go_=['.sav','.sav.prev','.sav.bak','.pet','.age'].filter(function(x){return GS.sv[(s+x).toLowerCase()]});
+  return go_.reduce(function(p,x){return p.then(function(){return del('/saves/'+s+x)})},Promise.resolve()).then(tGames)}).catch(fail);return}
+ if(a=='up'){var f;pickFiles('.sav').then(function(fs){if(!fs.length)return false;f=fs[0];
+  return /\.sav$/i.test(f.name)?true:ask(f.name+' does not end in .sav. Use it as the save anyway?','USE IT','NOT A .SAV FILE')}).then(function(y){if(!y)return false;
+  return ask('Use '+f.name+' as the save of '+g.n+'?'+(GS.sv[(s+'.sav').toLowerCase()]?'\n\nThe save there now is kept in BACKUPS first.':''),'USE IT','UPLOAD SAVE')}).then(function(y){if(!y)return;
+  return keepCurrent(s).then(function(){return put('/saves/'+s+'.sav',f)}).then(function(){return del('/saves/'+s+'.sav.prev').catch(function(){})})
+  .then(function(){return tell(g.n+' starts from that save next time. (TamaNest checks that a save belongs to its game when it loads it.)','DONE')}).then(tGames)}).catch(fail);return}
+ if(a=='odel'){var od=t.dataset.f;ask('Delete '+od+'? This cannot be undone.','DELETE','DELETE SAVE',1).then(function(y){if(y)return del('/saves/'+od).then(tGames)}).catch(fail);return}
+ if(a=='link'){var fn=t.dataset.f;choose('USE FOR A GAME','Which game should use '+fn+'? A game that has a save now keeps it in BACKUPS first.',
+  INFO.games.map(function(g){return{t:g.n,s:GS.sv[(stem(g.k)+'.sav').toLowerCase()]?'has a save':'no save yet'}})).then(function(k){if(k<0)return;var g=INFO.games[k],s=stem(g.k);
+  keepCurrent(s).then(function(){return move('/saves/'+fn,'/saves/'+s+'.sav',1)}).then(tGames).catch(fail)})}}
+
+/* ---- SCREENSHOTS (screenshots/<game>_YYYY-MM-DD_HHMMSS.bmp or .gif) ---- */
+var SH=[],SV=-1;
+function shotInfo(x){var m=/^(.*)_(\d{4})-(\d\d)-(\d\d)_(\d\d)(\d\d)(\d\d)\.(bmp|gif)$/i.exec(x.n);
+ var o={n:x.n,s:x.s,gif:/\.gif$/i.test(x.n),g:m?m[1]:stem(x.n)};
+ o.when=m?m[2]+m[3]+m[4]+m[5]+m[6]+m[7]:'';o.label=m?MON[+m[3]-1]+' '+(+m[4])+', '+m[2]+' '+m[5]+':'+m[6]:x.n;
+ var gm=INFO.games.filter(function(g){var st=stem(g.k);return st==o.g||st.slice(0,40)==o.g||st.slice(0,36)==o.g})[0];
+ o.game=gm?gm.n:o.g.toUpperCase();return o}
+function tShots(){list('/screenshots').then(function(j){
+ SH=j.items.filter(function(x){return!x.d&&/\.(bmp|gif)$/i.test(x.n)}).map(shotInfo).sort(function(a,b){return a.game<b.game?-1:a.game>b.game?1:a.when<b.when?1:-1});
+ var h='<div class=sel id=ssel hidden></div>',cur=null;
+ if(!SH.length)h+='<div class=box style="border-top:2px solid var(--ink)"><p class=hint>No screenshots yet. In a game: quick menu > SCREENSHOT, or RECORD GIF.</p></div>';
+ else{h+='<div class=box style="border-top:2px solid var(--ink)"><p class=hint>Tap a picture to see it large. Tick pictures to download or delete several.</p>';
+  SH.forEach(function(o,i){if(o.game!=cur){if(cur!==null)h+='</div>';cur=o.game;h+='<div class=group>'+E(cur)+'</div><div class=grid>'}
+   h+='<div class=tile data-v='+i+'><div class=im><img id=si'+i+' alt=""></div>'+(o.gif?'<span class=tag>GIF</span>':'')
+    +'<label class=cap data-nv=1><input type=checkbox data-c='+i+'><span>'+E(o.label)+'</span></label></div>'});h+='</div></div>'}
+ $('tab').innerHTML=h;
+ SH.forEach(function(o,i){qimg($('si'+i),o.gif?P('/api/get',{f:'/screenshots/'+o.n,inline:1}):P('/api/thumb',{f:'/screenshots/'+o.n}))});
+ $('tab').onclick=function(e){if(e.target.matches('input[data-c]'))return shotSel();if(e.target.closest('[data-nv]'))return;var t=e.target.closest('[data-v]');if(t)view(+t.dataset.v);
+  var b=e.target.closest('[data-s]');if(b)shotBulk(b.dataset.s)}}).catch(fail)}
+function shotChecked(){return Array.prototype.slice.call(document.querySelectorAll('input[data-c]:checked')).map(function(c){return SH[+c.dataset.c]})}
+function shotSel(){var s=shotChecked(),b=$('ssel');b.hidden=!s.length;document.querySelectorAll('.tile').forEach(function(t){var c=t.querySelector('input');t.classList.toggle('on',c.checked)});
+ b.innerHTML='<span>'+s.length+' SELECTED</span><button data-s=dl>DOWNLOAD</button><button class=del data-s=del>DELETE</button><button class=lite data-s=clr>CLEAR</button>'}
+function shotUrl(o){return o.gif?P('/api/get',{f:'/screenshots/'+o.n}):P('/api/png',{f:'/screenshots/'+o.n})}
+function shotName(o){return o.gif?o.n:stem(o.n)+'.png'}
+function shotBulk(a){var s=shotChecked();
+ if(a=='clr'){document.querySelectorAll('input[data-c]').forEach(function(c){c.checked=false});return shotSel()}
+ if(a=='dl'){var i=0;(function n(){if(i<s.length){dl(shotUrl(s[i]),shotName(s[i]));i++;setTimeout(n,1200)}})();return}
+ if(a=='del')ask('Delete '+s.length+' picture'+(s.length==1?'':'s')+'? This cannot be undone.','DELETE','DELETE PICTURES',1).then(function(y){if(!y)return;
+  return s.reduce(function(p,o){return p.then(function(){return del('/screenshots/'+o.n)})},Promise.resolve()).then(tShots)}).catch(fail)}
+function view(i){SV=i;var o=SH[i];if(!o)return closeView();$('view').classList.add('on');var im=$('vimg');im.src='';
+ im.src=o.gif?P('/api/get',{f:'/screenshots/'+o.n,inline:1}):P('/api/png',{f:'/screenshots/'+o.n});
+ $('vcap').textContent=o.game+' - '+o.label+(o.gif?' (GIF)':'');
+ $('vact').innerHTML='<button data-w=p>&lt;</button><a class=btn href="'+E(shotUrl(o))+'" download="'+E(shotName(o))+'">DOWNLOAD '+(o.gif?'GIF':'PNG')+'</a>'
+  +'<button data-w=ren>RENAME</button><button class=del data-w=del>DELETE</button><button data-w=x>CLOSE</button><button data-w=n>&gt;</button>'}
+function closeView(){$('view').classList.remove('on');$('vimg').src=''}
+$('view').addEventListener('click',function(e){var t=e.target.closest('[data-w]');if(!t){if(e.target==$('view'))closeView();return}
+ var w=t.dataset.w,o=SH[SV];if(w=='x')return closeView();if(w=='p')return view(SV>0?SV-1:SH.length-1);if(w=='n')return view(SV<SH.length-1?SV+1:0);
+ if(w=='del')ask('Delete this picture? This cannot be undone.','DELETE','DELETE PICTURE',1).then(function(y){if(y)return del('/screenshots/'+o.n).then(function(){closeView();tShots()})}).catch(fail);
+ if(w=='ren'){var ext=o.gif?'.gif':'.bmp';askName('TamaNest groups pictures by the name before the date.',stem(o.n),'RENAME PICTURE').then(function(m){if(!m)return;
+  return move('/screenshots/'+o.n,'/screenshots/'+m+ext).then(function(j){if(j._st==409)return tell('That name is already used.','NAME IN USE');closeView();tShots()})}).catch(fail)}});
+document.addEventListener('keydown',function(e){if(!$('view').classList.contains('on')||$('pickr').classList.contains('on'))return;if(e.key=='Escape')closeView();
+ if(e.key=='ArrowLeft')view(SV>0?SV-1:SH.length-1);if(e.key=='ArrowRight')view(SV<SH.length-1?SV+1:0)});
+
+/* ---- SHELLS (skins/CUSTOM SHELLS/<list>/, 480x480 PNG or BMP) ---- */
+var SR='/skins/CUSTOM SHELLS',SL={};
+function tShells(){Promise.all(LISTS.map(function(L){return list(SR+'/'+L)})).then(function(r){
+ var h='<p class=hint>Pictures for the border round the game (quick menu > SHELL > CUSTOM SHELLS). Each list is for one menu\'s games. '
+  +'Uploads are turned into 480 x 480 PNG pictures here, so any picture works (PNG, JPG, WebP...). You can also drop pictures on a list.</p>';
+ LISTS.forEach(function(L,k){var it=r[k].items.filter(function(x){return!x.d&&/\.(png|bmp)$/i.test(x.n)}).sort(function(a,b){return a.n.toLowerCase()<b.n.toLowerCase()?-1:1});
+  SL[L]=it;h+='<div data-dl='+k+'><div class=band>'+E(L)+'<span class=r><button class=lite data-h=up data-l='+k+'>UPLOAD</button></span></div><div class=box>';
+  if(!it.length)h+='<p class=empty>No shells in this list yet.</p>';
+  else{h+='<div class=grid>';it.forEach(function(x,i){h+='<div class=tile style="cursor:default"><div class=im><img id=sh'+k+'_'+i+' alt=""></div>'
+   +'<label class=cap><input type=checkbox data-sc="'+k+'_'+i+'"><span>'+E(stem(x.n))+'</span></label><div class=sa><button class=lite data-h=mv data-l='+k+' data-i='+i+'>MOVE</button>'
+   +'<button class=lite data-h=ren data-l='+k+' data-i='+i+'>RENAME</button><button class=del data-h=del data-l='+k+' data-i='+i+'>DELETE</button></div></div>'});h+='</div>'}
+  h+='</div></div>'});
+ $('tab').innerHTML='<div class=sel id=shsel hidden></div><div id=shprog class=prog></div>'+h;
+ LISTS.forEach(function(L,k){SL[L].forEach(function(x,i){qimg($('sh'+k+'_'+i),P('/api/get',{f:SR+'/'+L+'/'+x.n,inline:1}))})});
+ $('tab').onclick=shellClick}).catch(fail)}
+function shellChecked(){return Array.prototype.slice.call(document.querySelectorAll('input[data-sc]:checked')).map(function(c){var p=c.dataset.sc.split('_'),L=LISTS[+p[0]];return{L:L,x:SL[L][+p[1]]}})}
+function shellSel(){var s=shellChecked(),b=$('shsel');b.hidden=!s.length;
+ document.querySelectorAll('input[data-sc]').forEach(function(c){c.closest('.tile').classList.toggle('on',c.checked)});
+ b.innerHTML='<span>'+s.length+' SELECTED</span><button data-h=smv>MOVE</button><button class=del data-h=sdel>DELETE</button><button class=lite data-h=sclr>CLEAR</button>'}
+function shellClick(e){if(e.target.matches('input[data-sc]'))return shellSel();var t=e.target.closest('[data-h]');if(!t)return;var L=LISTS[+t.dataset.l],x=SL[L]&&SL[L][+t.dataset.i],a=t.dataset.h,f=x?SR+'/'+L+'/'+x.n:'';
+ var NOTE='\n\nGames that use this shell will need it chosen again.';
+ if(a=='sclr'){document.querySelectorAll('input[data-sc]').forEach(function(c){c.checked=false});return shellSel()}
+ if(a=='sdel'){var s=shellChecked();return ask('Delete '+s.length+' shell'+(s.length==1?'':'s')+'? This cannot be undone.\n\nGames that use them will need a shell chosen again.','DELETE','DELETE SHELLS',1).then(function(y){if(!y)return;
+  return s.reduce(function(p,o){return p.then(function(){return del(SR+'/'+o.L+'/'+o.x.n)})},Promise.resolve()).then(tShells)}).catch(fail)}
+ if(a=='smv'){var s=shellChecked();return choose('MOVE SHELLS','Move '+s.length+' shell'+(s.length==1?'':'s')+' to another list. Games that use them will need them chosen again.',
+  LISTS.map(function(l){var all=s.every(function(o){return o.L==l});return{t:l,s:all?'all here now':(SL[l]||[]).length+' shell'+((SL[l]||[]).length==1?'':'s'),off:all}})).then(function(k){if(k<0)return;
+  var to=LISTS[k],clash=[];s.reduce(function(p,o){if(o.L==to)return p;return p.then(function(){return move(SR+'/'+o.L+'/'+o.x.n,SR+'/'+to+'/'+o.x.n).then(function(j){if(j._st==409)clash.push(stem(o.x.n))})})},Promise.resolve())
+  .then(function(){if(clash.length)return tell(to+' already has shells called '+clash.join(', ')+', so those stayed where they were.','SOME NOT MOVED')}).then(tShells).catch(fail)})}
+ if(a=='del')ask('Delete the shell '+stem(x.n)+'? This cannot be undone.'+NOTE,'DELETE','DELETE SHELL',1).then(function(y){if(y)return del(f).then(tShells)}).catch(fail);
+ if(a=='ren')askName('Games that use this shell will need it chosen again.',stem(x.n),'RENAME SHELL').then(function(m){if(!m)return;
+  return move(f,SR+'/'+L+'/'+m+x.n.slice(x.n.lastIndexOf('.'))).then(function(j){if(j._st==409)return tell('That name is already used.','NAME IN USE');tShells()})}).catch(fail);
+ if(a=='mv')choose('MOVE SHELL','Move '+stem(x.n)+' to another list. Games that use it will need it chosen again.',
+  LISTS.map(function(l){return{t:l,s:l==L?'here now':(SL[l]||[]).length+' shell'+((SL[l]||[]).length==1?'':'s'),off:l==L}})).then(function(k){if(k<0)return;var to=LISTS[k];
+  return move(f,SR+'/'+to+'/'+x.n).then(function(j){if(j._st==409)return tell(to+' already has a shell with that name.','NAME IN USE');tShells()})}).catch(fail);
+ if(a=='up')pickFiles('image/*',1).then(function(fs){shellUpload(L,fs)})}
+function shellUpload(L,fs){fs=fs.filter(function(f){return/^image\//.test(f.type)||/\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name)});
+ if(!fs.length)return tell('Only pictures can be shells (PNG, JPG, WebP, BMP...).','NOT A PICTURE');var i=0,P_=$('shprog');
+  (function n(){if(i>=fs.length){P_.innerHTML='';return tShells()}var f=fs[i++];P_.innerHTML='<p>Making '+E(f.name)+' ready ('+i+' of '+fs.length+')...</p>';
+   shellPng(f).then(function(r){var name=stem(f.name).replace(/[\/\\:*?"<>|]/g,'_').slice(0,60)+'.png';
+    return(SL[L].some(function(y){return y.n.toLowerCase()==name.toLowerCase()})?ask(name+' is already in '+L+'. Replace it?','REPLACE','SHELL ALREADY THERE'):Promise.resolve(true)).then(function(y){if(!y)return n();
+    P_.innerHTML='<p>Uploading '+E(name)+' ('+i+' of '+fs.length+')'+(r.note?' - '+E(r.note):'')+'</p><div class=bar><div id=shb></div></div>';
+    return put(SR+'/'+L+'/'+name,r.blob,function(a,b){$('shb').style.width=(100*a/b)+'%'}).then(n)})}).catch(function(e){fail(e);n()})})()}
+/* any picture -> 480 x 480 PNG: a square picture is scaled; another shape is scaled to cover the square and centred */
+function shellPng(f){return new Promise(function(res,rej){var u=URL.createObjectURL(f),im=new Image();
+ im.onload=function(){var w=im.naturalWidth,h=im.naturalHeight,c=document.createElement('canvas');c.width=c.height=480;var x=c.getContext('2d');
+  var s=Math.max(480/w,480/h),dw=w*s,dh=h*s;x.imageSmoothingQuality='high';x.drawImage(im,(480-dw)/2,(480-dh)/2,dw,dh);URL.revokeObjectURL(u);
+  var note=w==480&&h==480?(/png$/i.test(f.type)?'':'turned into PNG'):(w==h?'resized from '+w+' x '+h:'cut to a square from '+w+' x '+h);
+  c.toBlob(function(b){b?res({blob:b,note:note}):rej(new Error('Could not make a PNG of '+f.name))},'image/png')};
+ im.onerror=function(){URL.revokeObjectURL(u);rej(new Error(f.name+': this browser cannot open that picture.'))};im.src=u})}
+
+/* ---- FILES (the whole card) ---- */
+var D='/',L_=[],C=null;
+var HINT={'/roms':'Your game ROMs. TamaNest sorts them into a folder per menu (SETTINGS > ROMS > ROM FOLDERS).','/saves':'TamaNest saves (one per game, plus safety copies). The GAMES & SAVES tab is easier.',
+ '/dlc':'DLC files, one folder per game (ID, IDL, PS, 4U, 4UPLUS, ON, TAMAGO). Then in the game: quick menu > DLC > ADD FROM SD.',
+ '/screenshots':'Screenshots and GIFs (the SCREENSHOTS tab shows them).','/exports':'Exported saves (quick menu > EXPORT SAVE).',
+ '/update':'Put tamanest.bin here, then on TamaNest: SETTINGS > UPDATE > SD CARD.'};
+function tFiles(){var Q_=[['ALL','/'],['ROMS','/roms'],['SAVES','/saves'],['DLC','/dlc'],['SKINS','/skins'],['EXPORTS','/exports'],['UPDATE','/update']];
+ $('tab').innerHTML='<div class=tools>'+Q_.map(function(q){return'<button class=lite data-d="'+q[1]+'">'+q[0]+'</button>'}).join('')+'</div>'
+  +'<div class=band id=path></div><div class=box id=fbox><p class=hint id=fhint></p>'
+  +'<div class=tools><label class=btn>UPLOAD FILES<input type=file id=up multiple hidden></label>'
+  +'<label class=btn>UPLOAD FOLDER<input type=file id=upd webkitdirectory multiple hidden></label>'
+  +'<button id=nf>NEW FOLDER</button></div><div id=sel></div><div id=prog class=prog></div><ul id=list></ul></div>'
+  +'<p class=note>Tick files or folders to rename, move or copy them: MOVE or COPY, open the folder they should go to, then PASTE HERE. '
+  +'You can also drop files or whole folders on this page to upload them into the open folder.</p>';
+ $('tab').onclick=fClick;$('list').addEventListener('change',bars);
+ $('nf').onclick=function(){askName('Name of the new folder:','','NEW FOLDER').then(function(n){if(!n)return;return mkdir(J(D,n)).then(function(j){if(j._st==409)return tell('That name is already used.','NAME IN USE')}).then(function(){load(D)})}).catch(fail)};
+ $('up').onchange=function(){up(Array.prototype.map.call(this.files,function(f){return{f:f,p:f.name}}).filter(function(x){return ok(x.f.name)}));this.value=''};
+ $('upd').onchange=function(){up(Array.prototype.map.call(this.files,function(f){return{f:f,p:f.webkitRelativePath||f.name}}).filter(function(x){return x.p.split('/').every(ok)}));this.value=''};
+ load(D)}
+function load(d){list(d).then(function(j){if(TAB!='files')return;D=d;L_=j.items;
+ var p=d.split('/').filter(Boolean),h='<a href=# data-d=/>SD CARD</a>',a='';
+ p.forEach(function(x){a+='/'+x;h+=' / <a href=# data-d="'+E(a)+'">'+E(x.toUpperCase())+'</a>'});$('path').innerHTML=h;
+ $('fhint').textContent=HINT[d.toLowerCase()]||'';
+ var it=j.items.slice().sort(function(x,y){return(y.d-x.d)||x.n.toLowerCase().localeCompare(y.n.toLowerCase())}),s='';
+ if(d!='/')s+='<li class=f><span class=n><a href=# data-d="'+E(d.substring(0,d.lastIndexOf('/'))||'/')+'">.. (up)</a></span></li>';
+ it.forEach(function(x){var f=J(d,x.n),q=encodeURIComponent(f);
+  if(x.d)s+='<li class=f><input type=checkbox data-k=1 data-c="'+E(f)+'"><span class=n><a href=# data-d="'+E(f)+'">'+E(x.n)+' /</a></span><span class=a><button class=del data-x="'+E(f)+'">DELETE</button></span></li>';
+  else s+='<li class=f><input type=checkbox data-k=0 data-c="'+E(f)+'"><span class=n>'+E(x.n)+'</span><span class=s>'+F(x.s)+'</span><span class=a>'
+   +(/\.(bmp|png|gif)$/i.test(x.n)?'<a class="btn lite" target=_blank href="/api/get?inline=1&f='+q+'">VIEW</a>':'')
+   +'<a class=btn href="/api/get?f='+q+'" download>DOWNLOAD</a><button class=del data-x="'+E(f)+'">DELETE</button></span></li>'});
+ if(!it.length)s+='<li class=f><span class=n>(empty folder)</span></li>';$('list').innerHTML=s;bars()}).catch(function(e){fail(e);if(d!='/')load('/')})}
+function fClick(e){var t=e.target.closest('[data-d],[data-x],[data-o]');if(!t)return;e.preventDefault();if(t.dataset.o!==undefined)return op(t.dataset.o);
+ if(t.dataset.d!==undefined)return load(t.dataset.d);var f=t.dataset.x;
+ ask('Delete '+base(f)+'? This cannot be undone.','DELETE','DELETE',1).then(function(y){if(y)return del(f).then(function(){load(D)})}).catch(fail)}
+function S(){return Array.prototype.slice.call(document.querySelectorAll('#list [data-c]:checked'))}
+function bars(){var s=S(),h='';if(s.length){var fo=s.every(function(c){return c.dataset.k=='0'});
+ h+='<div class=sel><span>'+s.length+' SELECTED</span>'+(s.length==1?'<button data-o=ren>RENAME</button>':'')+'<button data-o=mv>MOVE</button>'+(fo?'<button data-o=cp>COPY</button>':'')+'<button class=lite data-o=clr>CLEAR</button></div>'}
+ if(C){var nm=C.items.map(function(x){return x.n}).join(', ');if(nm.length>70)nm=nm.slice(0,67)+'...';
+  h+='<div class=sel><span>'+(C.op=='mv'?'TO MOVE':'TO COPY')+' ('+C.items.length+'): '+E(nm)+'</span><button data-o=paste>PASTE HERE</button><button class=lite data-o=cancel>CANCEL</button></div>'}
+ $('sel').innerHTML=h}
+function op(o){var s=S();
+ if(o=='clr'){s.forEach(function(c){c.checked=false});return bars()}
+ if(o=='cancel'){C=null;return bars()}
+ if(o=='mv'||o=='cp'){C={op:o,items:s.map(function(c){var f=c.dataset.c;return{f:f,n:base(f),d:c.dataset.k=='1'}})};s.forEach(function(c){c.checked=false});return bars()}
+ if(o=='ren'){var f=s[0].dataset.c,n=base(f),rom=s[0].dataset.k=='0'&&/^\/roms(\/|$)/i.test(D);
+  return askName('New name for '+n+':'+(rom?'\n(A game keeps its save under its file name. Rename its files in SAVES too, or it starts fresh.)':''),n,'RENAME').then(function(m){if(!m)return;
+   return move(f,J(D,m)).then(function(j){if(j._st==409)return tell('That name is already used there.','NAME IN USE')})}).then(function(){load(D)}).catch(function(e){fail(e);load(D)})}
+ if(o=='paste')paste()}
+function paste(){var c=C,i=0,P_=$('prog');C=null;bars();
+ function have(m){return L_.filter(function(y){return y.n.toLowerCase()==m.toLowerCase()})[0]}
+ function next(){if(i>=c.items.length){P_.innerHTML='';return load(D)}
+  var x=c.items[i++],par=x.f.substring(0,x.f.lastIndexOf('/'))||'/',n=x.n,o=0;
+  if(c.op=='mv'){if(par==D)return next();if(x.d&&(D+'/').toLowerCase().indexOf((x.f+'/').toLowerCase())==0)return tell(n+' cannot go inside itself.','NOT MOVED').then(next)}
+  else if(par==D){var b=n,e='',k=n.lastIndexOf('.');if(k>0){b=n.slice(0,k);e=n.slice(k)}n=b+' copy'+e;for(var q=2;have(n);q++)n=b+' copy '+q+e}
+  var h=have(n);if(h&&(h.d||x.d))return tell(n+' is already in this folder, so it was left where it was.','ALREADY THERE').then(next);
+  (h?ask(n+' is already in this folder. Replace it?','REPLACE','ALREADY THERE'):Promise.resolve(true)).then(function(y){if(!y)return next();o=h?1:0;
+   P_.innerHTML='<p>'+(c.op=='mv'?'Moving ':'Copying ')+E(n)+' ('+i+' of '+c.items.length+')</p>';
+   return(c.op=='mv'?move:copy)(x.f,J(D,n),o).then(function(j){return j._st==409?tell(n+': that name is already used there.','NAME IN USE'):0}).then(next)}).catch(function(e){fail(e);load(D)})}
+ next()}
+function ok(n){return n.charAt(0)!='.'}
+/* items = [{f: File, p: path below the open folder}]; the folders they need are made first (one already there is fine) */
+function up(items,dirs){var i=0,P_=$('prog'),need={};(dirs||[]).forEach(function(d){need[d]=1});
+ items.forEach(function(x){var k=x.p.split('/');for(var n=1;n<k.length;n++)need[k.slice(0,n).join('/')]=1});
+ var mk=Object.keys(need).sort(function(a,b){return a.split('/').length-b.split('/').length||a.localeCompare(b)});
+ function mkd(){if(!mk.length)return next();var d=mk.shift();P_.innerHTML='<p>Making folder '+E(d)+'</p>';mkdir(J(D,d)).then(mkd).catch(function(e){fail(e);load(D)})}
+ function next(){if(i>=items.length){setTimeout(function(){P_.innerHTML=''},4000);return load(D)}var it=items[i++],f=it.f;
+  (it.p.indexOf('/')<0&&L_.some(function(x){return!x.d&&x.n.toLowerCase()==f.name.toLowerCase()})?ask(f.name+' is already there. Replace it?','REPLACE','ALREADY THERE'):Promise.resolve(true)).then(function(y){if(!y)return next();
+   P_.innerHTML='<p>Uploading '+E(it.p)+' ('+i+' of '+items.length+')</p><div class=bar><div id=b></div></div><p id=pt></p>';
+   return put(J(D,it.p),f,function(a,b){$('b').style.width=(100*a/b)+'%';$('pt').textContent=F(a)+' of '+F(b)}).then(next)}).catch(function(e){fail(e);load(D)})}
+ mkd()}
+function walk(en,b,items,dirs){return new Promise(function(res){if(!ok(en.name))return res();
+ if(en.isFile)return en.file(function(f){items.push({f:f,p:b+en.name});res()},function(){res()});
+ var p=b+en.name;dirs.push(p);var rd=en.createReader(),all=[];
+ (function more(){rd.readEntries(function(es){if(!es.length)return Promise.all(all.map(function(c){return walk(c,p+'/',items,dirs)})).then(res);
+  all=all.concat(Array.prototype.slice.call(es));more()},function(){res()})})()})}
+var B=document.body;
+/* SHELLS: pictures dropped on a list go into it; dropped anywhere else on the tab, the list is asked for */
+function dropList(e){var b=e.target.closest&&e.target.closest('[data-dl]');document.querySelectorAll('[data-dl]').forEach(function(x){x.classList.toggle('drop',x==b)});return b}
+B.addEventListener('dragover',function(e){if(TAB=='shells'){e.preventDefault();dropList(e);return}if(TAB!='files')return;e.preventDefault();B.classList.add('drop')});
+B.addEventListener('dragleave',function(e){B.classList.remove('drop');if(TAB=='shells'&&!e.relatedTarget)document.querySelectorAll('[data-dl]').forEach(function(x){x.classList.remove('drop')})});
+B.addEventListener('drop',function(e){if(TAB=='shells'){e.preventDefault();var b=dropList(e),fs=Array.prototype.slice.call(e.dataTransfer.files);
+  document.querySelectorAll('[data-dl]').forEach(function(x){x.classList.remove('drop')});if(!fs.length)return;
+  if(b)return shellUpload(LISTS[+b.dataset.dl],fs);
+  return choose('UPLOAD SHELLS','Which list should '+(fs.length==1?fs[0].name:fs.length+' pictures')+' go into?',LISTS.map(function(l){return{t:l,s:(SL[l]||[]).length+' shell'+((SL[l]||[]).length==1?'':'s')}}))
+   .then(function(k){if(k>=0)shellUpload(LISTS[k],fs)})}
+ if(TAB!='files')return;e.preventDefault();B.classList.remove('drop');var dt=e.dataTransfer,ens=[];
+ if(dt.items)for(var k=0;k<dt.items.length;k++){var g=dt.items[k].webkitGetAsEntry&&dt.items[k].webkitGetAsEntry();if(g)ens.push(g)}
+ if(!ens.length){if(dt.files.length)up(Array.prototype.map.call(dt.files,function(f){return{f:f,p:f.name}}));return}
+ var items=[],dirs=[];Promise.all(ens.map(function(en){return walk(en,'',items,dirs)})).then(function(){if(items.length||dirs.length)up(items,dirs)})});
+</script>
+</body>
+</html>
