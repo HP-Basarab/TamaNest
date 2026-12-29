@@ -408,9 +408,47 @@ static void r64_present(uint32_t src,uint32_t len)
     }
     v->pending=false;
 }
+/* (2026-12-29, owner) FAST MENUS: Rurounik's drawing path (R64-R69: faster icon scrolling, menus and room returns)
+ * runs only from a button press until R64_MENU_MS of game time after the last one. In ordinary pet scenes it made the
+ * game draw more and the board do 2-3x the work (replay of a recorded On session: 63 s of processor time for 71 s of
+ * game against 45 s with it off); there our own native picture fill is used. FAST MENUS OFF: never. */
+#define R64_MENU_MS 2500u
+static bool r64_ok;                                  /* the drawing path matched this firmware (bound once) */
+static uint64_t r64_menu_until;
+static int r64_prev_mask;
+static uint32_t r64_on_n, r64_off_n, r64_why[3];
+void t18g_menu_path_counts(uint32_t *on, uint32_t *off)
+{
+    *on = r64_on_n; *off = r64_off_n;
+    if (r64_why[0] | r64_why[1] | r64_why[2])
+        ESP_LOGI(TAG, "FAST MENUS: drawing path not switched on: fill not found %lu, our fill busy %lu, did not match %lu",
+                 (unsigned long)r64_why[0], (unsigned long)r64_why[1], (unsigned long)r64_why[2]);
+    r64_on_n = r64_off_n = 0; memset(r64_why, 0, sizeof r64_why);
+}
+extern uint32_t t18_hle_pc;
+static void r64_menu_path(int mask)
+{
+    R64Window *v = &t18_r64;
+    const uint64_t now = tg18_cycles(T);
+    if ((mask & ~r64_prev_mask) && t18g_screen_on()) r64_menu_until = now + (uint64_t)(T18G_HZ / 1000u) * R64_MENU_MS;
+    r64_prev_mask = mask;
+    const bool want = r65_fast && r64_ok && now < r64_menu_until;
+    if (v->fill && !want && !v->job && (!v->pending || !t18g_screen_on())) {
+        v->fill = 0; v->raw = 0; v->pending = false;     /* the next steps detach its frame and use our fill */
+        r64_off_n++;
+    } else if (!v->fill && want) {
+        int t18_hle_busy(void);
+        if (t18_hle_pc <= 1u) { r64_why[0]++; return; }
+        if (t18_hle_busy()) { r64_why[1]++; return; }   /* not in the middle of our own fill */
+        t18_r64_bind();
+        if (v->fill) { r64_need_first = true; r64_set_active(true); r64_on_n++; }
+        else r64_why[2]++;
+    }
+}
 static void r64_new_boot(void)
 {
     s_published=NULL;
+    r64_menu_until=0; r64_prev_mask=0;          /* (r64_ok stays: the code was matched once; t18_r64_reset rebinds) */
     r64_set_active(false);
     memset(&r65_room,0,sizeof r65_room);
     r64_boot=tg18_boot_count(T);
@@ -1092,6 +1130,7 @@ void t18g_run_us(uint32_t us, int mask)
         s_hle_look=tg18_cycles(T)+T18G_HZ/(early?60:2);
         if (t18_hle_find()) {
             t18_r64_bind();
+            r64_ok = t18_r64.fill != 0;
             r64_set_active(t18_r64.fill!=0);
             ESP_LOGI(TAG,"R69 | seamless %d | rows %u",t18g_seamless(),t18_r64.layout);
             ESP_LOGI(TAG, "T18: native picture fill at 0x%08lx", (unsigned long)t18_hle_pc); natives_log(); }
@@ -1122,6 +1161,7 @@ void t18g_run_us(uint32_t us, int mask)
                 !v->invalid && t18g_screen_on())
             v->response_until=tg18_cycles(T)+R69_RESPONSE_TICKS;
     }
+    if (r64_ok) r64_menu_path(mask);
     tg18_set_buttons(T, mask);
     uint64_t i0 = s_draw_mode >= 2 && !s_probe ? tg18_cpu(T)->idle_cycles : 0;
     tg18_run_us(T, us);

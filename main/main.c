@@ -349,7 +349,7 @@ static volatile int s_bars_shown_loc = 0;          /* the location the bars curr
 static int64_t s_bars_wait_since;
 static bool s_game_clock = true;                  /* GAME CLOCK: time in the top-left border during play */
 static bool s_gclock_sk, s_bat_sk;                 /* the same two while a shell picture is used (default off: they cover the art) */
-static volatile bool s_fast_menus = true;          /* ON/Meets: accelerate native fills during a short menu transition */
+static volatile bool s_fast_menus = true;          /* ON/Meets FAST MENUS (2026-12-29): Rurounik's menu speed-ups and drawing path around menus */
 static volatile bool s_clock_redraw;
 /* SCREENSHOT countdown (owner 2026-11-23): quick menu -> 3, 2, 1 in the border clock -> picture -> camera + OK */
 static volatile int64_t s_shot_at;                 /* when to take it (0 = no countdown) */
@@ -7800,10 +7800,9 @@ static void t18_emu_task(void *arg)
     int64_t ad_busy = 0;                                 /* ESP time spent emulating since the last adapt check */
     /* Charge only native picture fills at the faster rate. Keep a separate
      * window for the original home shortcut after the fill has completed. */
-    uint64_t boost_end = 0, home_end = 0;
     uint8_t gmask = 0; uint64_t gm_until = 0;   /* the buttons as the game sees them (BUTTON QUEUE) */
     bool key_hold = false;                       /* after a nap: queued keys wait until the catch-up is nearly done */
-    int64_t boost_t0 = 0, owed_prev = 0, boost_us = 0, behind_t0 = 0, boost_lag = 0; int home_shorts = 0, boosts = 0; uint32_t idle_avg = 0;
+    int64_t boost_t0 = 0, owed_prev = 0, boost_us = 0, behind_t0 = 0, boost_lag = 0; int home_shorts = 0, boosts = 0;
     /* Saving boost (2026-12-05, owner: "can PLEASE WAIT be faster than the original?"; always on, no setting): while the game writes its
      * flash (its first-start setup, hatching, items) the game's CPU runs up to 4x faster, as long as the ESP keeps up
      * (the same 12 ms back-off as the menu boost). Ends 150 ms after the last write. */
@@ -7838,7 +7837,6 @@ static void t18_emu_task(void *arg)
                     t18g_set_native_rate((unsigned)rate); t18g_set_draw_mode(mode);
                     r02_mode=mode; r02_rate=rate;
                 }
-                uint64_t idle0 = t18g_idle_ticks();
                 int64_t s0_ = esp_timer_get_time();
                 if (dg_last && s0_ - dg_last > dg_gap) dg_gap = s0_ - dg_last;   /* (2026-12-03 diagnostics) */
                 t18link_service();                          /* phone BLE or automatic native UART bridge */
@@ -7849,7 +7847,7 @@ static void t18_emu_task(void *arg)
                     /* R11: both peers use the native CPU/timer ratio, not independent adaptive dividers. */
                     cpu_k=4; t18g_set_cpu_k(4); cpu_ok=0;
                     behind_t0=0; owed_prev=0;
-                    if(peer_lock) { key_hold=false; if (owed>MIX_LINK_LAG_NS) owed=MIX_LINK_LAG_NS; home_end=0; boost_t0=0; sv_on=false; extern uint32_t t18_hle_q,t18_fp_q; t18_hle_q=16; t18_fp_q=16; }
+                    if(peer_lock) { key_hold=false; if (owed>MIX_LINK_LAG_NS) owed=MIX_LINK_LAG_NS; boost_t0=0; sv_on=false; extern uint32_t t18_hle_q,t18_fp_q; t18_hle_q=16; t18_fp_q=16; }
                     ESP_LOGI(TAG,"NestNOW R26 native CPU guard %s",peer_lock?"on":"off");
                     if(s_pm_peer) { if(peer_lock) esp_pm_lock_acquire(s_pm_peer); else esp_pm_lock_release(s_pm_peer); }
                     ESP_LOGI(TAG,"NestNOW R26 peer power guard %s",peer_lock?"on":"off");
@@ -7900,33 +7898,8 @@ static void t18_emu_task(void *arg)
                                   !s_vlcd_direct && !s_t18rec && ezgrow_state()==EG_IDLE,
                                   previous_mask,gmask);
                 }
-                if (seamless || !s_fast_menus || !s_t18_scr_on || t18link_on() || s_vlcd_direct) {
-                    home_end = 0;
-                    t18_hle_q = 16; boost_t0 = 0;
-                } else if ((gmask & ~previous_mask) && t18g_away() != 1 && esp_timer_get_time() - s_t18_lit_t > 3000000 && owed <= 12000000LL) {
-                    /* (2026-12-28) only while keeping up: a boost while behind made it fall further behind (then the game CPU was cut) */
-                    /* (2026-12-26, owner: the press that wakes the On is heard distorted - it started a boost while the
-                     *  On was still starting up and the emulator fell ~0.8 s behind: no boost in the first 3 s) */
-                    if (!boost_t0) boosts++;
-                    boost_t0 = s0_; idle_avg = 0;
-                    boost_end = gns + 300000000ULL;
-                    home_end = gns + 1000000000ULL;
-                    t18_hle_q = FAST_FILL_Q;
-                } else if (!boost_t0 && home_end && gns < home_end + 500000000ULL) {
-                    /* Cover at most three 500 ms room ticks after the key.
-                     * For a known pet in its room, shorten only the picture
-                     * work. No change to CPU divider, animation timers or RTC.
-                     * Stay at normal charge while catching up, recording,
-                     * away, in a radio session or during an EZGROW operation. */
-                    const uint32_t hb = t18g_home_byte();
-                    const int stage = hb ? t18g_param_rd(0x52, 1) : 0;
-                    const bool in_room = !s_t18rec && owed <= 12000000LL &&
-                        ezgrow_state() == EG_IDLE && stage >= 1 && stage <= 4 &&
-                        t18g_ram_rd(hb) == 1 && t18g_away() == 0;
-                    t18_hle_q = in_room ? T18G_ROOM_Q : 16u;
-                } else if (!boost_t0) {
-                    t18_hle_q = 16;
-                }
+                /* (2026-12-29) our FAST MENUS boost removed: Rurounik's R65/R69 menu speed-ups (always on) do it */
+                t18_hle_q = 16;
                 {   static int rm = -1, rk = -1; if (!gns) rm = rk = -1;
                     extern uint32_t t18_fp_q; const int kq = cpu_k | (t18_hle_q != 16 ? 0x80 : 0) | (fpq_idx(t18_fp_q) << 5);   /* (0x80: fill at FAST_FILL_Q; bits 5-6: t18_fp_q) */
                     if (s_t18rec && s_t18rec_n < T18REC_MAX && (gmask != rm || kq != rk)) {
@@ -7935,14 +7908,13 @@ static void t18_emu_task(void *arg)
                 const int64_t r0_ = esp_timer_get_time();
 #endif
                 t18g_radio_busy(t18link_on());
-                t18g_fast_menus(s_fast_menus && !s_vlcd_direct && !s_t18rec &&
+                t18g_fast_menus(s_fast_menus && !s_vlcd_direct &&   /* (2026-12-29: also while the session recorder runs - it was always off in developer builds) */
                                 !peer_lock && s_time_warp==1 && ezgrow_state()==EG_IDLE);
                 t18g_run_us(us, gmask);
 #if TL_DEVLOG
                 if (!s_t18_scr_on) { s_ob_run += esp_timer_get_time() - r0_; s_ob_steps++; s_ob_us += us; }
 #endif
                 if (ezgrow_state() != EG_IDLE) ezgrow_step(us, gmask);   /* (EZGROW) */
-                if (t18g_home_shortcut(gns < home_end && s_fast_menus)) home_shorts++;   /* (FAST MENUS: no half-second wait back home) */
                 dg_last = esp_timer_get_time();
                 if (!peer_lock && t18_fp_calls - sv_prev >= 4u) {          /* (the game is writing its flash) */
                     sv_last = dg_last;
@@ -7999,24 +7971,6 @@ static void t18_emu_task(void *arg)
                         }
                     }
                     xSemaphoreGive(s_ready_mtx);
-                }
-                if (boost_t0) {
-                    int64_t bt = dg_last - boost_t0;
-                    /* how much the game has waited lately (average over ~20 ms of steps, in 1/256): the boost ends once it
-                     * mostly waits - its page is drawn - not at the first short pause inside a redraw */
-                    uint32_t fr = (uint32_t)((t18g_idle_ticks() - idle0) * 256u / ((uint64_t)us * (T18G_HZ / 1000000u)));
-                    idle_avg = (idle_avg * 7u + (fr > 256u ? 256u : fr)) / 8u;
-                    const bool away = t18g_away() == 1;
-                    if (away) home_end = 0;
-                    /* The last frame of the previous animation often arrives
-                     * before the ROM even reads this button. Give it 180 ms of
-                     * guest time to react, retaining both 300 ms ceilings. */
-                    const bool drawn = changed && gns + 120000000ULL >= boost_end;
-                    if (drawn || gns >= boost_end || bt >= 300000 || (bt > 80000 && idle_avg > 160u) || away || owed > 20000000LL) {   /* (2026-12-28: also ends when 20 ms behind) */
-                        boost_t0 = 0; boost_us += bt;
-                        t18_hle_q = 16;
-                        if (cpu_k < 4) { cpu_k = 4; t18g_set_cpu_k(cpu_k); cpu_ok = 0; }
-                    }
                 }
                 if (lit && !s_t18_scr_on) s_t18_lit_t = esp_timer_get_time();   /* (screen came on: no FAST MENUS boost for a moment) */
                 s_t18_scr_on=lit;
@@ -8153,9 +8107,10 @@ static void t18_emu_task(void *arg)
                     uint32_t ms = 0; for (int q = 0; q < 8; q++) ms += t18_mm_miss[q];
                     if (t18_memo_pc) ESP_LOGI(TAG, "  polling memo (%08lx): %lu passes replayed, %lu run, %lu recorded", (unsigned long)t18_memo_pc, (unsigned long)(t18_mm_hit - h0), (unsigned long)(ms - m0), (unsigned long)(t18_mm_rec - r0_));
                     h0 = t18_mm_hit; m0 = ms; r0_ = t18_mm_rec; }
-                if (t18_xjit_on) ESP_LOGI(TAG, "  translator: %lu new blocks, %lu k runs, %lu cache resets (translates after %lu visits) | FAST MENUS boosts %d (avg %d ms, up to %d ms behind, %d quick returns home), save boosts %d",
+                uint32_t mp_on, mp_off; t18g_menu_path_counts(&mp_on, &mp_off);
+                if (t18_xjit_on) ESP_LOGI(TAG, "  translator: %lu new blocks, %lu k runs, %lu cache resets (translates after %lu visits) | FAST MENUS drawing path on %lu / off %lu times, save boosts %d",
                                           (unsigned long)(t18_xj_blocks - b0), (unsigned long)((t18_xj_runs - r0) / 1000), (unsigned long)(t18_xj_flushes - f0), (unsigned long)t18_xjit_hot(),
-                                          boosts, boosts ? (int)(boost_us / 1000 / boosts) : 0, (int)(boost_lag / 1000000), home_shorts, sv_boosts);
+                                          (unsigned long)mp_on, (unsigned long)mp_off, sv_boosts);
                 boosts = 0; boost_us = 0; boost_lag = 0; home_shorts = 0; sv_boosts = 0;
                 b0 = t18_xj_blocks; r0 = t18_xj_runs; f0 = t18_xj_flushes; c0 = t18_xj_changed; }
 #ifdef T18_PROF_CC
@@ -11072,7 +11027,6 @@ static void brightness_load_apply(void)
 #endif
         if (nvs_get_i32(nvs, "gclock", &v) == ESP_OK) s_game_clock = v != 0;
         if (nvs_get_i32(nvs, "fastmix", &v) == ESP_OK) mix_fast = v != 0;
-        if (nvs_get_i32(nvs, "fastmenu", &v) == ESP_OK) s_fast_menus = v != 0;
         if (nvs_get_i32(nvs, "clsoffs", &v) == ESP_OK && v >= 0 && v <= 300) s_cls_off_s = (int)v;
         else if (nvs_get_i32(nvs, "clsoff", &v) == ESP_OK && (v == 0 || v == 1 || v == 2 || v == 5)) s_cls_off_s = (int)v * 60;
         if (nvs_get_i32(nvs, "bumpfree", &v) == ESP_OK) s_bump_free = v != 0;
@@ -16089,7 +16043,7 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         items[n] = rm; ids[n++] = G_REMEMBER;
         items[n] = ck; ids[n++] = G_CLOCK;
         items[n] = au; ids[n++] = G_AUDIO;
-        if (s_t18 || s_cls || s_mix_audio) { items[n] = fm; ids[n++] = G_FAST; }   /* (FAST MENUS: Meets/On, M!X; SCREEN OFF: classics) */
+        if (s_t18 || s_cls || s_mix_audio) { items[n] = fm; ids[n++] = G_FAST; }   /* (FAST MENUS: Meets/On (Rurounik's menu speed-ups, 2026-12-29), M!X; SCREEN OFF: classics) */
         if (s_cls && cls_friends_link()) { items[n] = bl; ids[n++] = G_BUMP; }
         items[n] = bu; ids[n++] = G_BUTTONS;
         s_title_right = "THIS GAME";              /* (2026-12-28: every GAME option is kept per game) */

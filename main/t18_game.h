@@ -29,6 +29,7 @@ bool t18g_item_selector(void);         /* emulator task only */
 bool t18g_off(void);
 void t18g_radio_busy(bool busy);
 void t18g_fast_menus(bool enabled);
+void t18g_menu_path_counts(uint32_t *on, uint32_t *off);   /* (FAST MENUS) drawing path switched on / off since the last call */
 bool t18g_wg_presented(void);
 void t18g_wg_input(bool playing,int before,int mask);
 /* run: us of guest time with the buttons in mask (A 1, B 2, C 4) */
