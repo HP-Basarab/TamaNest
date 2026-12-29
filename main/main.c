@@ -15489,11 +15489,47 @@ static uint16_t *s_gif_last;                       /* the picture as it was at t
 static bool s_gif_bgr, s_gif_inv;
 static int s_gif_w, s_gif_h;
 static char s_gif_name[64];
+/* (2026-12-30, owner: on the LCD 1.54 a big game running from memory could not record at all) frames no longer pile up in
+ * PSRAM for the whole clip: they wait in a small queue (s_gif_room is its size) and a low-priority task writes them, in
+ * order, to a hidden file on the SD card (GIF_SPOOL); the GIF is then made from that file. If the card falls behind and
+ * the queue is full, that picture is skipped (the frame before simply lasts longer; nothing is lost from the picture,
+ * because the next frame holds everything that changed since the last one kept). */
+#define GIF_SPOOL "/sdcard/screenshots/.gif_spool.tmp"
+#define GIF_QUEUE (192 * 1024)
+static volatile int s_gif_spooled;                 /* frames written to the file */
+static volatile bool s_gif_spool_on, s_gif_spool_err;   /* (spool task running; a write failed) */
+static volatile size_t s_gif_used;                 /* bytes of the queue in use */
 static void gif_free(void)
 {
     for (int i = 0; i < GIF_MAX; i++) { heap_caps_free(s_gif_fr[i]); s_gif_fr[i] = NULL; }
     heap_caps_free(s_gif_last); s_gif_last = NULL;
-    s_gif_n = 0;
+    s_gif_n = 0; s_gif_spooled = 0; s_gif_used = 0;
+}
+static void gif_spool_task(void *arg)              /* writes the queued frames to GIF_SPOOL, in order */
+{
+    FILE *f = fopen(GIF_SPOOL, "wb");
+    if (!f) s_gif_spool_err = true;
+    while (1) {
+        const int k = s_gif_spooled;
+        GifFr *fr = k < s_gif_n ? s_gif_fr[k] : NULL;
+        if (!fr) {
+            if (!s_gif_rec && k >= s_gif_n) {       /* recording over and everything written (after a moment for a */
+                vTaskDelay(pdMS_TO_TICKS(60));      /* picture the display task was still taking) */
+                if (k >= s_gif_n) break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        const size_t sz = sizeof(GifFr) + (size_t)fr->w * fr->h * 2;
+        if (f && !s_gif_spool_err && fwrite(fr, 1, sz, f) != sz) s_gif_spool_err = true;
+        s_gif_fr[k] = NULL;
+        heap_caps_free(fr);
+        __atomic_sub_fetch(&s_gif_used, sz + 64, __ATOMIC_RELEASE);
+        s_gif_spooled = k + 1;
+    }
+    if (f && fclose(f) != 0) s_gif_spool_err = true;
+    s_gif_spool_on = false;
+    vTaskDeleteWithCaps(NULL);
 }
 static void gif_capture(void)                      /* display task, after a picture went out (or a wake-up) */
 {
@@ -15526,24 +15562,36 @@ static void gif_capture(void)                      /* display task, after a pict
     }
     const int rw = x1 - x0 + 1, rh = y1 - y0 + 1;
     const size_t sz = sizeof(GifFr) + (size_t)rw * rh * 2;
-    GifFr *f = sz + 64 <= s_gif_room ? heap_caps_malloc(sz, MALLOC_CAP_SPIRAM) : NULL;
-    if (!f) { s_gif_end = now; s_gif_rec = false; s_gif_done = true; return; }   /* (room used up: the clip ends here) */
-    s_gif_room -= sz + 64;
+    const size_t used = __atomic_load_n(&s_gif_used, __ATOMIC_ACQUIRE);
+    GifFr *f = used + sz + 64 <= s_gif_room ? heap_caps_malloc(sz, MALLOC_CAP_SPIRAM) : NULL;
+    if (!f) {                                      /* queue full (the card is behind): skip this picture; frame 0 must fit */
+        if (!s_gif_n) { s_gif_end = now; s_gif_rec = false; s_gif_done = true; }
+        return;
+    }
+    __atomic_add_fetch(&s_gif_used, sz + 64, __ATOMIC_RELEASE);
     f->x = (int16_t)x0; f->y = (int16_t)y0; f->w = (int16_t)rw; f->h = (int16_t)rh;
     for (int y = 0; y < rh; y++) {
         memcpy(f->px + y * rw, (const uint16_t *)s_shot + (y0 + y) * GRAM_W + x0, (size_t)rw * 2);
         memcpy(s_gif_last + (y0 + y) * GRAM_W + x0, (const uint16_t *)s_shot + (y0 + y) * GRAM_W + x0, (size_t)rw * 2);
     }
-    s_gif_fr[s_gif_n] = f; s_gif_t[s_gif_n] = s_gif_n ? now : s_gif_t0; s_gif_n++;
+    s_gif_t[s_gif_n] = s_gif_n ? now : s_gif_t0; s_gif_fr[s_gif_n] = f;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    s_gif_n++;
 }
-typedef struct { uint16_t *canvas; int next; } GifSrc;
-static const uint16_t *gif_src_get(void *ctx, int k)   /* gif_write_src: the whole picture of frame k */
+typedef struct { uint16_t *canvas; int next; FILE *f; } GifSrc;
+static const uint16_t *gif_src_get(void *ctx, int k)   /* gif_write_src: the whole picture of frame k, from GIF_SPOOL */
 {
     GifSrc *c = ctx;
-    if (k < c->next) c->next = 0;                  /* (the second pass starts again from frame 0) */
+    if (k < c->next || !c->f) {                    /* (the second pass starts again from frame 0) */
+        if (c->f) fclose(c->f);
+        c->f = fopen(GIF_SPOOL, "rb"); c->next = 0;
+        if (!c->f) return NULL;
+    }
     for (; c->next <= k; c->next++) {
-        const GifFr *f = s_gif_fr[c->next];
-        for (int y = 0; y < f->h; y++) memcpy(c->canvas + (f->y + y) * GRAM_W + f->x, f->px + y * f->w, (size_t)f->w * 2);
+        GifFr h;
+        if (fread(&h, sizeof h, 1, c->f) != 1 || h.x < 0 || h.y < 0 || h.w <= 0 || h.h <= 0 || h.x + h.w > GRAM_W || h.y + h.h > GRAM_H) return NULL;
+        for (int y = 0; y < h.h; y++)
+            if (fread(c->canvas + (h.y + y) * GRAM_W + h.x, 2, (size_t)h.w, c->f) != (size_t)h.w) return NULL;
     }
     return c->canvas;
 }
@@ -15565,9 +15613,13 @@ static void gif_task(void *arg)
     char path[112]; snprintf(path, sizeof path, "/sdcard/screenshots/%s", s_gif_name);
     mkdir("/sdcard/screenshots", 0777);
     const int64_t t0 = esp_timer_get_time();
-    GifSrc src = { heap_caps_calloc(GRAM_W * GRAM_H, sizeof(uint16_t), MALLOC_CAP_SPIRAM), 0 };
-    const bool ok = n > 0 && src.canvas && gif_write_src(path, s_gif_w, s_gif_h, GRAM_W, 4, gif_src_get, &src, d, n, s_gif_bgr, s_gif_inv, gif_progress);
+    for (int w = 0; w < 1500 && s_gif_spool_on; w++) vTaskDelay(pdMS_TO_TICKS(10));   /* (the last frames reach the card) */
+    GifSrc src = { heap_caps_calloc(GRAM_W * GRAM_H, sizeof(uint16_t), MALLOC_CAP_SPIRAM), 0, NULL };
+    const bool ok = n > 0 && src.canvas && !s_gif_spool_on && !s_gif_spool_err && s_gif_spooled >= n &&
+                    gif_write_src(path, s_gif_w, s_gif_h, GRAM_W, 4, gif_src_get, &src, d, n, s_gif_bgr, s_gif_inv, gif_progress);
+    if (src.f) fclose(src.f);
     heap_caps_free(src.canvas);
+    if (!s_gif_spool_on) remove(GIF_SPOOL);
     ESP_LOGI(TAG, "RECORD GIF %s: %s (%d frames over %.1f s, written in %lld ms)", path, ok ? "saved" : "FAILED", n,
              (s_gif_end - s_gif_t0) / 1e6, (long long)((esp_timer_get_time() - t0) / 1000));
     gif_free();
@@ -15613,11 +15665,15 @@ static bool gif_begin(int64_t delay_us)          /* start recording s_gif_sec se
     const size_t fr = (s_dmc_active ? DMC_WIDTH * DMC_HEIGHT : GRAM_W * GRAM_H) * sizeof(uint16_t);
     /* (2026-12-30 memory tour, LCD 1.54: 4 MB games with a custom shell left 1.0-1.3 MB, so 1 MB kept back meant no GIF at all)
      * other games keep 768 KB: the flash page store's reserve (384 KB) plus what writing the GIF needs (~250 KB) */
-    const size_t keep = (s_dmc_active ? 384 * 1024 : 768 * 1024) + 2 * GRAM_W * GRAM_H * sizeof(uint16_t), freep = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    const size_t room = freep > keep ? freep - keep : 0;
+    /* (2026-12-30) the frames now go to the SD card as they come: only a small queue is needed */
+    const size_t keep = (s_dmc_active ? 384 * 1024 : 640 * 1024) + 2 * GRAM_W * GRAM_H * sizeof(uint16_t), freep = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    size_t room = freep > keep ? freep - keep : 0;
+    if (room > GIF_QUEUE) room = GIF_QUEUE;
     const int max = GIF_MAX;
-    if (room < 10 * (fr + 64)) { ESP_LOGW(TAG, "RECORD GIF: not enough PSRAM (%u free)", (unsigned)freep); return false; }
+    if (s_gif_busy || s_gif_spool_on) { ESP_LOGW(TAG, "RECORD GIF: the last clip is still being saved"); return false; }
+    if (room < 3 * (fr + 64)) { ESP_LOGW(TAG, "RECORD GIF: not enough PSRAM (%u free)", (unsigned)freep); return false; }
     gif_free();
+    mkdir("/sdcard/screenshots", 0777);
     s_gif_w = s_dmc_active ? DMC_WIDTH : GRAM_W; s_gif_h = s_dmc_active ? DMC_HEIGHT : GRAM_H;
     char base[64]; snprintf(base, sizeof base, "%s", s_game_file);
     char *dot = strrchr(base, '.'); if (dot) *dot = 0;
@@ -15628,8 +15684,12 @@ static bool gif_begin(int64_t delay_us)          /* start recording s_gif_sec se
     s_gif_t0 = esp_timer_get_time() + delay_us;    /* (quick menu: from just after it has closed) */
     s_gif_end = s_gif_t0 + (int64_t)s_gif_sec * 1000000;
     s_gif_show = s_gif_sec;
-    ESP_LOGI(TAG, "RECORD GIF: %d s, up to %d frames in %u KB (PSRAM free %u)", s_gif_sec, max, (unsigned)(room / 1024), (unsigned)freep);
-    s_gif_rec = true;
+    s_gif_spool_err = false; s_gif_spool_on = true;
+    s_gif_rec = true;                              /* (before the writer starts: it runs while recording) */
+    if (xTaskCreatePinnedToCoreWithCaps(gif_spool_task, "gifspool", 4096, NULL, 2, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+        s_gif_rec = false; s_gif_spool_on = false; ESP_LOGW(TAG, "RECORD GIF: no task for writing the frames"); return false;
+    }
+    ESP_LOGI(TAG, "RECORD GIF: %d s, up to %d frames, %u KB queue to the SD card (PSRAM free %u)", s_gif_sec, max, (unsigned)(room / 1024), (unsigned)freep);
     return true;
 }
 static void gif_len_step(void) { s_gif_sec = s_gif_sec == 3 ? 5 : s_gif_sec == 5 ? 10 : 3; save_flag("gifsec", s_gif_sec); }
