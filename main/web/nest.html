@@ -63,6 +63,7 @@ select{font:inherit;padding:6px;border:2px solid var(--ink);background:var(--pal
 .bk button,.bk .btn{padding:6px 7px 4px;font-size:.5rem}
 .group{font:.62rem/1.5 P2,ui-monospace,monospace;margin:14px 0 6px}
 .group:first-child{margin-top:0}
+.group{display:flex;align-items:center;justify-content:space-between;gap:8px}.group button{font-size:.5rem;padding:5px 7px 3px}
 /* picture grids */
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
 .tile{position:relative;background:var(--pale);border:2px solid var(--ink);cursor:pointer;display:flex;flex-direction:column}
@@ -226,8 +227,7 @@ function petFaceMain(p,fr,hints){if(!petFramesFace(fr,hints))return;if(petSym(p)
  var a=-1e9,c=-1e9,i;for(i=0;i<fr.length;i++)a=Math.max(a,petOverlap(p,fr[i]));petMirror(p);
  for(i=0;i<fr.length;i++)c=Math.max(c,petOverlap(p,fr[i]));if(c<=a)petMirror(p)}
 /* sized like the device's game list (pet_thumb, 88 x 82 cell): colour pets 2x at every stage, so each stage shows at
- * its own size (baby, child, teen, adult); classic pets (one pixel per LCD dot) and pets up to 16 x 16 4x, one step
- * smaller until they fit; a pet too big for that is scaled to fit */
+ * its own size (baby, child, teen, adult); classic pets (one pixel per LCD dot) 4x, one step smaller until they fit; a pet too big for that is scaled to fit */
 function petCanvas(buf,classic){var b=new Uint8Array(buf),p=petRead(b,0);if(!p)return null;
  var o=p.end,fr=[],hints=0;
  if(o+8<=b.length&&b[o]==80&&b[o+1]==69&&b[o+2]==84&&b[o+3]==70){var n=Math.min(b[o+4],4);hints=b[o+5]|(b[o+6]<<8);o+=8;
@@ -237,7 +237,7 @@ function petCanvas(buf,classic){var b=new Uint8Array(buf),p=petRead(b,0);if(!p)r
  for(var i=0;i<w*h;i++){var v=p.px[i];if(v==KEY)continue;
   d[4*i]=(v>>11&31)*255/31;d[4*i+1]=(v>>5&63)*255/63;d[4*i+2]=(v&31)*255/31;d[4*i+3]=255}
  x.putImageData(im,0,0);var MW=88,MH=82,s=2;
- if(classic||(w<=16&&h<=16)){s=4;while(s>1&&(w*s>MW||h*s>MH))s--}
+ if(classic){s=4;while(s>1&&(w*s>MW||h*s>MH))s--}
  if(w*s>MW||h*s>MH)s=Math.min(MW/w,MH/h);
  c.style.width=Math.round(w*s)+'px';c.style.height=Math.round(h*s)+'px';return c}
 /* no pet picture yet: TamaNest's SPIN egg (main/loading_eggs.h EGG_B, first frame), in the menu greens */
@@ -315,26 +315,54 @@ function gameClick(e){var t=e.target.closest('[data-a]');if(!t)return;var a=t.da
   keepCurrent(s).then(function(){return move('/saves/'+fn,'/saves/'+s+'.sav',1)}).then(tGames).catch(fail)})}}
 
 /* ---- SCREENSHOTS (screenshots/<game>_YYYY-MM-DD_HHMMSS.bmp or .gif) ---- */
-var SH=[],SV=-1;
+var SH=[],SHA=[],SV=-1,SF={g:'',t:'all',o:'game'};
+try{var sf_=JSON.parse(localStorage.getItem('tnShots')||'null');if(sf_)SF=sf_}catch(e){}
+var SFT={all:'ALL',pic:'PICTURES',gif:'GIFS'},SFO={game:'BY GAME',new:'NEWEST',old:'OLDEST'};
 function shotInfo(x){var m=/^(.*)_(\d{4})-(\d\d)-(\d\d)_(\d\d)(\d\d)(\d\d)\.(bmp|gif)$/i.exec(x.n);
  var o={n:x.n,s:x.s,gif:/\.gif$/i.test(x.n),g:m?m[1]:stem(x.n)};
  o.when=m?m[2]+m[3]+m[4]+m[5]+m[6]+m[7]:'';o.label=m?MON[+m[3]-1]+' '+(+m[4])+', '+m[2]+' '+m[5]+':'+m[6]:x.n;
  var gm=INFO.games.filter(function(g){var st=stem(g.k);return st==o.g||st.slice(0,40)==o.g||st.slice(0,36)==o.g})[0];
  o.game=gm?gm.n:o.g.toUpperCase();return o}
 function tShots(){list('/screenshots').then(function(j){
- SH=j.items.filter(function(x){return!x.d&&/\.(bmp|gif)$/i.test(x.n)}).map(shotInfo).sort(function(a,b){return a.game<b.game?-1:a.game>b.game?1:a.when<b.when?1:-1});
- var h='<div class=sel id=ssel hidden></div>',cur=null;
- if(!SH.length)h+='<div class=box style="border-top:2px solid var(--ink)"><p class=hint>No screenshots yet. In a game: quick menu > SCREENSHOT, or RECORD GIF.</p></div>';
- else{h+='<div class=box style="border-top:2px solid var(--ink)"><p class=hint>Tap a picture to see it large. Tick pictures to download or delete several.</p>';
-  SH.forEach(function(o,i){if(o.game!=cur){if(cur!==null)h+='</div>';cur=o.game;h+='<div class=group>'+E(cur)+'</div><div class=grid>'}
+ SHA=j.items.filter(function(x){return!x.d&&/\.(bmp|gif)$/i.test(x.n)}).map(shotInfo);shotDraw()}).catch(fail)}
+/* the filter (game, pictures / GIFs) and the order, kept in this browser */
+function shotDraw(){
+ if(SF.g&&!SHA.some(function(o){return o.game==SF.g}))SF.g='';
+ SH=SHA.filter(function(o){return(!SF.g||o.game==SF.g)&&(SF.t=='all'||(SF.t=='gif')==o.gif)});
+ SH.sort(SF.o=='game'?function(a,b){return a.game<b.game?-1:a.game>b.game?1:a.when<b.when?1:-1}
+  :function(a,b){var d=a.when<b.when?-1:a.when>b.when?1:0;return SF.o=='new'?-d:d});
+ var grouped=SF.o=='game',h='<div class=sel id=ssel hidden></div>',cur=null;
+ if(SHA.length)h+='<div class=tools><button class=lite data-f=g>GAME: '+E(SF.g||'ALL')+'</button><button class=lite data-f=t>SHOW: '+SFT[SF.t]+'</button>'
+  +'<button class=lite data-f=o>ORDER: '+SFO[SF.o]+'</button></div>';
+ if(!SHA.length)h+='<div class=box style="border-top:2px solid var(--ink)"><p class=hint>No screenshots yet. In a game: quick menu > SCREENSHOT, or RECORD GIF.</p></div>';
+ else if(!SH.length)h+='<div class=box style="border-top:2px solid var(--ink)"><p class=hint>Nothing matches this filter.</p></div>';
+ else{h+='<div class=box style="border-top:2px solid var(--ink)"><p class=hint>'+SH.length+(SH.length==1?' picture':' pictures')+'. Tap a picture to see it large. Tick pictures to download or delete several.</p>';
+  var gi=-1;
+  if(!grouped)h+='<div class=group><span></span><button class=lite data-ga=all>SELECT ALL</button></div><div class=grid>';
+  SH.forEach(function(o,i){if(grouped&&o.game!=cur){if(cur!==null)h+='</div>';cur=o.game;gi++;
+    h+='<div class=group><span>'+E(cur)+'</span><button class=lite data-ga='+gi+'>SELECT ALL</button></div><div class=grid>'}
+   o.gi=grouped?gi:'all';
    h+='<div class=tile data-v='+i+'><div class=im><img id=si'+i+' alt=""></div>'+(o.gif?'<span class=tag>GIF</span>':'')
-    +'<label class=cap data-nv=1><input type=checkbox data-c='+i+'><span>'+E(o.label)+'</span></label></div>'});h+='</div></div>'}
+    +'<label class=cap data-nv=1><input type=checkbox data-c='+i+' data-g='+o.gi+'><span>'+(grouped||SF.g?'':E(o.game)+'<br>')+E(o.label)+'</span></label></div>'});h+='</div></div>'}
  $('tab').innerHTML=h;
  SH.forEach(function(o,i){qimg($('si'+i),o.gif?P('/api/get',{f:'/screenshots/'+o.n,inline:1}):P('/api/thumb',{f:'/screenshots/'+o.n}))});
- $('tab').onclick=function(e){if(e.target.matches('input[data-c]'))return shotSel();if(e.target.closest('[data-nv]'))return;var t=e.target.closest('[data-v]');if(t)view(+t.dataset.v);
-  var b=e.target.closest('[data-s]');if(b)shotBulk(b.dataset.s)}}).catch(fail)}
+ $('tab').onclick=function(e){var f=e.target.closest('[data-f]');if(f)return shotFilter(f.dataset.f);
+  var ga=e.target.closest('[data-ga]');if(ga){var cs=document.querySelectorAll('input[data-g="'+ga.dataset.ga+'"]'),all=true;
+   cs.forEach(function(c){if(!c.checked)all=false});cs.forEach(function(c){c.checked=!all});return shotSel()}
+  if(e.target.matches('input[data-c]'))return shotSel();if(e.target.closest('[data-nv]'))return;var t=e.target.closest('[data-v]');if(t)view(+t.dataset.v);
+  var b=e.target.closest('[data-s]');if(b)shotBulk(b.dataset.s)}}
+function shotSave(){try{localStorage.setItem('tnShots',JSON.stringify(SF))}catch(e){}shotDraw()}
+function shotFilter(k){
+ if(k=='g'){var games=[];SHA.forEach(function(o){if(games.indexOf(o.game)<0)games.push(o.game)});games.sort();
+  var n=function(g){return SHA.filter(function(o){return o.game==g}).length};
+  choose('GAME','Show the pictures of:',[{t:'ALL GAMES',s:SHA.length+' in all'}].concat(games.map(function(g){return{t:g,s:n(g)+''}})))
+   .then(function(i){if(i<0)return;SF.g=i?games[i-1]:'';shotSave()});return}
+ var keys=Object.keys(k=='t'?SFT:SFO),names=k=='t'?SFT:SFO;
+ choose(k=='t'?'SHOW':'ORDER',k=='t'?'Which pictures to show:':'Put the pictures in this order:',keys.map(function(x){return{t:names[x],s:SF[k]==x?'in use':''}}))
+  .then(function(i){if(i<0)return;SF[k]=keys[i];shotSave()})}
 function shotChecked(){return Array.prototype.slice.call(document.querySelectorAll('input[data-c]:checked')).map(function(c){return SH[+c.dataset.c]})}
-function shotSel(){var s=shotChecked(),b=$('ssel');b.hidden=!s.length;document.querySelectorAll('.tile').forEach(function(t){var c=t.querySelector('input');t.classList.toggle('on',c.checked)});
+function shotSel(){var s=shotChecked(),b=$('ssel');b.hidden=!s.length;
+ document.querySelectorAll('[data-ga]').forEach(function(g){var cs=document.querySelectorAll('input[data-g="'+g.dataset.ga+'"]'),all=cs.length>0;cs.forEach(function(c){if(!c.checked)all=false});g.textContent=all?'CLEAR':'SELECT ALL'});document.querySelectorAll('.tile').forEach(function(t){var c=t.querySelector('input');t.classList.toggle('on',c.checked)});
  b.innerHTML='<span>'+s.length+' SELECTED</span><button data-s=dl>DOWNLOAD</button><button class=del data-s=del>DELETE</button><button class=lite data-s=clr>CLEAR</button>'}
 function shotUrl(o){return o.gif?P('/api/get',{f:'/screenshots/'+o.n}):P('/api/png',{f:'/screenshots/'+o.n})}
 function shotName(o){return o.gif?o.n:stem(o.n)+'.png'}

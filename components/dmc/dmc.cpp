@@ -69,7 +69,14 @@ uint32_t body_hash(uint32_t prefix) {
 struct Alias { uint32_t fp, edition; const char *title; };
 /* (TamaNest 2026-12-29) Digimon Color "Ver. REVIVAL" (a player's Color20TH_v1.28_EN_AllEggsOpen.bin): an English fan edition
  * built on Ver.1 (same start-up addresses), with its own hooks inside the sprite routine - see blit_ok(). */
-constexpr Alias aliases[] = { {0x685e8449,0x868e0002,nullptr}, {DMC_FP_V6,0xc0f1c9a2,"DMC VER.6"}, {0xc8c8f78au,0xc0f1c9a2,"DMC REVIVAL EN"} };
+#ifndef DMC_REVIVAL
+#define DMC_REVIVAL 0   /* (owner 2026-12-29: not in this release - it runs, but not snappy enough yet) */
+#endif
+constexpr Alias aliases[] = { {0x685e8449,0x868e0002,nullptr}, {DMC_FP_V6,0xc0f1c9a2,"DMC VER.6"}
+#if DMC_REVIVAL
+    , {0xc8c8f78au,0xc0f1c9a2,"DMC REVIVAL EN"}
+#endif
+};
 /* (TamaNest 2026-12-29) the native sprite drawing copies Bandai's routine (words blit-0x300 .. blit+0x100). A cartridge
  * that changed it (Ver. REVIVAL hooks two calls into it) draws the normal way; the English patches of Ver.1-6 leave it as is. */
 struct BlitCode { uint32_t prefix, hash; };

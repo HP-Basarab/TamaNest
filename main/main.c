@@ -4650,7 +4650,8 @@ static void walk_draw(PetPic *const *fr, int n, int fill, int xc, int by, int ro
         if (kn && kn < n) { fr = keep; n = kn; mh = mw = 0; for (int i = 0; i < n; i++) { if (fr[i]->h > mh) mh = fr[i]->h; if (fr[i]->w > mw) mw = fr[i]->w; } }
     }
     int k = mh * 2 <= room ? 2 : 1;
-    if (s_load_pet_cls || (mh <= 16 && mw <= 16)) {   /* (classic pets: one pixel per LCD dot, 4x unless too big) */
+    if (s_load_pet_cls) {                          /* (classic pets: one pixel per LCD dot, 4x unless too big; 2026-12-29: not
+                                                    * colour babies of 16 x 16 or less - they walked as big as adults) */
         k = 4;
         while (k > 1 && mh * k > room) k--;
     }
@@ -4692,7 +4693,7 @@ static void draw_loading_raw(int percent)
     vlcd_battery();
     if (s_load_pet_on && !walk) {                  /* the pet under the bar (owner's pick L1, 2026-12-14), as big as fits */
         const PetPic *p = s_load_pet;
-        int y0 = (s_loading_tip ? (s_loading_tip2 ? 126 : 117) : 104) * 3, y1 = 154 * 3, k = p->w <= 16 && p->h <= 16 ? 5 : 3;
+        int y0 = (s_loading_tip ? (s_loading_tip2 ? 126 : 117) : 104) * 3, y1 = 154 * 3, k = s_load_pet_cls ? 5 : 3;
         while (k > 1 && p->h * k > y1 - y0) k--;
         s_ovpic_own = s_load_pet_cls;
         ovpic_add(p->px, p->w, p->h, (SCR_W - p->w * k) / 2, y0 + (y1 - y0 - p->h * k) / 2, p->w * k, p->h * k);
@@ -6160,7 +6161,8 @@ static void load_pet_prepare(const char *romfile)  /* the loading screen's pet: 
 static void pet_thumb(const PetPic *p, int mw, int mh, uint16_t *out, int *tw, int *th)   /* the pet's own pixels, and */
 {                                                  /* its size on screen: 2x, or as big as fits in mw x mh */
     int num = 2, den = 1;                          /* scale num/den: 2x at every stage (owner's option C, 2026-12-21: */
-    if (s_pet_classic || (p->w <= 16 && p->h <= 16)) {   /* the size difference between baby and adult shows); classic */
+    if (s_pet_classic) {                           /* the size difference between baby and adult shows; until 2026-12-29 any pet up
+                                                    * to 16 x 16 got 4x too, so colour babies showed as big as adults); classic */
         num = 4;                                   /* pets (one pixel per LCD dot): 4x at every stage, a whole step */
         while (num > 1 && (p->w * num > mw || p->h * num > mh)) num--;   /* smaller only for a pet too big for it */
     }
