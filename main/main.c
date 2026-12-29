@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "dmc.h"
+#include "digivice.h"   /* (Rurounik R71-R78) Digivice D-3 / D-Ark / 25th */
 #include <string.h>
 #include <math.h>
 #include <dirent.h>
@@ -724,7 +725,7 @@ static void rom_name_guess(const char *file, char *out, size_t n)   /* (fallback
  * of the 64 KB of code at that start (KNOWN_ROMS; add new dumps here). Unknown ROMs fall back to their family
  * and then to the file name. Everything per game (CPU profile, 4U NFC chip, name, year, shell colour, date
  * handling, status bars) follows the model. */
-typedef enum { M_UNKNOWN = 0, M_PLUS, M_HEXA, M_ID, M_IDL, M_PS, M_4U, M_4UP, M_IDM, M_IDL15, M_IDLSP, M_ON, M_MEETS, M_SOME, M_MIX, M_DMC, M_PENC } RomModel;
+typedef enum { M_UNKNOWN = 0, M_PLUS, M_HEXA, M_ID, M_IDL, M_PS, M_4U, M_4UP, M_IDM, M_IDL15, M_IDLSP, M_ON, M_MEETS, M_SOME, M_MIX, M_DMC, M_PENC, M_DIGIVICE } RomModel;
 typedef struct { RomModel m; int family; uint32_t fp, rv; bool known, unsupported; } RomInfo;   /* unsupported: a file in no family we can run (2026-12-21) */
 static void rom_path(char *out, size_t n, const char *file);   /* /sdcard/roms[/<folder>]/<file> (ROM folders, 2026-12-06) */   /* family: 0 unknown, 1 Plus Color, 2 iD, 3 TG18 (Meets / On, T18 core) */
 static const struct { RomModel m; const char *name, *year; } MODEL_INFO[] = {
@@ -736,7 +737,7 @@ static const struct { RomModel m; const char *name, *year; } MODEL_INFO[] = {
     /* Tamagotchi Meets (Japan 2018) / On (2019): TG18 firmware, T18 core (2026-11-26) */
     { M_ON, "TMGC ON", "2019" },          { M_MEETS, "TMGC MEETS", "2018" },
     { M_SOME, "TMGC SOME", "2019" },     { M_MIX, "TMGC M!X", "2016" },
-    { M_DMC, "DIGIMON COLOR", "2023" }, { M_PENC, "PENDULUM COLOR", "2024" } };
+    { M_DMC, "DIGIMON COLOR", "2023" }, { M_PENC, "PENDULUM COLOR", "2024" }, { M_DIGIVICE, "DIGIVICE COLOR", "" } };
 
 /* Retail M!X editions have their vectors at offset zero. Match the image,
  * not a substring like "mix" (also common in tool and export names). */
@@ -843,6 +844,9 @@ static void rom_identify(const char *file, RomInfo *ri)
     /* (2026-12-22) a Digimon Color file that starts like Ver.1 may be the fan-made Ver.6: look at it again (once per
      * list opening: one more 64 KB read, only for such files) */
     if (hit >= 0 && dmc_header(s_ridx[hit].v0, s_ridx[hit].size) && s_ridx[hit].fp == DMC_FP_V1) hit = -1;
+    if (hit >= 0 && s_ridx[hit].size == DV_BYTES &&   /* (Digivice: an older index entry never hashed it) */
+        (!s_ridx[hit].v0 || (s_ridx[hit].v0 == DV_HEADER && (!dv_model(s_ridx[hit].fp) || s_ridx[hit].v4 == UINT32_MAX))))
+        hit = -1;
     FILE *f = have && hit < 0 ? fopen(path, "rb") : NULL;
     if (f || hit >= 0) {
         long size; uint32_t v0 = 0, v4 = 0;
@@ -857,7 +861,9 @@ static void rom_identify(const char *file, RomInfo *ri)
         /* (2026-12-22, players' iD L English dump: 8,386,560 bytes = 2 KB short of 8 MB; the missing end is blank flash)
          * 8 MB layouts accept files up to 64 KB short - the loaders fill the rest with 0xFF */
         const bool size8 = size >= 0x7F0000 && size <= 0x800000;
-        if (dmc_header(v0, size)) {             /* (Rurounik R26) Digimon Color / Pendulum Color cartridge */
+        if (v0 == DV_HEADER && size == DV_BYTES) {    /* (Rurounik R71-R78) Digivice: 32 MB image, fingerprint below */
+            code = 0;
+        } else if (dmc_header(v0, size)) {             /* (Rurounik R26) Digimon Color / Pendulum Color cartridge */
             ri->family = 4; ri->m = M_DMC; code = 0;
         } else if (v0 == 0x49495053u && size8) {      /* "SPII": a TG18 image (Meets / On); the name tells which */
             ri->family = 3; ri->known = true;
@@ -886,7 +892,12 @@ static void rom_identify(const char *file, RomInfo *ri)
             }
             if (ri->family == 4 && h == DMC_FP_V1 && f && buf_v6_check(f)) h = DMC_FP_V6;   /* fan-made Ver.6 */
             ri->fp = h;
-            if (ri->family == 4) {
+            if (v0 == DV_HEADER && size == DV_BYTES) {
+                if (dv_model(h)) {   /* the edition marker is kept in the otherwise unused second vector (Rurounik) */
+                    if (f) v4 = dv_edition(f, dv_model(h));
+                    ri->m = M_DIGIVICE; ri->family = 6; ri->known = true; ri->rv = v4;
+                }
+            } else if (ri->family == 4) {
                 ri->known = dmc_title(h) != NULL;
                 if (dmc_is_penc(h)) ri->m = M_PENC;
                 ri->rv = v0;
@@ -920,7 +931,7 @@ static void rom_identify(const char *file, RomInfo *ri)
     }
     if (ri->family == 3) { ESP_LOGI(TAG, "ROM %s: %s (TG18 firmware)", file, MODEL_INFO[ri->m].name); return; }
     ESP_LOGI(TAG, "ROM %s: %s (%s layout, start %08lx, fingerprint %08lx%s)", file, MODEL_INFO[ri->m].name[0] ? MODEL_INFO[ri->m].name : "unknown model",
-             ri->family == 1 ? "4 MB" : "8 MB", (unsigned long)ri->rv, (unsigned long)ri->fp, ri->known ? ", known" : ", not in the table");
+             ri->family == 6 ? "32 MB" : ri->family == 1 ? "4 MB" : "8 MB", (unsigned long)ri->rv, (unsigned long)ri->fp, ri->known ? ", known" : ", not in the table");
 }
 #define MAX_ROMS_ID 256
 static EXT_RAM_BSS_ATTR char s_ri_file[MAX_ROMS_ID][64];
@@ -967,6 +978,8 @@ static RomModel rom_base(const char *file)
     RomModel m = rom_info(file)->m;
     return m == M_HEXA ? M_PLUS : m == M_IDM ? M_ID : (m == M_IDL15 || m == M_IDLSP) ? M_IDL : m;
 }
+/* the COLOUR DIGIMON menu item: Digimon Color, Pendulum Color and the Digivice (Rurounik R71-R78) */
+static bool cdigi_model(RomModel b) { return b == M_DMC || b == M_PENC || b == M_DIGIVICE; }
 static void rom_display_name(const char *file, char *out, size_t n)
 {
     const RomInfo *ri = rom_info(file);
@@ -976,7 +989,8 @@ static void rom_display_name(const char *file, char *out, size_t n)
          * apart from the Japanese one in the list */
         const bool en = name_has(file, "patch") || name_has(file, "_eng") || name_has(file, "english");
         snprintf(out, n, "%s%s", title ? title : "DMC UNKNOWN", title && en ? " EN" : "");
-    } else if (ri->m != M_UNKNOWN && (name_has(file, "export") || ends_with_ci(file, ".sav")))   /* an imported export (TamaNest, TamaEmu, Paramix) */
+    } else if (ri->m == M_DIGIVICE) snprintf(out, n, "%s", dv_title(dv_model(ri->fp), ri->rv));   /* (Rurounik) */
+    else if (ri->m != M_UNKNOWN && (name_has(file, "export") || ends_with_ci(file, ".sav")))   /* an imported export (TamaNest, TamaEmu, Paramix) */
         snprintf(out, n, "%s EXP", MODEL_INFO[ri->m].name);
     else if (ri->m == M_MIX) snprintf(out, n, "M!X %s", mix_edition(ri->rv));
     else if (ri->m == M_ON || ri->m == M_MEETS || ri->m == M_SOME) {   /* the edition from the file name: ON MAGIC, MEETS SWEETS, SOME FAIRY ... */
@@ -4196,6 +4210,8 @@ static int piezo_harmonics(float hz, int rate, float *amp, int *kk, int max)
     for (int k = 1; k * hz < rate * 0.48f && n < max; k += 2) { amp[n] = (1.27324f / k) * powf(10.0f, piezo_db(k * hz) / 20.0f); kk[n] = k; n++; }
     return n;
 }
+#include "tamagezi_audio.inc"   /* (Rurounik) PCM streamer, used by the Digivice */
+
 static void audio_task(void *arg)
 {
     _Static_assert(AUDIO_RATE==PENC_RATE,"PenC sound sample rate");
@@ -4246,6 +4262,11 @@ static void audio_task(void *arg)
                 chime_n = m; chime_amp = amp;
             }
             if (chime) for (int o = 0; o < chime_n; o += AUDIO_CHUNK) esp_codec_dev_write(s_spk_dev, chime + o, (chime_n - o < AUDIO_CHUNK ? chime_n - o : AUDIO_CHUNK) * 2);
+            continue;
+        }
+        if (__atomic_load_n(&tgz_active,__ATOMIC_ACQUIRE)) {   /* (Rurounik) Digivice: its sampled sound */
+            started = false; hz = 0;
+            tgz_play(pcm);
             continue;
         }
         if (s_cls && cls_is_pmini() && s_emu_running && !s_vlcd_direct && pmm_audio_active()) {
@@ -4909,6 +4930,8 @@ static void rs_used(uint8_t *used, uint32_t skip_id)   /* blocks referenced by t
         if (s_rs_roms[k].id && s_rs_roms[k].id != skip_id && rs_get_map(s_rs_roms[k].id, m))
             for (int b = 0; b < 128; b++) if (m[b] < s_rs_nblk) used[m[b]] = 1;
 }
+#pragma GCC push_options
+#pragma GCC optimize ("Os")   /* (2026-12-30, app space: ROM loading, not used while a game runs) */
 
 static bool rs_pinned(uint32_t id);
 static bool rom_store_copy(const char *filepath, const char *filename, size_t rom_size)   /* the 2026-11-18 loader: copies, dropping the oldest ROM when full */
@@ -5380,6 +5403,7 @@ static uint8_t *load_rom_storage(const char *filepath, const char *filename, siz
     return rom_store_load(filepath, filename, rom_size) ? (uint8_t *)s_rs_base : NULL;
 }
 
+#pragma GCC pop_options
 /* ------------------------------------------------------------------------------------------------ */
 /* Emulator task                                                                                     */
 /* ------------------------------------------------------------------------------------------------ */
@@ -8974,10 +8998,12 @@ static void cls_restart(void)                      /* RESTART ROM: the toy's res
 
 /* Load the ROM and start the emulator. Returns false (after showing why) if it could not. */
 static void dmc_session(const char *filename);
+static void digivice_session(const char *filename);
 static bool game_start(const char *filename)
 {
     game_orient_begin(filename);                   /* (its own BUTTONS before the loading screen; the menus undo it) */
     /* The GPCE4 session owns its entire task and display lifecycle. */
+    if (rom_info(filename)->m == M_DIGIVICE) { digivice_session(filename); return false; }   /* (it counts its own start for MOST PLAYED) */
     if (rom_info(filename)->family == 4) { play_add(filename, 1); dmc_session(filename); return false; }   /* (MOST PLAYED counts it here: no game_loop) */
     if (rom_info(filename)->family == 3) return t18_start(filename);   /* Meets / On */
     char path[RF_PATH_MAX];
@@ -10285,6 +10311,10 @@ static const char *rf_intern(const char *s)       /* a lasting copy of s (the sa
     s_rf_intern[s_rf_intern_n++] = p;
     return p;
 }
+/* (2026-12-30, app space) the menus, lists, file and network screens below are built for size, not speed - as in
+ * Rurounik's firmware. Everything a running game uses every frame stays above (or in its own file). */
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
 /* A file name too long for the lists (64 characters or more) is known by a short key made from it: its first 40
  * characters, "~" and a checksum of the whole name, e.g. "Tamagotchi Plus Color (Japan) (Englis~1a2b3c4d.bin". Saves,
  * the ROM store and the game's settings use the key; opening the file uses the real name. */
@@ -10305,7 +10335,7 @@ static void rf_long_key(const char *name, char *out, size_t n)
 #define RF_DIGI "CLASSIC DIGIMON"
 #define RF_OTHER "CLASSIC OTHER"                 /* (owner 2026-12-22) Pokemon mini games, Pocket Pikachu */
 #define RF_CDIGI "COLOUR DIGIMON"                /* (owner 2026-12-22) Digimon Color / Pendulum Color: roms/COLOUR DIGIMON/DMC, PENC */
-static const char *const RF_TOYS[] = { "COLOR", "ID", "IDL", "PS", "4U", "4UPLUS", "MIX", "ON", "DMC", "PENC" };   /* (the DLC folders' names; MIX, DMC, PENC: Rurounik R26) */
+static const char *const RF_TOYS[] = { "COLOR", "ID", "IDL", "PS", "4U", "4UPLUS", "MIX", "ON", "DMC", "PENC", "DIGIVICE" };   /* (the DLC folders' names; MIX, DMC, PENC: Rurounik R26; DIGIVICE: R71-R78) */
 /* ROM FOLDERS (2026-12-06, owner): roms/ may hold folders (two levels since 2026-12-22), named as the player likes. Everything that
  * remembers a game (saves, ROM store, pins, shell colour, notices) uses the file NAME only, so moving a file between
  * folders changes nothing; the same name in two folders: the first one found is used. */
@@ -10599,7 +10629,7 @@ static void pet_list_entry(const char *file, uint16_t *thumb, ListPic *lp, time_
     if (!pp) pp = heap_caps_malloc(sizeof(PetPic), MALLOC_CAP_SPIRAM);
     lp->px = NULL; *t = 0; memset(age, 0, 25);
     int tw, th;
-    {   char path[160]; struct stat st; save_path(path, sizeof path, file, ".sav");
+    {   char path[160]; struct stat st; save_path(path, sizeof path, file, rom_base(file) == M_DIGIVICE ? DV_SAVE : ".sav");
         if (stat(path, &st) == 0) *t = st.st_mtime;   }
     static PetPic *lfr[PET_FRAMES];                /* (the walking frames: which way the picture should face) */
     int lfn = 0; uint16_t lhb = 0;
@@ -10656,7 +10686,7 @@ static void pet_stamps(const char *file, uint32_t st[6])   /* size and date of t
     static const char *const EXT[3] = { ".sav", ".pet", ".age" };
     if (s_sst_n < 0) save_stamps_scan();
     for (int k = 0; k < 3; k++) {
-        char path[160]; save_path(path, sizeof path, file, EXT[k]);
+        char path[160]; save_path(path, sizeof path, file, !k && rom_base(file) == M_DIGIVICE ? DV_SAVE : EXT[k]);   /* (the Digivice: its own save) */
         const char *nm = strrchr(path, '/') + 1;
         const uint32_t h = rs_fnv((const uint8_t *)nm, strlen(nm));
         st[2 * k] = st[2 * k + 1] = 0xFFFFFFFFu;
@@ -10764,7 +10794,7 @@ static void rom_pets_load(ListPic *rpic, time_t *rtime, int cdigi)   /* each ROM
 {
     for (int i = 0; i < s_rom_count; i++) {
         const RomModel b = rom_base(s_rom_file[i]);
-        if (cdigi >= 0 && (b == M_DMC || b == M_PENC) != (cdigi != 0)) { rpic[i].px = NULL; rtime[i] = 0; s_rom_sub[i][0] = 0; continue; }
+        if (cdigi >= 0 && cdigi_model(b) != (cdigi != 0)) { rpic[i].px = NULL; rtime[i] = 0; s_rom_sub[i][0] = 0; continue; }
         pet_cached_entry(s_rom_file[i], &rpic[i], &rtime[i], s_rom_sub[i], sizeof s_rom_sub[i]);
         if (rom_info(s_rom_file[i])->unsupported) snprintf(s_rom_sub[i], sizeof s_rom_sub[i], "UNKNOWN FILE\n");
     }
@@ -12332,6 +12362,7 @@ static const char *rom_folder_of(const char *file)   /* its standard folder insi
     case M_MIX:  return RF_COLOUR "/MIX";
     case M_DMC:  return RF_CDIGI "/DMC";
     case M_PENC: return RF_CDIGI "/PENC";
+    case M_DIGIVICE: return RF_CDIGI "/DIGIVICE";
     case M_ON: case M_MEETS: case M_SOME: return RF_COLOUR "/ON";
     default:     return NULL;
     }
@@ -12683,7 +12714,7 @@ static bool rf_game_file(const char *p, uint32_t size, uint8_t *buf, size_t bufn
         const bool size8 = size >= 0x7F0000 && size <= 0x800000;
         if (fread(&v0, 4, 1, f) != 1) v0 = 0;
         if (size >= 0x400004 && fseek(f, 0x400000, SEEK_SET) == 0 && fread(&v4, 4, 1, f) != 1) v4 = 0;
-        ok = dmc_header(v0, size) || (v0 == 0x49495053u && size8) || (size8 && mix_edition(v0))
+        ok = (v0 == DV_HEADER && size == DV_BYTES) || dmc_header(v0, size) || (v0 == 0x49495053u && size8) || (size8 && mix_edition(v0))
           || ((v0 & 0xFFC00000u) == 0x00C00000u && (size == 0x400000 || size8)) || (size8 && (v4 & 0xFF000000u) == 0x02000000u);
     } else if (cls_known_size(size)) {             /* a classic: exact dump, or a patched copy of one */
         uint32_t crc = 0, got = 0; size_t k;
@@ -12722,7 +12753,7 @@ static int rf_import(void)
             if (strcasecmp(ext, ".bin") && strcasecmp(ext, ".min") && strcasecmp(ext, ".tnx")) continue;
             snprintf(p, sizeof p, "%s/%s", dp, ent->d_name);
             struct stat st;
-            if (stat(p, &st) != 0 || st.st_size <= 0 || st.st_size > 0x800000) continue;
+            if (stat(p, &st) != 0 || st.st_size <= 0 || (st.st_size > 0x800000 && st.st_size != DV_BYTES)) continue;
             looked++;
             if (!rf_game_file(p, (uint32_t)st.st_size, buf, 16384)) continue;
             snprintf(to, sizeof to, "/sdcard/roms/%s", ent->d_name);
@@ -12746,7 +12777,7 @@ static void home_counts(int n[5])
     if (imported) rom_sort_loose();                /* (imported games are filed at once; classics: cls_scan below) */
     for (int i = 0; i < s_rom_count; i++) {
         const RomModel b = rom_base(s_rom_file[i]);
-        n[(b == M_DMC || b == M_PENC) ? 2 : 0]++;
+        n[cdigi_model(b) ? 2 : 0]++;
     }
     const int c = cls_scan_cached(true);
     const ClsRom *roms = s_cls_cache;
@@ -12775,7 +12806,7 @@ static void skin_shells_migrate(void)
         if (i < s_rom_count) {
             file = s_rom_file[i];
             const RomModel b = rom_base(file);
-            grp = (b == M_DMC || b == M_PENC) ? 1 : 0;
+            grp = cdigi_model(b) ? 1 : 0;
             rom_display_name(file, s_loading_name, sizeof s_loading_name);
         } else {
             const ClsRom *c = &s_cls_cache[i - s_rom_count];
@@ -17661,7 +17692,7 @@ static const char *nest_games_json(void)
         const char *key = colour ? s_rom_file[i] : c->file, *name = colour ? s_rom_name[i] : c->ci->name;
         const char *dir = colour ? s_rom_dir[i] : c->dir, *real = colour ? (s_rom_real[i] ? s_rom_real[i] : key) : (c->real ? c->real : key);
         const RomModel b = colour ? rom_base(key) : M_UNKNOWN;
-        const char *list = colour ? ((b == M_DMC || b == M_PENC) ? RF_CDIGI : RF_COLOUR) : RF_CLS_DIR[cls_group(c->ci)];
+        const char *list = colour ? (cdigi_model(b) ? RF_CDIGI : RF_COLOUR) : RF_CLS_DIR[cls_group(c->ci)];
         snprintf(fp, sizeof fp, "/roms%s%s/%s", dir[0] ? "/" : "", dir, real);
         if (o > s_nest_games + 1) *o++ = ',';
         o += snprintf(o, (size_t)(end - o), "{\"k\":"); js_str(&o, end, key);
@@ -18479,7 +18510,12 @@ static void settings_menu(void)
     }
 }
 
+#pragma GCC pop_options
 #include "dmc_session.inc"
+#include "digivice_host.h"
+#include "digivice_session.inc"   /* (Rurounik R71-R78) */
+#undef dc_radio_step
+#undef dc_wire_keys
 
 static void ui_task(void *arg)
 {
@@ -18864,7 +18900,7 @@ static void ui_task(void *arg)
             for (int i = 0; i < s_rom_count; i++) {
                 if (used[i]) continue;
                 RomModel b = rom_base(s_rom_file[i]);
-                if ((b == M_DMC || b == M_PENC) != cdigi) continue;
+                if (cdigi_model(b) != cdigi) continue;
                 int cnt = 0;
                 for (int j = i; j < s_rom_count && b != M_UNKNOWN; j++) if (!used[j] && rom_base(s_rom_file[j]) == b) cnt++;
                 if (cnt >= 2) {
@@ -18912,7 +18948,7 @@ static void ui_task(void *arg)
                     if (rom_base(s_rom_file[j]) == b) {
                         snprintf(stwo[sn], sizeof stwo[sn], "%s\n%s", s_rom_name[j], s_rom_sub[j]);
                         if (want[0] && !strcmp(s_rom_file[j], want)) sub_sel = sn;
-                        si[sn] = stwo[sn]; sy[sn] = (b == M_DMC || b == M_PENC) ? "" : rom_year(s_rom_file[j]); sp[sn] = rpic[j]; sk[sn++] = j;
+                        si[sn] = stwo[sn]; sy[sn] = cdigi_model(b) ? "" : rom_year(s_rom_file[j]); sp[sn] = rpic[j]; sk[sn++] = j;
                     }
                 if (sub_sel >= sn) sub_sel = 0;
                 s_list_right = sy; s_list_pics = sp; s_list_rows = 5; s_list_three = true;

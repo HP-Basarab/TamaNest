@@ -133,6 +133,20 @@ void cls_dp_touch(uint8_t bits);
  * game square's size in picture pixels (main.c's size tables: the 96x64 screen is placed at ((n-96)/2, (n-64)/2) so it
  * scales by a whole number) */
 enum { CLS_PM_UP = 8, CLS_PM_DOWN = 16, CLS_PM_LEFT = 32, CLS_PM_RIGHT = 64, CLS_PM_SELECT = 128 };   /* (SELECT: Pocket Pikachu) */
+/* (Rurounik R78, used by the Digivice touch gestures) touch_panel has already rotated and scaled these coordinates.
+ * A single nearest edge wins, including at corners. No SELECT on a drag across center. */
+static inline uint8_t cls_pm_point(int x, int y, int side, bool select, bool *from_edge)
+{
+    if (x < 0 || x >= side || y < 0 || y >= side) { *from_edge = false; return 0; }
+    int d = x;
+    uint8_t key = CLS_PM_LEFT;
+    if (side - 1 - x < d) { d = side - 1 - x; key = CLS_PM_RIGHT; }
+    if (y < d) { d = y; key = CLS_PM_UP; }
+    if (side - 1 - y < d) { d = side - 1 - y; key = CLS_PM_DOWN; }
+    if (d >= side / 3) return select && !*from_edge ? CLS_PM_SELECT : 0;
+    *from_edge = true;
+    return key;
+}
 void cls_pm_bios(const uint8_t *bios);
 void cls_pm_touch(uint8_t bits);
 void cls_pm_layout(int n);

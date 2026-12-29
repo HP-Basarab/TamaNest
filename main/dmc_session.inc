@@ -87,6 +87,19 @@ static bool dc_radio_busy(void)
 }
 #include "nest_sleep_session.inc"
 #include "dmc_clock.h"
+/* Only the UI task: the extra DMA strip goes to the radio while a link is open, and comes back after. */
+static uint16_t *dc_extra;
+static void dc_radio_memory(void)
+{
+    if(dc_radio_busy()){
+        if(dc_extra){free(dc_extra);dc_extra=NULL;}
+        __atomic_store_n(&dc_radio_loan,true,__ATOMIC_RELEASE);
+    } else if(__atomic_exchange_n(&dc_radio_loan,false,__ATOMIC_ACQ_REL)){
+#if !CONFIG_TAMANEST_BOARD_LCD154
+        dc_extra=game_second_strip();
+#endif
+    }
+}
 static void dc_radio_release(DcWire *w)
 {
     ESP_LOGI(TAG,"[DigiNOW] closed TX %u RX %u rejected %u",w->sent,w->received,w->rejected);
@@ -381,7 +394,7 @@ static void dc_worker(void *unused)
  * modify the launcher's colour tables when changing games. */
 static int dc_zoom,dc_effect,dc_strength,dc_sat=100;
 static bool dc_lcd;
-static uint16_t *dc_extra,*dc_lut;
+static uint16_t *dc_lut;
 static uint16_t dc_rgb(uint16_t c)
 {
     int v[3]={(c>>11)*255/31,((c>>5)&63)*255/63,(c&31)*255/31};
@@ -878,6 +891,8 @@ static inline uint32_t dc_pair(uint16_t a,uint16_t b)
     return __builtin_bswap16(a)|((uint32_t)__builtin_bswap16(b)<<16);
 }
 
+/* (Rurounik R78, for the Digivice) the drawing code takes any RGB565 picture: base, row stride, size */
+typedef struct { const uint16_t *base; int stride,w,h; } ColourFrame;
 #if CONFIG_TAMANEST_BOARD_LCD154
 #include "dmc_lcd154.inc"
 #else
@@ -933,9 +948,9 @@ static void dc_expand(uint16_t *dst,const uint16_t *src,int count)
         memcpy(dst+i*w,dst+(i>split?split*w:0),w*sizeof(*dst));
 }
 
-static bool dc_send(const DcRegion *windows,unsigned count,bool dual)
+static bool dc_send(const ColourFrame *frame,const DcRegion *windows,unsigned count,bool dual)
 {
-    const int z=dc_zoom,x0=(SCR_W-DMC_WIDTH*z)/2,y0=(SCR_H-DMC_HEIGHT*z)/2;
+    const int z=dc_zoom,x0=(SCR_W-frame->w*z)/2,y0=(SCR_H-frame->h*z)/2;
     int flip=0;
     for(unsigned i=0;i<count;i++){
         const int left=windows[i].l,right=windows[i].r,bottom=windows[i].b;
@@ -949,8 +964,8 @@ static bool dc_send(const DcRegion *windows,unsigned count,bool dual)
             uint16_t *buf=flip?dc_extra:s_strip;
             for(int sy=y;sy<end;sy++){
                 uint16_t *dst=buf+(sy-y)*w*z;
-                const uint16_t *src=s_shown[sy]+left;
-                if(sy>y && !memcmp(src,s_shown[sy-1]+left,(right-left)*sizeof(*src)))
+                const uint16_t *src=frame->base+sy*frame->stride+left;
+                if(sy>y && !memcmp(src,src-frame->stride,(right-left)*sizeof(*src)))
                     memcpy(dst,dst-w*z,w*z*sizeof(*dst));
                 else dc_expand(dst,src,right-left);
             }
@@ -965,15 +980,20 @@ static bool dc_send(const DcRegion *windows,unsigned count,bool dual)
     return !dual || panel_cmd(0x00)==ESP_OK;
 }
 
-static bool dc_flush(const DcRegion *windows,unsigned count)
+static bool colour_flush(const ColourFrame *frame,const DcRegion *windows,unsigned count)
 {
-    if(dc_send(windows,count,dc_extra!=NULL))return true;
+    if(dc_send(frame,windows,count,dc_extra!=NULL))return true;
     ESP_LOGW(TAG,"[DMC] panel retry, single DMA buffer");
     free(dc_extra); dc_extra=NULL;
-    const DcRegion full={0,0,DMC_WIDTH,DMC_HEIGHT};
-    return dc_send(&full,1,false);
+    const DcRegion full={0,0,frame->w,frame->h};
+    return dc_send(frame,&full,1,false);
 }
 #endif
+static bool dc_flush(const DcRegion *windows,unsigned count)
+{
+    const ColourFrame frame={s_shown[0],GRAM_W,DMC_WIDTH,DMC_HEIGHT};
+    return colour_flush(&frame,windows,count);
+}
 /* Paused menu previews never consume dirty rows, run the guest or
  * overwrite the unfiltered pixels used by screenshots and resume. */
 static void dc_preview_frame(void)
@@ -1164,8 +1184,11 @@ static void dc_release_keys(void)
 {
     while (s_keys) { keys_poll(); vTaskDelay(pdMS_TO_TICKS(5)); }
 }
+#pragma GCC push_options
+#pragma GCC optimize ("Os")   /* (2026-12-30, app space: menu screens) */
 #include "digi_bank.inc"   /* (Rurounik's Digimon Bank / Digidex, 2026-12-29) */
 #include "digi_theme.inc"  /* (its colours from the menu THEME, or his ORIGINAL ones) */
+#pragma GCC pop_options
 /* (owner 2026-12-22) the same quick menu as the other games: BRIGHTNESS, SOUND, PICTURE >, SHELL >, GAME >, SCREENSHOT,
  * then under a line SAVE & QUIT, SAVE & POWER OFF, RESTART ROM, EXPORT SAVE (the last three ask for B again). C goes
  * back to the game; saving happens on its own (every 60 s and on leaving). Digimon Color keeps its own picture settings
@@ -1373,14 +1396,7 @@ static void dmc_session(const char *filename)
             if (m != s_btn_mask && s_emu_task_h) { s_btn_mask = m; xTaskNotifyGive(s_emu_task_h); }
             else s_btn_mask = m;
         }
-        if(dc_radio_busy()){
-            if(dc_extra){free(dc_extra);dc_extra=NULL;}
-            __atomic_store_n(&dc_radio_loan,true,__ATOMIC_RELEASE);
-        } else if(__atomic_exchange_n(&dc_radio_loan,false,__ATOMIC_ACQ_REL)){
-#if !CONFIG_TAMANEST_BOARD_LCD154
-            dc_extra=game_second_strip();
-#endif
-        }
+        dc_radio_memory();
         dc_present(&force);
         {   /* (2026-12-26, player: "the first press doesn't wake it, I have to press again") after a timed nap the press
              * waits while the slept minute is replayed, then the toy draws before it lights: a second or more of dark
