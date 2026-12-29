@@ -1276,7 +1276,7 @@ static void dmc_session(const char *filename)
 {
     if (!db_recover()) { show_error("BANK RECOVERY", "CHECK SD CARD"); return; }   /* (Digimon Bank: finish an interrupted move) */
     db_known=0;
-    char path[160], save[160];
+    static EXT_RAM_BSS_ATTR char path[RF_PATH_MAX]; char save[160];
     rom_path(path, sizeof path, filename);
     save_path(save, sizeof save, filename, ".sav");
     rom_display_name(filename, s_loading_name, sizeof s_loading_name);
