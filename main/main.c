@@ -18514,8 +18514,6 @@ static void settings_menu(void)
 #include "dmc_session.inc"
 #include "digivice_host.h"
 #include "digivice_session.inc"   /* (Rurounik R71-R78) */
-#undef dc_radio_step
-#undef dc_wire_keys
 
 static void ui_task(void *arg)
 {

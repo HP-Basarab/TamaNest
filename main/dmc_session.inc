@@ -113,9 +113,8 @@ static void dc_radio_abort(DcWire *w)
     mix_now_shutdown();
     dc_radio_release(w);
 }
-static void dc_radio_step(DcWire *w,Dmc *d,int64_t now)
+static void dc_radio_step(DcWire *w,DcGuest guest,DmcPins pins,int64_t now)   /* (Rurounik R78: Digimon Color, Pendulum Color or a Digivice) */
 {
-    const DmcPins pins=dmc_pins(d);
     if(!w->service){
         if(!pins.service)return;
         if(s_pm_peer)esp_pm_lock_acquire(s_pm_peer);
@@ -123,7 +122,7 @@ static void dc_radio_step(DcWire *w,Dmc *d,int64_t now)
         ESP_LOGI(TAG,"[DigiNOW] %c contact open",pins.service);
     }
     const bool failed=w->failed;
-    dc_wire_poll(w,d,pins,__atomic_load_n(&dc_radio_loan,__ATOMIC_ACQUIRE),now);
+    dc_wire_poll(w,guest,pins,__atomic_load_n(&dc_radio_loan,__ATOMIC_ACQUIRE),now);
     if(!failed && w->failed)ESP_LOGW(TAG,"[DigiNOW] radio unavailable");
     if(!w->service)dc_radio_release(w);
 }
@@ -319,10 +318,10 @@ static void dc_worker(void *unused)
             const DmcKeyMode mode=(raw || chord.pending || chord.down) ? dmc_key_mode(d) : DMC_KEYS_GAME;
             keys=dc_chord_keys(&chord,mode,raw,now);
         }
-        const uint8_t buttons=dc_wire_keys(&wire,keys,now);
+        const uint8_t buttons=dc_wire_keys(&wire,keys,now,2,4);
         if(speed>1)tone_push(ns,0);
         if(!penc_step(&s_penc_fx,d,us,buttons,ns,speed==1 ? tone_push : NULL)){fault=true;break;}
-        dc_radio_step(&wire,d,now);
+        dc_radio_step(&wire,(DcGuest){.dmc=d},dmc_pins(d),now);
         /* (2026-12-22) the pet's picture for the game list and the loading screen's walking pet, like the other games:
          * a look every second until there are frames, then every 30 s; not during a link */
         if(lit && !real && now>=pet_at){
