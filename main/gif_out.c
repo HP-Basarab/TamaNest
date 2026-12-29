@@ -1,8 +1,10 @@
 /* Animated GIF writer for TamaNest's RECORD GIF (2026-12-27, Discord request: short clips of the game).
  *
  * Frames are the game picture as RGB565 (one 16-bit value per game pixel, rows `pitch` values apart). The GIF gets one
- * global colour table: the exact colours when the whole clip uses 256 or fewer, otherwise an even 6 x 7 x 6 colour cube
- * (252 colours, nearest colour, no dithering). Each game pixel becomes a `sc` x `sc` block. Frames after the first only
+ * global colour table: the exact colours when the whole clip uses 256 or fewer, otherwise 256 colours picked from the
+ * clip itself (median cut, weighted by how many pixels have each colour; each colour then shown as its nearest, no
+ * dithering). (2026-12-29: until then an even 6 x 7 x 6 cube, which made Pendulum Color clips - up to ~900 colours a
+ * picture - look wrong.) Each game pixel becomes a `sc` x `sc` block. Frames after the first only
  * carry the rectangle that changed ("do not dispose"), so a pet moving on a still room stays small. Repeats forever.
  * LZW: the usual GIF variable-length codes (9..12 bits, a clear code when the table is full), with a hash table instead
  * of a full tree so it needs only ~30 KB. Written through a .tmp file that is renamed at the end. */
@@ -92,6 +94,72 @@ static inline uint16_t fix(uint16_t c, bool bgr, bool inv)
     return c;
 }
 
+/* ---- median cut: 256 colours for a clip with more ---- */
+static int mc_r(uint16_t c) { return ((c >> 11) & 31) * 255 / 31; }
+static int mc_g(uint16_t c) { return ((c >> 5) & 63) * 255 / 63; }
+static int mc_b(uint16_t c) { return (c & 31) * 255 / 31; }
+static int mc_ch(uint16_t c, int k) { return k == 0 ? mc_r(c) : k == 1 ? mc_g(c) : mc_b(c); }
+static void mc_sort(uint16_t *a, int n, int k)      /* by channel k (shell sort: no recursion, no extra memory) */
+{
+    for (int gap = n / 2; gap > 0; gap /= 2)
+        for (int i = gap; i < n; i++) {
+            const uint16_t t = a[i]; const int v = mc_ch(t, k);
+            int j = i;
+            while (j >= gap && mc_ch(a[j - gap], k) > v) { a[j] = a[j - gap]; j -= gap; }
+            a[j] = t;
+        }
+}
+/* cols[0..nc): the clip's colours, cnt[c] how many pixels have colour c; fills pal (256 x RGB) and map[c] for those colours */
+static void median_cut(uint16_t *cols, int nc, const uint32_t *cnt, uint8_t *pal, uint8_t *map)
+{
+    typedef struct { int a, n; uint32_t w; } Box;
+    Box box[256];
+    int nb = 1;
+    box[0] = (Box){ 0, nc, 0 };
+    for (int i = 0; i < nc; i++) box[0].w += cnt[cols[i]];
+    while (nb < 256) {
+        int bi = -1; uint64_t best = 0; int bk = 0;
+        for (int i = 0; i < nb; i++) {              /* the box to split: most pixels x widest channel */
+            if (box[i].n < 2) continue;
+            int lo[3] = { 255, 255, 255 }, hi[3] = { 0, 0, 0 };
+            for (int j = box[i].a; j < box[i].a + box[i].n; j++)
+                for (int k = 0; k < 3; k++) { const int v = mc_ch(cols[j], k); if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+            int k = 0; for (int q = 1; q < 3; q++) if (hi[q] - lo[q] > hi[k] - lo[k]) k = q;
+            const uint64_t sc = (uint64_t)box[i].w * (uint64_t)(hi[k] - lo[k] + 1);
+            if (hi[k] > lo[k] && sc > best) { best = sc; bi = i; bk = k; }
+        }
+        if (bi < 0) break;                          /* every box is one colour */
+        Box *b = &box[bi];
+        mc_sort(cols + b->a, b->n, bk);
+        uint32_t half = b->w / 2, acc = 0; int m = 0;   /* the pixel-weighted middle (never an empty side) */
+        while (m < b->n - 1 && acc + cnt[cols[b->a + m]] <= half) acc += cnt[cols[b->a + m++]];
+        if (m == 0) { m = 1; acc = cnt[cols[b->a]]; }
+        box[nb] = (Box){ b->a + m, b->n - m, b->w - acc };
+        b->n = m; b->w = acc;
+        nb++;
+        if (!(nb & 31)) GIF_YIELD();               /* (a long clip of many colours: let the idle task run) */
+    }
+    for (int i = 0; i < nb; i++) {                  /* each box's pixel-weighted average */
+        uint64_t r = 0, g = 0, bl = 0, w = 0;
+        for (int j = box[i].a; j < box[i].a + box[i].n; j++) {
+            const uint64_t c = cnt[cols[j]] ? cnt[cols[j]] : 1;
+            r += c * (uint64_t)mc_r(cols[j]); g += c * (uint64_t)mc_g(cols[j]); bl += c * (uint64_t)mc_b(cols[j]); w += c;
+        }
+        pal[i * 3] = (uint8_t)((r + w / 2) / w); pal[i * 3 + 1] = (uint8_t)((g + w / 2) / w); pal[i * 3 + 2] = (uint8_t)((bl + w / 2) / w);
+    }
+    for (int j = 0; j < nc; j++) {                  /* every colour shown as its nearest palette colour */
+        const int r = mc_r(cols[j]), g = mc_g(cols[j]), b = mc_b(cols[j]);
+        int bi = 0; int32_t bd = 0x7FFFFFFF;
+        for (int i = 0; i < nb; i++) {
+            const int dr = r - pal[i * 3], dg = g - pal[i * 3 + 1], db = b - pal[i * 3 + 2];
+            const int32_t d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+            if (d < bd) { bd = d; bi = i; }
+        }
+        map[cols[j]] = (uint8_t)bi;
+        if (!(j & 4095)) GIF_YIELD();
+    }
+}
+
 bool gif_write_src(const char *path, int w, int h, int pitch, int sc, gif_frame_fn get, void *ctx, const uint16_t *delay_cs, int n,
                    bool bgr, bool inv, void (*progress)(int pct))
 {
@@ -122,15 +190,24 @@ bool gif_write_src(const char *path, int w, int h, int pitch, int sc, gif_frame_
             }
             if (!(k & 15)) GIF_YIELD();
         }
-        if (nc > 256) {                             /* too many: an even 6 x 7 x 6 cube */
-            for (int r = 0; r < 6; r++) for (int gg = 0; gg < 7; gg++) for (int b = 0; b < 6; b++) {
-                const int i = r * 42 + gg * 6 + b;
-                pal[i * 3] = (uint8_t)(r * 255 / 5); pal[i * 3 + 1] = (uint8_t)(gg * 255 / 6); pal[i * 3 + 2] = (uint8_t)(b * 255 / 5);
+        if (ok && nc > 256) {                       /* too many: 256 picked from the clip (median cut) */
+            uint32_t *cnt = GIF_ALLOC(65536 * sizeof(uint32_t));
+            uint16_t *cols = GIF_ALLOC(65536 * sizeof(uint16_t));
+            if (!cnt || !cols) ok = false;
+            else {
+                memset(cnt, 0, 65536 * sizeof(uint32_t));
+                for (int k = 0; k < n && ok; k++) {
+                    const uint16_t *fr = get(ctx, k);
+                    if (!fr) { ok = false; break; }
+                    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) cnt[fix(fr[y * pitch + x], bgr, inv)]++;
+                    if (!(k & 15)) GIF_YIELD();
+                }
+                int m = 0;
+                for (int c = 0; c < 65536; c++) if (cnt[c]) cols[m++] = (uint16_t)c;
+                memset(pal, 0, 768);
+                if (ok) median_cut(cols, m, cnt, pal, map);
             }
-            for (int c = 0; c < 65536; c++) {
-                const int r = (((c >> 11) & 31) * 5 + 15) / 31, gg = (((c >> 5) & 63) * 6 + 31) / 63, b = ((c & 31) * 5 + 15) / 31;
-                map[c] = (uint8_t)(r * 42 + gg * 6 + b);
-            }
+            free(cnt); free(cols);
         }
         if (ok) { g.f = fopen(tmp, "wb"); ok = g.f != NULL; }
     }
