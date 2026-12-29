@@ -51,7 +51,7 @@ select{font:inherit;padding:6px;border:2px solid var(--ink);background:var(--pal
 /* games */
 .game{display:flex;gap:10px;padding:10px 2px;border-top:1px solid var(--mid);align-items:flex-start}
 .game:first-child{border-top:0}
-.pet{width:72px;height:72px;flex:none;background:var(--pale);border:2px solid var(--ink);display:flex;align-items:center;justify-content:center}
+.pet{width:92px;height:86px;flex:none;background:var(--pale);border:2px solid var(--ink);display:flex;align-items:center;justify-content:center}
 .pet canvas{image-rendering:pixelated;image-rendering:crisp-edges}
 .gi{flex:1;min-width:0}
 .gn{font:.72rem/1.5 P2,ui-monospace,monospace;overflow-wrap:anywhere}
@@ -201,12 +201,18 @@ api('/api/games').then(function(j){
  go(({'#shots':'shots','#shells':'shells','#files':'files'})[location.hash]||'games')}).catch(fail);
 
 /* ---- pet pictures (saves/<game>.pet: "PET1", w, h, x, y, then w*h RGB565, 0xF81F = see-through) ---- */
-function petCanvas(buf){var b=new Uint8Array(buf);if(b.length<8||b[0]!=80||b[1]!=69||b[2]!=84||b[3]!=49)return null;
+/* sized like the device's game list (pet_thumb, 88 x 82 cell): colour pets 2x at every stage, so a baby shows smaller
+ * than an adult; classic pets (one pixel per LCD dot) and pets up to 16 x 16 4x, one step smaller until they fit;
+ * a pet too big for that is scaled to fit */
+function petCanvas(buf,classic){var b=new Uint8Array(buf);if(b.length<8||b[0]!=80||b[1]!=69||b[2]!=84||b[3]!=49)return null;
  var w=b[4],h=b[5];if(!w||!h||b.length<8+w*h*2)return null;
  var c=document.createElement('canvas');c.width=w;c.height=h;var x=c.getContext('2d'),im=x.createImageData(w,h),d=im.data;
  for(var i=0;i<w*h;i++){var v=b[8+2*i]|(b[9+2*i]<<8);if(v==0xF81F)continue;
   d[4*i]=(v>>11&31)*255/31;d[4*i+1]=(v>>5&63)*255/63;d[4*i+2]=(v&31)*255/31;d[4*i+3]=255}
- x.putImageData(im,0,0);var s=Math.max(1,Math.floor(64/Math.max(w,h)));c.style.width=w*s+'px';c.style.height=h*s+'px';return c}
+ x.putImageData(im,0,0);var MW=88,MH=82,s=2;
+ if(classic||(w<=16&&h<=16)){s=4;while(s>1&&(w*s>MW||h*s>MH))s--}
+ if(w*s>MW||h*s>MH)s=Math.min(MW/w,MH/h);
+ c.style.width=Math.round(w*s)+'px';c.style.height=Math.round(h*s)+'px';return c}
 /* no pet picture yet: TamaNest's SPIN egg (main/loading_eggs.h EGG_B, first frame), in the menu greens */
 var EGG='00000333300000|00033114433000|00311111144300|00311211144300|03115521114430|03115221114430|31112211114443|31111111111663|31111111116663|31111111142663|34112211114443|34112224144443|03446261444430|03444644444430|00334444443300|00003333330000',EGC=[null,'#a8d47c','#80a862','#1c2a14','#8eba68','#d2ecb0','#709656','#94be6f','#7fa85f'];
 function eggCanvas(){var r=EGG.split('|'),h=r.length,w=r[0].length,c=document.createElement('canvas');c.width=w;c.height=h;var x=c.getContext('2d');
@@ -237,7 +243,7 @@ function tGames(){Promise.all([list('/saves'),list('/saves/backups')]).then(func
  $('tab').innerHTML='<p class=hint>Your games and their saves. Download saves to keep a copy on this device. TamaNest also keeps the save from the start of each day for the last 7 days (BACKUPS).</p>'+h;
  INFO.games.forEach(function(g,i){var s=stem(g.k),pb=$('pet'+i);if(pb)pb.appendChild(eggCanvas());
   if(sv[(s+'.pet').toLowerCase()])queue(function(){return fetch(P('/api/get',{f:'/saves/'+s+'.pet'})).then(function(r){return r.arrayBuffer()}).then(function(b){
-   var c=petCanvas(b),el=$('pet'+i);if(c&&el){el.innerHTML='';el.appendChild(c)}})});
+   var c=petCanvas(b,/^CLASSIC/i.test(g.l||'')),el=$('pet'+i);if(c&&el){el.innerHTML='';el.appendChild(c)}})});
   if(sv[(s+'.age').toLowerCase()])queue(function(){return fetch(P('/api/get',{f:'/saves/'+s+'.age'})).then(function(r){return r.arrayBuffer()}).then(function(b){
    var t=ageText(b),el=$('age'+i);if(t&&el)el.textContent=t})})});
  $('tab').onclick=gameClick;GS={sv:sv,bk:bk,orph:orph}}).catch(fail)}
