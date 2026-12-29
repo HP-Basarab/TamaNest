@@ -1,3 +1,51 @@
+# TamaNest 1.19.0
+
+## New
+
+- **Reports for bug reports:** if TamaNest ever crashes, it writes what happened to `logs/crash.txt` on the SD card
+  when it starts again (the error, the game you were playing and the last things it did). When a save fails or a
+  session is not saved it writes `logs/last_log.txt`, and `logs/memory.txt` notes when the device runs short of
+  memory. Please attach these files when you report a problem on GitHub or Discord. They hold no passwords or
+  Wi-Fi names, and making them costs no speed.
+- **PICTURE settings for each game:** SIZE, LCD COLOURS, LCD EFFECT, INTENSITY and SATURATION in quick menu >
+  PICTURE are now kept for each game. A game you have not set opens at PERFECT size and uses the settings in
+  SETTINGS > PICTURE.
+- **GAME settings for each game:** FAST MENUS, SCREEN OFF, BUMP LIMIT and GAME SPEED > REMEMBER are now kept for each
+  game too.
+- **Digimon Color / Pendulum Color:** the screenshot bar's GIF button works, and quick menu has RECORD GIF.
+- **Screenshot bar for the Digimon V-pets** (LCD 2.16): tap the camera or GIF button without the touch reaching the
+  game.
+- **Shell TEXT COLOUR WHITE.**
+- **Care mistakes** are shown as a small squiggle and a number.
+- **English iD:** EZGROW and Virtual Deka now work with it.
+
+## Better
+
+- **SIZE SMALL:** the clock and battery sit above the picture, in line with its edges, and the status bars are as
+  tall as the picture. Digimon Color / Pendulum Color hearts sit beside the picture at every size.
+- **Classic toys use less battery with their screen off** (P1, Tama-Go and the others let the device sleep between
+  their steps). Uratama needs much less work, so it uses less battery too.
+
+## Faster
+
+- **Meets/On/Some:** the room change animation (home, backyard, clock) shows straight away instead of freezing for a
+  moment, and its chime no longer plays stretched.
+- **Colour games:** in 1.18.0 part of the emulator's working memory ended up in slower memory; it is back in fast
+  memory.
+
+## Fixes
+
+- **CHECK ONLINE after a Meets/On/Some game** no longer restarts TamaNest, and when memory is short it connects
+  straight away instead of trying for 12 seconds first.
+- **Digimon Color / Pendulum Color:** scrambled pieces of the picture no longer appear.
+- **Digimon Color screenshot bar** no longer closes by itself when you open it again.
+- **Digimon V-pets:** an attack during a battle no longer becomes the pet's picture in the game list.
+- **Game lists** now hold up to 160 games each (before, games past the 64th were left out).
+
+## Known issues
+
+- **Pendulum Color GIFs** record with the wrong colours. This will be fixed in the next update.
+
 # TamaNest 1.18.0
 
 ## New
