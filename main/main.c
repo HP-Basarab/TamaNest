@@ -15532,7 +15532,13 @@ static volatile bool s_gif_spool_on, s_gif_spool_err;   /* (spool task running; 
 static volatile size_t s_gif_used;                 /* bytes of the queue in use */
 static void gif_free(void)
 {
-    for (int i = 0; i < GIF_MAX; i++) { heap_caps_free(s_gif_fr[i]); s_gif_fr[i] = NULL; }
+    /* (2026-12-30 review) never while the SD writer still runs: it owns the counters and the frame it is writing.
+     * fwrite always returns (on a failing card with an error), so this ends. */
+    for (int w = 0; s_gif_spool_on; w++) {
+        if (w && w % 1500 == 0) ESP_LOGW(TAG, "RECORD GIF: still waiting for the SD card (%d s)", w / 100);
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    for (int i = 0; i < GIF_MAX; i++) heap_caps_free(__atomic_exchange_n(&s_gif_fr[i], NULL, __ATOMIC_ACQ_REL));
     heap_caps_free(s_gif_last); s_gif_last = NULL;
     s_gif_n = 0; s_gif_spooled = 0; s_gif_used = 0;
 }
@@ -15542,7 +15548,7 @@ static void gif_spool_task(void *arg)              /* writes the queued frames t
     if (!f) s_gif_spool_err = true;
     while (1) {
         const int k = s_gif_spooled;
-        GifFr *fr = k < s_gif_n ? s_gif_fr[k] : NULL;
+        GifFr *fr = k < s_gif_n ? __atomic_exchange_n(&s_gif_fr[k], NULL, __ATOMIC_ACQ_REL) : NULL;   /* (taken: only this task frees it) */
         if (!fr) {
             if (!s_gif_rec && k >= s_gif_n) {       /* recording over and everything written (after a moment for a */
                 vTaskDelay(pdMS_TO_TICKS(60));      /* picture the display task was still taking) */
@@ -15553,7 +15559,6 @@ static void gif_spool_task(void *arg)              /* writes the queued frames t
         }
         const size_t sz = sizeof(GifFr) + (size_t)fr->w * fr->h * 2;
         if (f && !s_gif_spool_err && fwrite(fr, 1, sz, f) != sz) s_gif_spool_err = true;
-        s_gif_fr[k] = NULL;
         heap_caps_free(fr);
         __atomic_sub_fetch(&s_gif_used, sz + 64, __ATOMIC_RELEASE);
         s_gif_spooled = k + 1;
