@@ -23,9 +23,14 @@ void t18g_reset(void);                    /* RESTART ROM: the toy's reset, its f
 #define T18G_ROOM_Q 8u
 /* True only for the verified ON Wonder Garden cartridge. */
 bool t18g_wonder(void);
+bool t18g_seamless(void);
+bool t18g_take_clock_frame(void);      /* emulator task only */
+bool t18g_item_selector(void);         /* emulator task only */
+bool t18g_off(void);
+void t18g_radio_busy(bool busy);
+void t18g_fast_menus(bool enabled);
 bool t18g_wg_presented(void);
 void t18g_wg_input(bool playing,int before,int mask);
-bool t18g_wg_score(uint32_t first_hz,uint16_t out[4]);
 /* run: us of guest time with the buttons in mask (A 1, B 2, C 4) */
 void t18g_run_us(uint32_t us, int mask);
 uint64_t t18g_cycles(void);               /* master ticks so far */
@@ -37,6 +42,10 @@ bool t18g_take_picture(uint16_t *dst);
 /* Emulator task only. Consume one finished picture. The view expires at
  * the next game operation. repeat is true only for a known heartbeat. */
 const uint16_t *t18g_take_view(bool *repeat);
+/* Under the ready lock, immediately after take_view on a seamless
+ * refresh. Both buffers must be full-sized, heap-owned RGB565 frames.
+ * The caller owns the returned frame, read-only until the next swap. */
+uint16_t *t18g_exchange_view(uint16_t *spare);
 
 /* the game's CPU at 4/k of its clock (k 4 = full speed .. 16 = a quarter); timers, clock and sound stay on time.
  * Busy scenes poll a lot between pictures: a slower CPU mostly shortens that polling (Paramix's CPU_ADAPT). */
@@ -67,6 +76,10 @@ uint32_t t18g_home_byte(void);            /* address of the "home room on screen
 int t18g_away(void);                      /* 1 = the pet is out (outing / hotel), 0 = no, -1 = unknown for this ROM */           /* one byte of the game's RAM (0xF8000000..), -1 outside */
 
 /* DLC: the game's flash, read and overwritten directly (emulator task only); t18_flash_rd is in t18soc.h */
+bool t18g_flash_prepare(uint32_t a,uint32_t n,uint32_t param);
+/* Read-only. Use inside the emulation job, never retain across writes or a task switch. */
+const uint8_t *t18g_flash_view(uint32_t a,uint32_t n);
+bool t18g_flash_matches(uint32_t a,const uint8_t *d,uint32_t n);
 void t18g_flash_put(uint32_t a, const uint8_t *d, uint32_t n);
 void t18g_flash_fill(uint32_t a, uint8_t v, uint32_t n);
 

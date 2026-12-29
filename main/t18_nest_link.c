@@ -24,7 +24,10 @@ static unsigned armed;
 static int64_t last_arm;
 static int64_t next_poll,last_io,loan_until,started;
 static NestNowView air;
-static EXT_RAM_BSS_ATTR uint8_t early[1024];
+/* R70: keep the R63 discovery budget in PSRAM until the peer is bound.
+ * 30 s of 28-byte HELLOs every 180 ms already exceeds 4 KiB. */
+static EXT_RAM_BSS_ATTR uint8_t early[8192];
+_Static_assert(sizeof early<=NEST_IR_CAP,"pending traffic must fit the TX ring");
 static unsigned saved,overflow;
 static tn_turn turn,received;
 static bool fast,io;
@@ -61,9 +64,9 @@ void tg18_link_ir_out(uint8_t b)
 {
     if (phone) return;
     io=true;
-    if (air.tx) {
+    if (fast && air.tx) {
         if (!nest_ir_push(air.tx,&b,1)) {overflow++;return;}
-        if (fast) tn_turn_tx(&turn,b);
+        tn_turn_tx(&turn,b);
         if (tx_budget) tx_budget--;
         sent_bytes++;
     } else {
@@ -147,9 +150,11 @@ static void service_peer(int64_t now)
     air=nest_now_poll(true,true,false,now);
     if (air.failed || overflow) {
         /* Never replay a partial byte stream after a driver failure. */
-        if (!overflow && !retried && !sent_bytes && !read_bytes && !lent &&
-            t18_bt_lend_memory()) {
-            lent=retried=true;
+        /* R64. A transient init failure may precede any UART data.
+         * Retry once even if all available XJIT memory is already lent. */
+        if (!overflow && !retried && !sent_bytes && !read_bytes) {
+            if(!lent)lent=t18_bt_lend_memory();
+            retried=true;
             detach();
             (void)nest_now_poll(false,false,true,now);
             return;
@@ -158,9 +163,10 @@ static void service_peer(int64_t now)
         close_peer(now,true);
         return;
     }
-    if (saved && air.tx) {
+    if (saved && air.paired && air.tx) {
         if (!nest_ir_push(air.tx,early,saved)) {overflow++;close_peer(now,true);return;}
-        sent_bytes+=saved;saved=0;
+        for (unsigned i=0;i<saved;i++) tn_turn_tx(&turn,early[i]);
+        sent_bytes+=saved;saved=0;last_io=now;
     }
     begin_slice(now);
 }
@@ -206,7 +212,7 @@ void t18link_service(void)
         /* Drain BLE asynchronously before borrowing any Wi-Fi memory. */
         t18ble_service(false,pending);
         if (!pending || t18ble_on()) return;
-        if (now-last_io>1500000) {pending=false;saved=overflow=0;return;}
+        if (now-last_io>5000000) {pending=false;saved=overflow=0;return;}
         start_peer(now);
     }
     if (state==CLOSING) return;
@@ -219,6 +225,8 @@ void t18link_service(void)
               !nest_ir_count(air.tx) && !nest_ir_count(air.rx);
     if (((home || done) && now-last_io>=500000) || now-last_io>=30000000 ||
         (!air.paired && now-started>=30000000) || lost) {
+        ESP_LOGI(TAG,"R64 | peer end | complete %d lost %d home %d",
+                 (int)done,(int)lost,(int)home);
         completed=done;
         close_peer(now,false);
         return;

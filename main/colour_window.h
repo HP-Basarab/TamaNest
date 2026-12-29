@@ -16,6 +16,11 @@ static inline uint64_t colour_deadline_ns(uint32_t area, bool capped)
     return capped ? 25000000ULL : 16000000ULL;
 }
 
+static inline unsigned colour_settle_ms(uint32_t area)
+{
+    return area>=2048u ? 12u : 6u;
+}
+
 static inline bool colour_window_ready(r02_colour_gate_t *g, uint64_t ns,
         uint64_t writes, bool complete, unsigned area, bool capped,
         uint8_t madctl, uint8_t inv)
@@ -31,7 +36,7 @@ static inline bool colour_window_ready(r02_colour_gate_t *g, uint64_t ns,
         if (meta) { g->meta_pending=true; g->madctl=madctl; g->inv=inv; }
     }
     if (!g->pending || !complete) return false;
-    uint64_t settle=area>=2048u?12000000ULL:6000000ULL;
+    uint64_t settle=colour_settle_ms(area)*1000000ULL;
     return ns-g->quiet_ns>=settle || ns-g->since_ns>=colour_deadline_ns(area,capped);
 }
 

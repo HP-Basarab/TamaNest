@@ -4,6 +4,7 @@
  * buffer, flash writes through the platform).
  * Author: mameise */
 #include "t18soc.h"
+#include "r64.h"
 #include <string.h>
 uint32_t t18_flash_gen;   /* 1.6.8: counts flash writes (the idle memo of t18cpu.c) */
 uint32_t t18_flash_wm[4], t18_flash_wn;
@@ -666,7 +667,12 @@ static void lcd_refresh_event(tg18_t *t) {
            panel gets the buffer like the real LCD controller scans it, at most 30 times a
            second; the platform skips pictures that did not change. */
         t->fb_src = src; t->fb_len = len; t->fb_boot = 0;
-        { extern uint32_t t18_pres_hz; if (t->cpu.cycles - t->fb_pres_cyc >= (uint64_t)t->cpu_hz / (t18_pres_hz ? t18_pres_hz : 30u)) fb_present(t); }
+        /* R64 already has one gate, timed from the last NEW picture.
+         * A second elapsed-time check here can drop a whole scan when
+         * one ARM operation crosses the preceding scan by a few ticks. */
+        if (t18_r64.fill || t->cpu.cycles - t->fb_pres_cyc >=
+                (uint64_t)t->cpu_hz / (t18_pres_hz ? t18_pres_hz : 30u))
+            fb_present(t);
         if (0) {
 #else
         if (src != t->fb_src || len != t->fb_len || !t->fb_valid) {
@@ -965,6 +971,17 @@ int t18_iotrace;
 #else
 #define IOTR(k, a, v)
 #endif
+/* The timer control words are plain register reads until the next
+ * scheduled event. Keep counters, trace hooks and active IRQs in io_rd. */
+unsigned tg18_inactive_timers(arm7_t *cpu,unsigned first,unsigned limit)
+{
+    tg18_t *t=cpu->ctx;
+    if(!t || cpu->rd!=io_rd || t->trace || first>=6u || limit>6u)return 0;
+    unsigned i=first;
+    while(i<limit && (TREG(i,0)&0xc000u)!=0xc000u)i++;
+    return i-first;
+}
+
 static uint32_t io_rd(void *ctx, uint32_t a, int size) {
     tg18_t *t = (tg18_t *)ctx;
     uint32_t v;
@@ -1112,6 +1129,18 @@ int tg18_sf_prog_native(void *ctx, uint32_t a, const uint8_t *d, uint32_t n)
     sf_cs(t, 0);
     sf_cs(t, 1); sf_xfer(t, 0x05); s->out = sf_xfer(t, 0xFF); sf_cs(t, 0);
     return 1;
+}
+/* The last (single-word) command must have completed normally.
+ * Feeding the native controller keeps write generation, page wrap,
+ * the read-back register and the XJIT dirty bitmap in one place. */
+int tg18_r64_program(void *ctx,uint32_t a,const uint8_t *data,uint32_t n)
+{
+    tg18_t *t=(tg18_t *)ctx;
+    const spiflash_t *s=&t->sf;
+    if(!t->flash_dirty || s->wel || s->cs || s->powerdown || s->status ||
+       s->out || s->cmd!=5 || s->state!=2 || !n || n>256 ||
+       (a&255u)+n>256 || a>TG18_FLASH_SIZE-n)return 0;
+    return tg18_sf_prog_native(ctx,a,data,n);
 }
 uint32_t *tg18_sf_regp(void *ctx) { return reg((tg18_t *)ctx, 0xC0150004u); }
 uint8_t *tg18_sf_outp(void *ctx) { return &((tg18_t *)ctx)->sf.out; }
@@ -1470,6 +1499,7 @@ static void soc_reset(tg18_t *t) {
     memset(t->fb_raw, 0, sizeof t->fb_raw);
 #endif
     t18_sram_clear();
+    t18_r64_reset();
 #ifdef T18_JIT
     t18_jit_reset();
 #endif
@@ -1582,7 +1612,21 @@ void tg18_set_buttons(tg18_t *t, int mask) {
     extern uint64_t t18_idle_hold;
     if (mask != t->buttons) t18_idle_hold = t->cpu.cycles + (uint64_t)t->cpu_hz * T18_KEY_NOIDLE / 1000u;   /* ms */
 #endif
-    t->buttons = mask; }
+    /* Drop only the artificial delay. The firmware still reads the key
+     * through GPIO and decides whether the action is skippable. Do not
+     * treat a held confirmation as a new press on entering the street. */
+    unsigned down=(unsigned)(mask & ~t->buttons);
+    if(down && t18_r64.fill && !t18_r64.radio){
+        R64Window *v=&t18_r64;
+        if(((down&3u) && (v->scroll_end || (v->job && v->panorama))) ||
+           (v->choice && (down&7u))){
+            v->key_until=t->cpu.cycles+120u*96000u;
+            v->scroll_end=0;
+            v->row_ticks=0;
+        }
+    }
+    t->buttons = mask;
+}
 
 /* ---------------- state ---------------- */
 #define ST_MAGIC 0x54313853u  /* 'S81T' */
@@ -1595,8 +1639,23 @@ int tg18_save_state(tg18_t *t, uint8_t *buf, uint32_t len) {
     uint32_t h[3] = {ST_MAGIC, ST_VERSION, st_len()};
     memcpy(buf, h, 12);
     arm7_state_t cs; arm7_save(&t->cpu, &cs);
+    /* v1 already has an explicit spare word in the CPU snapshot. Keep
+     * only the remaining emulated ticks of the first-window response.
+     * Older readers ignore pad, older writers always left it zero. */
+    const uint64_t response=t18_r64.response_until-t->cpu.cycles;
+    const uint32_t left=response<=R69_RESPONSE_TICKS?(uint32_t)response:0;
+    const uint64_t age=t->cpu.cycles-t18_r64.room_since;
+    /* A page change can also be in the 8 ms wait for the ROM to set
+     * its redraw timer. Preserve that age exactly, even across a save
+     * between the two writes. During this wait only, store the longer
+     * response budget in whole ms (9 bits), rounding down. */
+    if(t18_r64.room_since && age<8u*96000u && !t18_r64.job)
+        cs.pad=(int32_t)(0x60000000u|((left/96000u)<<20)|(uint32_t)age);
+    else if(left)cs.pad=(int32_t)(0x52000000u|left);
     memcpy(buf + 12, &cs, sizeof cs);
-    memcpy(buf + 12 + sizeof cs, &t->st_begin, st_len());
+    uint8_t *block=buf+12+sizeof cs;
+    memcpy(block, &t->st_begin, st_len());
+    t18_r64_checkpoint(block,block+(offsetof(tg18_t,lcd_param)-offsetof(tg18_t,st_begin)),t->cpu.cycles);
     return (int)tg18_state_size(t);
 }
 int tg18_load_state(tg18_t *t, const uint8_t *buf, uint32_t len) {
@@ -1607,6 +1666,30 @@ int tg18_load_state(tg18_t *t, const uint8_t *buf, uint32_t len) {
     arm7_state_t cs; memcpy(&cs, buf + 12, sizeof cs);
     arm7_load(&t->cpu, &cs);
     memcpy(&t->st_begin, buf + 12 + sizeof cs, st_len());
+    const uint8_t *block=buf+12+sizeof cs;
+    t18_r64_restore(block,block+(offsetof(tg18_t,lcd_param)-offsetof(tg18_t,st_begin)),t->cpu.cycles);
+    const uint32_t tag=(uint32_t)cs.pad;
+    uint32_t response=tag-0x52000000u;
+    if((tag>>29)==3u){
+        unsigned age=tag&0xfffffu;
+        unsigned ms=(tag>>20)&511u;
+        if(age<8u*96000u && t->cpu.cycles>age && ms<=300u){
+            t18_r64.room_since=t->cpu.cycles-age;
+            response=ms*96000u;
+        }
+    }
+    if(response && response<=R69_RESPONSE_TICKS)
+        t18_r64.response_until=t->cpu.cycles+response;
+    if(!memcmp(block,"R64",3) || !memcmp(block,"R65",3)){
+        if((block[3]&7u) || block[2]=='5')memset(t->lcd_param+4,0,12);
+        t->st_begin=0;
+    }
+    /* R60-R63 used unused LCD scratch space for a save cursor. It
+     * must not be interpreted as live panel commands on the new core. */
+    if(!memcmp(block+(offsetof(tg18_t,lcd_nparam)-offsetof(tg18_t,st_begin)),"N60R",4)){
+        t->lcd_nparam=0;memset(t->lcd_param,0,sizeof t->lcd_param);
+        t->lcd_xs=t->lcd_ys=0;t->lcd_xe=t->lcd_ye=127;
+    }
     t->cpu.cyc_mult = cpu_cost(t, t->sys_hz ? t->sys_hz : 12000000u);
     intc_update(t);
     t->fb_valid = 0; t->fb_dirty = 0; t->fb_last = 0;
@@ -1622,6 +1705,13 @@ int tg18_load_state(tg18_t *t, const uint8_t *buf, uint32_t len) {
     t18_jit_reset();
 #endif
     R(0xD03001FC) = 0; set_irq(t, 24, 0);
+#ifdef T18_LINK
+    /* A v1 state saved at WAITING already executed its UART setup.
+     * Restore that edge only for a live IR receiver. The normal link
+     * service still checks the menu, BLE ownership and home state. */
+    if(tg18_ir_rx_enabled(t) && (reg_get(t,0xC0060008)&0x10u))
+        tg18_link_ir_arm();
+#endif
     return 0;
 }
 int tg18_flash_dirty(tg18_t *t) { return t->flash_dirty; }
