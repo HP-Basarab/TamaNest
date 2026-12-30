@@ -303,6 +303,7 @@ static PencFeedback s_penc_fx;
  * PIEZO on ON/Meets and M!X, ENHANCED on other games. Menus return to ORIGINAL. */
 static volatile uint8_t s_audio_mode;
 static volatile int s_dmc_zoom = 4;   /* (2026-12-28) the Digimon picture's zoom (dc_zoom), for the SIZE SMALL layout */
+static bool s_pink_poop;           /* (2026-12-30, Discord: "make the poop pink like the TV show") Digimon Color / Pendulum Color, per game */
 static volatile bool s_dmc_active;  /* (Rurounik R26) a Digimon Color / Pendulum Color game: GPCE4 owns its CPU, so s_emu stays NULL */
 /* (Rurounik DigiNOW2.4) the DMC/PenC worker is paused throughout the Quick Menu. These hooks
  * only read the last complete panel image and the Digimon colour profile. */
@@ -480,6 +481,7 @@ static volatile bool s_chime_req;                  /* play the Tamagotchi "selec
 #define IC_DIGI "\xa3"      /* CLASSIC DIGIMON: a baby blob with two tufts (2026-12-22, our own drawing, B2) */
 #define IC_CDIGI "\xa4"     /* COLOUR DIGIMON: a little d-pet device (2026-12-22, our own drawing) */
 #define IC_OTHER "\xa5"     /* CLASSIC OTHER: four squares (2026-12-22) */
+#define IC_POOP "\xa7"      /* quick menu > GAME > PINK POOP (Digimon Color / Pendulum Color, 2026-12-30) */
 #define IC_MISTAKE "\xa6"   /* care mistakes in the border: a squiggle (2026-12-28, Discord request) */
 #define IC_NFC "\x95"        /* quick menu > GAME > BUMP (4U / 4U+): contactless waves (2026-12-19) */
 #define IC_MOON "\x94"       /* SETTINGS > MENUS > DARK MODE: a crescent moon (2026-12-18) */
@@ -1043,7 +1045,7 @@ static int s_clip_l = 0, s_clip_r = VL;           /* text is drawn only in these
 static void vlcd_text(int x, int y, const char *s, uint8_t c)
 {
     /* little icons for menu items (8x8), as control characters - see the IC_ names (2026-11-22) */
-    static const uint8_t ICONS[69][8] = {
+    static const uint8_t ICONS[70][8] = {
         { 0x18, 0x7E, 0x66, 0xC3, 0xC3, 0x66, 0x7E, 0x18 },   /* \x01 cog: ring with teeth, round hole */
         { 0x3C, 0x7E, 0xC3, 0xC3, 0xC3, 0xFF, 0x5A, 0x3C },   /* \x02 COLOUR TMGC: solid egg with a screen and two buttons (owner's pick E1, 2026-12-22) */
         { 0x18, 0x42, 0x3C, 0xBD, 0xBD, 0x3C, 0x42, 0x18 },   /* \x03 brightness: sun */
@@ -1113,11 +1115,12 @@ static void vlcd_text(int x, int y, const char *s, uint8_t c)
         { 0x7E, 0xFD, 0xC7, 0xC5, 0xC7, 0xFD, 0x7E, 0x00 },   /* \xa4 COLOUR DIGIMON: a d-pet, screen left, three buttons right (owner's pick, P1 moved) */
         { 0xEE, 0xEE, 0xEE, 0x00, 0xEE, 0xEE, 0xEE, 0x00 },   /* \xa5 CLASSIC OTHER: four squares (2026-12-22, O2) */
         { 0x7F, 0x80, 0x7E, 0x02, 0x3C, 0x20, 0x1C, 0x04 },   /* \xa6 MISTAKES: a squiggle, narrowing loops (2026-12-28, our own drawing) */
+        { 0x08, 0x10, 0x38, 0x00, 0x7C, 0x00, 0xFE, 0xFE },   /* \xa7 PINK POOP: a three-tier pile with a curled tip (2026-12-30, provisional, our own) */
     };
     for (; *s; s++, x += 8) {
         unsigned ch = (unsigned char)*s;
         const uint8_t *g;
-        int ic = ch >= 1 && ch < 10 ? (int)ch - 1 : ch >= 11 && ch < 13 ? (int)ch - 2 : ch >= 14 && ch < 32 ? (int)ch - 3 : ch == 127 ? 29 : ch == 128 ? 30 : ch == 129 ? 31 : ch == 130 ? 32 : ch == 131 ? 33 : ch == 132 ? 34 : ch == 133 ? 35 : ch >= 134 && ch <= 166 ? (int)ch - 98 : -1;   /* (extend the end when an icon is added) */
+        int ic = ch >= 1 && ch < 10 ? (int)ch - 1 : ch >= 11 && ch < 13 ? (int)ch - 2 : ch >= 14 && ch < 32 ? (int)ch - 3 : ch == 127 ? 29 : ch == 128 ? 30 : ch == 129 ? 31 : ch == 130 ? 32 : ch == 131 ? 33 : ch == 132 ? 34 : ch == 133 ? 35 : ch >= 134 && ch <= 167 ? (int)ch - 98 : -1;   /* (extend the end when an icon is added) */
         if (ic >= 0 && ic < (int)(sizeof ICONS / sizeof ICONS[0])) g = ICONS[ic];
         else { if (ch < 32 || ch > 127) ch = '?'; g = font_menu[ch - 32]; }
         for (int r = 0; r < 8; r++)
@@ -2194,7 +2197,7 @@ static bool pet_now(PetNow *o)
         o->hap=mix_read_param(s_emu,mix_pet,0x11,1);
         o->hapmax=mix_read_param(s_emu,mix_pet,0x52,1)>=4?100:30;
         o->pts=(uint32_t)mix_read_param(s_emu,mix_pet,0x20,2); o->ptsmax=65535;
-        o->cm=mix_read_param(s_emu,mix_pet,0x14,1);   /* (care mistakes: the Meets/On place, not yet checked on the M!X) */
+        o->cm=mix_read_param(s_emu,mix_pet,0x14,1);   /* care mistakes (the Meets/On place; Mac 2026-12-30: counts on the M!X too) */
         return true;
     }
     if (s_t18) {
@@ -11234,7 +11237,7 @@ static const struct { char code[3]; bool *b; int *i; } GFLAG[] = {
     /* GAME options per game too (2026-12-28, owner): FAST MENUS (Meets/On, M!X), SCREEN OFF (classics), BUMP LIMIT
      * (Friends), GAME SPEED > REMEMBER */
     { "fm", (bool *)&s_fast_menus, NULL }, { "fx", (bool *)&mix_fast, NULL }, { "so", NULL, &s_cls_off_s }, { "bl", &s_bump_free, NULL },
-    { "sr", &s_speed_remember, NULL },
+    { "sr", &s_speed_remember, NULL }, { "pp", &s_pink_poop, NULL },
 };
 static int s_gflag_def[sizeof GFLAG / sizeof GFLAG[0]];
 static bool s_gflag_have_def;
@@ -13956,6 +13959,46 @@ static uint32_t points_edit(uint32_t v0, uint32_t vmax)   /* returns the new val
     if (v != v0) ESP_LOGI(TAG, "Gotchi Points %lu -> %lu", (unsigned long)v0, (unsigned long)v);
     return v;
 }
+/* EZMISTAKE (2026-12-30, Discord: Tek465 asked for a way to add a care mistake, Minty for one to take them away):
+ * the pet's care mistakes count, A = one fewer, B = one more (hold to repeat), C = done. Written into the game's own
+ * counter (the one the game reads when the pet grows), so it changes which character the pet becomes. */
+static int mistakes_edit(int v0, int vmax, const char *note)   /* returns the new value (v0 = unchanged) */
+{
+    if (v0 < 0) v0 = 0;
+    if (v0 > vmax) v0 = vmax;
+    int v = v0;
+    int64_t held_t = 0, last_rep = 0;
+    uint8_t held = 0;
+    bool redraw = true;
+    while (1) {
+        if (redraw) {
+            redraw = false;
+            vlcd_clear(0);
+            vlcd_title(IC_MISTAKE " EZMISTAKE");
+            char num[8]; snprintf(num, sizeof num, "%d", v);
+            const int w = (int)strlen(num) * 8, x = (VL - w) / 2, y = 60;
+            vlcd_rect(x - 4, y - 3, w + 7, 14, 3);
+            vlcd_text(x, y, num, 2);
+            vlcd_text_small_center(82, "CARE MISTAKES", 1);
+            if (note) vlcd_text_small_center(92, note, 1);
+            vlcd_text_center(112, "A:-1 B:+1 C:OK", 1);
+            vlcd_clock();
+            vlcd_battery();
+            vlcd_present();
+        }
+        uint8_t down = keys_poll();
+        int64_t now = esp_timer_get_time();
+        if (down & 4) break;
+        int step = 0;
+        if (down & 3) { held = down & 3; held_t = now; last_rep = now; step = (down & 1) ? -1 : 1; }
+        else if (held && (s_keys & held) && now - held_t > 400000 && now - last_rep > 120000) { last_rep = now; step = (held & 1) ? -1 : 1; }
+        else if (held && !(s_keys & held)) held = 0;
+        if (step && v + step >= 0 && v + step <= vmax) { v += step; redraw = true; }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (v != v0) ESP_LOGI(TAG, "EZMISTAKE: care mistakes %d -> %d", v0, v);
+    return v;
+}
 static void pts_job(void *a)                       /* emulator task: write the Gotchi Points */
 {
     uint32_t v = *(uint32_t *)a;
@@ -15081,17 +15124,23 @@ static void half_care_job(void *a)                 /* (dev) emulator task */
  * between opening the editor and accepting a value. Use the addresses
  * discovered from this ROM, never M!X offsets or guessed RAM addresses. */
 static bool t18_job_ok;
+static int t18_pet_ready(void)                     /* emulator task: the pet's stage when EZTOOLS may write, else 0 */
+{
+    if (!s_t18 || !t18g_param_addr() || !t18g_screen_on() || t18link_on() ||
+        t18g_ble_discoverable() || ezgrow_state()!=EG_IDLE || s_time_warp!=1) return 0;
+    const uint32_t hb = t18g_home_byte();
+    if (!hb || t18g_ram_rd(hb)!=1 || t18g_away()!=0) return 0;
+    const int stage = t18g_param_rd(0x52,1), flags = t18g_param_rd(0x16,1);
+    if (stage<1 || flags<0 || (flags & 0x10) || (t18g_param_rd(0x0C,1) & 0x80)) return 0;
+    const int sleep = t18g_sleep_state();
+    if (sleep < 0 || sleep >= 2) return 0;
+    return stage;
+}
 static void t18_pet_job(void *arg)
 {
     t18_job_ok = false;
-    if (!s_t18 || !t18g_param_addr() || !t18g_screen_on() || t18link_on() ||
-        t18g_ble_discoverable() || ezgrow_state()!=EG_IDLE || s_time_warp!=1) return;
-    const uint32_t hb = t18g_home_byte();
-    if (!hb || t18g_ram_rd(hb)!=1 || t18g_away()!=0) return;
-    const int stage = t18g_param_rd(0x52,1), flags = t18g_param_rd(0x16,1);
-    if (stage<1 || flags<0 || (flags & 0x10) || (t18g_param_rd(0x0C,1) & 0x80)) return;
-    const int sleep = t18g_sleep_state();
-    if (sleep < 0 || sleep >= 2) return;
+    const int stage = t18_pet_ready();
+    if (!stage) return;
     if (arg) {
         uint32_t value = (uint32_t)(uintptr_t)arg - 1u;
         if (value > 65535u) return;
@@ -15113,6 +15162,32 @@ static void mix_job(void *a)
     mix_job_ok=eg_read(0x20,2)==(int)v;
 }
 static void full_care_job(void *a) { (void)a; const CareInfo *c = care_find(s_emu); if (c) full_care(c); }
+/* EZMISTAKE (emulator task): arg = new count + 1. Colour games: the CARE table's counter (hunger + 0x0A, P's + 0x0B;
+ * one byte, the current growth stage). Meets / On / Some: Param + 0x14, with the same checks as EZGOTCHI there. */
+static bool ezm_ok;
+static void mistakes_job(void *arg)
+{
+    ezm_ok = false;
+    const uint32_t v = (uint32_t)(uintptr_t)arg - 1u;
+    if (v > 99) return;
+    if (mix_pet) {                                 /* (Mac 2026-12-30, M!X 20th: +0x14 went 0, 2, 4, 5 as a starved baby's calls ran out) */
+        if (!mix_at_home(s_emu, mix_pet) || mix_now_busy() || ezgrow_state() != EG_IDLE) return;
+        mix_write_param(s_emu, mix_pet, 0x14, v, 1);
+        ezm_ok = mix_read_param(s_emu, mix_pet, 0x14, 1) == (int)v;
+        return;
+    }
+    if (s_t18) {
+        if (!t18_pet_ready()) return;
+        t18g_param_wr(0x14, v, 1);
+        ezm_ok = t18g_param_rd(0x14, 1) == (int)v;
+        return;
+    }
+    const CareInfo *c = care_find(s_emu);
+    if (!c || !c->cm) return;
+    *care_p(s_emu, c->cm) = (uint8_t)v;
+    ezm_ok = *care_p(s_emu, c->cm) == v;
+}
+
 /* VIRTUAL DEKA (Rurounik R41, virtual_deka_r41.h; EZTOOLS): the Big Heart donation of the Deka Tamagotchi, done the way
  * the game itself stores it - 1000 Gotchi Points off and the game's own "has the Big Heart" flag on, only for exact
  * known ROMs, at home and awake; checked afterwards and undone if it did not stick. Nothing of the game's art or
@@ -15354,7 +15429,13 @@ static bool pet_tools_menu(void)
         snprintf(v, sizeof v, "%lu", (unsigned long)pn.pts);
         list_item(gp, sizeof gp, IC_COIN " EZGOTCHI", v);
         const char *fc = done ? IC_HEART " EZCARE: DONE" : IC_HEART " EZCARE";
-        const char *items[6] = { gp, fc }; int n = 2, grow_idx = -1, deka_idx = -1, half_idx = -1;
+        const char *items[7] = { gp, fc }; int n = 2, grow_idx = -1, deka_idx = -1, half_idx = -1, mis_idx = -1;
+        char mi[24], mv[8];
+        if (pn.cm >= 0) {                          /* EZMISTAKE */
+            snprintf(mv, sizeof mv, "%d", pn.cm);
+            list_item(mi, sizeof mi, IC_MISTAKE " EZMISTAKE", mv);
+            mis_idx = n; items[n++] = mi;
+        }
         ColorGrowInfo info = { .stage = -1 };
         const bool cg_read_ok = !param_game && emu_call(color_grow_read_job, NULL);
         if (cg_read_ok) info = cg_info;
@@ -15401,6 +15482,14 @@ static bool pet_tools_menu(void)
             continue;
         }
         if (r == deka_idx) { if (virtual_deka_menu()) return true; continue; }
+        if (r == mis_idx) {
+            const int nv = mistakes_edit(pn.cm, 99, param_game ? NULL : "IN THIS GROWTH STAGE");
+            if (nv != pn.cm && (!emu_call(mistakes_job, (void *)(uintptr_t)(nv + 1)) || !ezm_ok))
+                tool_msg(IC_MISTAKE " EZMISTAKE", s_t18 ? "TRY AWAKE AT HOME AT X1, OUTSIDE CONNECTIONS AND EVOLUTION."
+                                                 : mix_pet ? "TRY AT HOME WITH NO CONNECTION OR EVOLUTION IN PROGRESS."
+                                                 : "THE GAME WAS BUSY. PLEASE TRY AGAIN.", NULL);
+            continue;
+        }
         if (r == 0) {
             uint32_t nv = points_edit(pn.pts, pn.ptsmax);
             if (nv!=pn.pts && s_t18) {
@@ -16444,14 +16533,16 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         } else list_item(fm, sizeof fm, IC_FAST " FAST MENUS", (s_mix_audio?mix_fast:s_fast_menus) ? "ON" : "OFF");
         list_item(bl, sizeof bl, IC_HEART " BUMP LIMIT", s_bump_free ? "OFF" : "ON");
         list_item(ck, sizeof ck, IC_CLOCK " CLOCK SYNC", s_clock_sync ? "ON" : "OFF");
-        enum { G_AUDIO, G_SPEED, G_FAST, G_BUMP, G_CLOCK, G_BUTTONS, G_REMEMBER };
-        const char *items[8]; int ids[8], n = 0;
+        char pp[24]; list_item(pp, sizeof pp, IC_POOP " PINK POOP", s_pink_poop ? "ON" : "OFF");
+        enum { G_AUDIO, G_SPEED, G_FAST, G_BUMP, G_CLOCK, G_BUTTONS, G_REMEMBER, G_POOP };
+        const char *items[9]; int ids[9], n = 0;
         items[n] = gs; ids[n++] = G_SPEED;             /* (2026-12-21: BUMP moved to the quick menu's actions) */
         items[n] = rm; ids[n++] = G_REMEMBER;
         items[n] = ck; ids[n++] = G_CLOCK;
         items[n] = au; ids[n++] = G_AUDIO;
         if (s_t18 || s_cls || s_mix_audio) { items[n] = fm; ids[n++] = G_FAST; }   /* (FAST MENUS: Meets/On (Rurounik's menu speed-ups, 2026-12-29), M!X; SCREEN OFF: classics) */
         if (s_cls && cls_friends_link()) { items[n] = bl; ids[n++] = G_BUMP; }
+        if (s_dmc_active) { items[n] = pp; ids[n++] = G_POOP; }   /* (Digimon Color / Pendulum Color) */
         items[n] = bu; ids[n++] = G_BUTTONS;
         s_title_right = "THIS GAME";              /* (2026-12-28: every GAME option is kept per game) */
         int r = run_list(IC_EXTRAS " GAME", items, n, sel);
@@ -16466,6 +16557,7 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         case G_CLOCK: clock_sync_toggle(); break;
         case G_BUTTONS: flip_toggle(); break;
         case G_REMEMBER: speed_remember_toggle(); break;
+        case G_POOP: s_pink_poop = !s_pink_poop; game_flag_save("pp", s_pink_poop); break;
         default: bump_limit_toggle(); break;
         }
     }

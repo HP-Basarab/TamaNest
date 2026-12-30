@@ -44,6 +44,15 @@ bool dmc_pet_flipped(const Dmc *d);
 int32_t dmc_grow_minutes(const Dmc *d);
 bool dmc_grow_now(Dmc *d);                 /* (also ages the pet by the skipped minutes; offsets per cartridge: grow_at in dmc.cpp) */
 int32_t dmc_grow_age_after(const Dmc *d);  /* the age (status page) after GROW NOW, -1 = nothing waiting */
+/* TamaNest 2026-12-30: EZCARE / EZMISTAKE. dmc_mistakes: the care mistakes in the current growth stage (-1 = no pet);
+ * dmc_care: hunger and strength full, running calls cancelled, a sick pet cured as the game's medicine does it (bit 0 =
+ * meters were low, bit 1 = was sick; -1 = no pet). Call while the game is paused. */
+int32_t dmc_mistakes(const Dmc *d);
+bool dmc_set_mistakes(Dmc *d, unsigned v);
+int dmc_care(Dmc *d);
+/* PINK POOP: recolour the cartridge's poop pictures pink (on) or put them back (off). 1 = done, 0 = not for this cartridge
+ * (unknown, patched, or its pictures are not held in memory). */
+int dmc_pink_poop(Dmc *d, bool on);
 int32_t dmc_clock_seconds(const Dmc *d);
 const uint8_t *dmc_rom_block(const Dmc *d, unsigned i);   // TamaNest 2026-12-22: cartridge block i (64 KiB) if held in memory, else NULL   // TamaNest 2026-12-22: the game's time of day in seconds, -1 if not valid
 bool dmc_motion_listening(const Dmc *d);

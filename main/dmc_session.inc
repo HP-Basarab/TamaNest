@@ -1192,6 +1192,72 @@ static void dc_release_keys(void)
  * then under a line SAVE & QUIT, SAVE & POWER OFF, RESTART ROM, EXPORT SAVE (the last three ask for B again). C goes
  * back to the game; saving happens on its own (every 60 s and on leaving). Digimon Color keeps its own picture settings
  * (dc_display_menu) under PICTURE. Returns true when the game should be left (saved first). */
+/* EZTOOLS (2026-12-30, Discord requests): EZCARE (hunger + strength full, calls cancelled, sickness cured like the game's
+ * medicine), EZMISTAKE (the care mistakes of this growth stage), EZGROW. Offsets per cartridge: care_at / grow_at in
+ * dmc.cpp. Return true when the quick menu should close (back to the game). */
+static bool dc_ezgrow(Dmc *d)                      /* (2026-12-30: EZGROW - the evolution timer to one minute, the pet aged by the skipped time) */
+{
+    if (!dc_pause(false)) return true;
+    const int32_t left = dmc_grow_minutes(d);
+    const int32_t age = dmc_grow_age_after(d);   /* (2026-12-30: read while the game is paused, like left) */
+    dc_set(DC_RUN);
+    if (left < 0) { tool_msg(IC_GROW " EZGROW", "YOUR DIGIMON HAS NO EVOLUTION WAITING, OR IT IS ALREADY FULLY GROWN.", NULL); return false; }
+    if (left <= 1) { tool_msg(IC_GROW " EZGROW", "YOUR DIGIMON EVOLVES WITHIN A MINUTE.", NULL); return false; }
+    char msg[256];
+    if (left >= 1440) snprintf(msg, sizeof msg, "IT WOULD GROW BY ITSELF IN %ld D %ld H. ", (long)(left / 1440), (long)(left / 60 % 24));
+    else if (left >= 60) snprintf(msg, sizeof msg, "IT WOULD GROW BY ITSELF IN %ld H %ld MIN. ", (long)(left / 60), (long)(left % 60));
+    else snprintf(msg, sizeof msg, "IT WOULD GROW BY ITSELF IN %ld MIN. ", (long)left);
+    {   /* (2026-12-30) the skipped time is added to its age, as if it had passed */
+        size_t ml = strlen(msg);
+        if (age >= 0) { snprintf(msg + ml, sizeof msg - ml, "IT WILL BE AGE %ld, AS IF THAT TIME HAD PASSED. ", (long)age); ml = strlen(msg); }
+        snprintf(msg + ml, sizeof msg - ml, "%s", age >= 0 ? "IF IT DOES NOT MEET THE NEEDS FOR ITS NEXT FORM YET, IT STAYS AS IT IS."
+                                                           : "THE GAME CHECKS THE NEEDS FOR THE NEXT FORM AT ONCE: IF THEY ARE NOT MET YET, YOUR DIGIMON STAYS AS IT IS.");
+    }
+    tool_msg(IC_GROW " EZGROW", msg, NULL);
+    const char *const ask[] = { IC_GROW " GROW NOW", IC_CANCEL " CANCEL" };
+    if (run_list(IC_GROW " EZGROW", ask, 2, 1) != 0) return false;
+    if (!dc_pause(false)) return true;
+    const bool ok = dmc_grow_now(d);
+    dc_set(DC_RUN);
+    ESP_LOGI(TAG, "EZGROW (Digimon): %s, %ld minutes were left", ok ? "evolution in one minute" : "nothing changed", (long)left);
+    if (ok) return true;                   /* back to the game: it evolves within a minute */
+    tool_msg(IC_GROW " EZGROW", "THE GAME WAS BUSY. NOTHING WAS CHANGED.", NULL);
+    return false;
+}
+static bool dc_eztools(Dmc *d)
+{
+    int sel = 0;
+    bool done = false;
+    for (;;) {
+        if (!dc_pause(false)) return true;
+        const int32_t cm = dmc_mistakes(d);
+        dc_set(DC_RUN);
+        if (cm < 0) { tool_msg(IC_TOOLS " EZTOOLS", "EZTOOLS WORK ONCE YOUR DIGIMON HAS HATCHED.", NULL); return false; }
+        char mi[24], mv[8];
+        snprintf(mv, sizeof mv, "%ld", (long)cm);
+        list_item(mi, sizeof mi, IC_MISTAKE " EZMISTAKE", mv);
+        const char *items[] = { done ? IC_HEART " EZCARE: DONE" : IC_HEART " EZCARE", mi, IC_GROW " EZGROW" };
+        const int r = run_list(IC_TOOLS " EZTOOLS", items, 3, sel);
+        if (r < 0) return false;
+        sel = r;
+        if (r == 0) {
+            if (!dc_pause(false)) return true;
+            const int rc = dmc_care(d);
+            dc_set(DC_RUN);
+            ESP_LOGI(TAG, "EZCARE (Digimon): %s%s", rc < 0 ? "no pet" : (rc & 1) ? "hunger and strength filled" : "meters were full",
+                     rc > 0 && (rc & 2) ? ", sickness cured" : "");
+            if (rc < 0) tool_msg(IC_TOOLS " EZCARE", "THE GAME WAS BUSY. NOTHING WAS CHANGED.", NULL);
+            else done = true;
+        } else if (r == 1) {
+            const int nv = mistakes_edit((int)cm, 99, "IN THIS GROWTH STAGE");
+            if (nv == cm) continue;
+            if (!dc_pause(false)) return true;
+            const bool ok = dmc_set_mistakes(d, (unsigned)nv);
+            dc_set(DC_RUN);
+            if (!ok) tool_msg(IC_MISTAKE " EZMISTAKE", "THE GAME WAS BUSY. NOTHING WAS CHANGED.", NULL);
+        } else if (dc_ezgrow(d)) return true;
+    }
+}
 static bool dc_menu(Dmc *d, const char *save)
 {
     int sel = 0;
@@ -1206,8 +1272,9 @@ static bool dc_menu(Dmc *d, const char *save)
         list_item(pic, sizeof pic, IC_SCREEN " PICTURE", ">");
         list_item(shell, sizeof shell, IC_SHELL " SHELL", ">");   /* (2026-12-28: as the other games; at FULL the shell is hidden) */
         list_item(game, sizeof game, IC_EXTRAS " GAME", ">");
+        char ezt[24]; list_item(ezt, sizeof ezt, IC_TOOLS " EZTOOLS", ">");
         char gl[24]; list_item(gl, sizeof gl, IC_CHILD " GIF LENGTH", s_gif_sec == 3 ? "3S" : s_gif_sec == 10 ? "10S" : "5S");
-        const char *items[] = { light, volume, pic, shell, game, IC_CDIGI " DIGIMON BANK", IC_GROW " EZGROW", dc_sb_possible() ? IC_CAMERA " SCREENSHOT" : IC_CAMERA " SCREENSHOT IN 3S",
+        const char *items[] = { light, volume, pic, shell, game, IC_CDIGI " DIGIMON BANK", ezt, dc_sb_possible() ? IC_CAMERA " SCREENSHOT" : IC_CAMERA " SCREENSHOT IN 3S",
             dc_sb_possible() ? gl : IC_CAMERA " RECORD GIF",   /* (2026-12-28: as the other games) */
             IC_QUIT " SAVE & QUIT",
             off_armed ? IC_POWER " SAVE+OFF: B AGAIN" : IC_POWER " SAVE & POWER OFF",
@@ -1226,7 +1293,17 @@ static bool dc_menu(Dmc *d, const char *save)
         else if (r == D_SOUND) sound_edit();
         else if (r == D_PIC) dc_display_menu();
         else if (r == D_SHELL) border_menu();
-        else if (r == D_GAME) { if (game_menu()) return false; }
+        else if (r == D_GAME) {
+            const bool pink = s_pink_poop;
+            const bool close = game_menu();
+            if (pink != s_pink_poop) {                 /* (2026-12-30: PINK POOP changed) */
+                if (!dc_pause(false)) return true;
+                const int ok = dmc_pink_poop(d, s_pink_poop);
+                dc_set(DC_RUN);
+                if (!ok && s_pink_poop) tool_msg(IC_EXTRAS " PINK POOP", "THIS CARTRIDGE'S POOP PICTURES ARE NOT KNOWN TO TAMANEST (A PATCHED CARTRIDGE?), SO THEY STAY AS THEY ARE.", NULL);
+            }
+            if (close) return false;
+        }
         else if (r == D_BANK) {                    /* (Rurounik's Digimon Bank) */
             if (!dmc_bank_supported(d)) { tool_msg(IC_CDIGI " DIGIMON BANK", "THIS CARTRIDGE HAS ITS OWN DIGIMON, SO IT CANNOT USE THE BANK.", NULL); continue; }
             if (dc_radio_busy() || dc_replaying()) {
@@ -1244,34 +1321,7 @@ static bool dc_menu(Dmc *d, const char *save)
             dc_set(DC_RUN);
             return false;
         }
-        else if (r == D_GROW) {                    /* (2026-12-30: EZGROW - the evolution timer to one minute, the pet aged by the skipped time) */
-            if (!dc_pause(false)) return false;
-            const int32_t left = dmc_grow_minutes(d);
-            const int32_t age = dmc_grow_age_after(d);   /* (2026-12-30: read while the game is paused, like left) */
-            dc_set(DC_RUN);
-            if (left < 0) { tool_msg(IC_GROW " EZGROW", "YOUR DIGIMON HAS NO EVOLUTION WAITING, OR IT IS ALREADY FULLY GROWN.", NULL); continue; }
-            if (left <= 1) { tool_msg(IC_GROW " EZGROW", "YOUR DIGIMON EVOLVES WITHIN A MINUTE.", NULL); continue; }
-            char msg[256];
-            if (left >= 1440) snprintf(msg, sizeof msg, "IT WOULD GROW BY ITSELF IN %ld D %ld H. ", (long)(left / 1440), (long)(left / 60 % 24));
-            else if (left >= 60) snprintf(msg, sizeof msg, "IT WOULD GROW BY ITSELF IN %ld H %ld MIN. ", (long)(left / 60), (long)(left % 60));
-            else snprintf(msg, sizeof msg, "IT WOULD GROW BY ITSELF IN %ld MIN. ", (long)left);
-            {   /* (2026-12-30) the skipped time is added to its age, as if it had passed */
-                size_t ml = strlen(msg);
-                if (age >= 0) { snprintf(msg + ml, sizeof msg - ml, "IT WILL BE AGE %ld, AS IF THAT TIME HAD PASSED. ", (long)age); ml = strlen(msg); }
-                snprintf(msg + ml, sizeof msg - ml, "%s", age >= 0 ? "IF IT DOES NOT MEET THE NEEDS FOR ITS NEXT FORM YET, IT STAYS AS IT IS."
-                                                                   : "THE GAME CHECKS THE NEEDS FOR THE NEXT FORM AT ONCE: IF THEY ARE NOT MET YET, YOUR DIGIMON STAYS AS IT IS.");
-            }
-            tool_msg(IC_GROW " EZGROW", msg, NULL);
-            const char *const ask[] = { IC_GROW " GROW NOW", IC_CANCEL " CANCEL" };
-            if (run_list(IC_GROW " EZGROW", ask, 2, 1) != 0) continue;
-            if (!dc_pause(false)) return false;
-            const bool ok = dmc_grow_now(d);
-            dc_set(DC_RUN);
-            ESP_LOGI(TAG, "EZGROW (Digimon): %s, %ld minutes were left", ok ? "evolution in one minute" : "nothing changed", (long)left);
-            if (ok) return false;                  /* back to the game: it evolves within a minute */
-            tool_msg(IC_GROW " EZGROW", "THE GAME WAS BUSY. NOTHING WAS CHANGED.", NULL);
-            continue;
-        }
+        else if (r == D_GROW) { if (dc_eztools(d)) return false; }   /* (EZTOOLS: EZCARE, EZMISTAKE, EZGROW) */
         else if (r == D_SHOT) {
             if (dc_sb_possible()) { if (!dc_sb_on) touch_enable(true); dc_sb_on = true; s_shotbar_state = 0; dc_sb_until = 0; return false; }   /* (drawn with the border) */
             s_shot_show = 0; s_shot_at = esp_timer_get_time() + 3000000; return false;
@@ -1362,6 +1412,7 @@ static void dmc_session(const char *filename)
     __atomic_store_n(&dc_stats,0,__ATOMIC_RELEASE);
     s_shell_rom_col=pen?0x9e57:0x96bd;
     shell_load(filename);
+    if (s_pink_poop && dmc_pink_poop(d, true)) ESP_LOGI(TAG, "[DMC] pink poop");   /* (2026-12-30: before the worker runs) */
     s_pet_ok=false; pet_frames_seed(filename);   /* (2026-12-22) walking frames for the loading screen */
     s_food.n=0;                                    /* (no food icons here: SHELL showed a dead FOOD ICONS item after a colour game) */
     ESP_LOGI(TAG,"[DMC] %s size=%dx fx=%d intensity=%dx",audio_name(s_audio_mode),dc_zoom,dc_effect,dc_strength);

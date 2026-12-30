@@ -169,6 +169,8 @@ struct Dmc {
     uint32_t pet_addr;
     bool modified=false;   // TamaNest 2026-12-22: the file is a patched cartridge (not a clean or played dump)
     uint32_t blit_hash=0;  // TamaNest 2026-12-29: hash of the sprite routine (blit_ok)
+    uint16_t poop_orig[2][576]{};  // TamaNest 2026-12-30 (PINK POOP): the poop pictures as the cartridge has them
+    bool poop_pink=false;
     uint16_t pet_species;
     bool pet_flip;
 
@@ -564,6 +566,99 @@ bool dmc_grow_now(Dmc *d){
     p[g.age]=(uint16_t)age;
     p[g.timer]=1;
     return true;
+}
+// TamaNest 2026-12-30 (EZCARE / EZMISTAKE, Discord requests): where each cartridge keeps its care words, found on the Mac
+// (hungry vs fed runs of the same pet, then the game's own medicine on a sick pet; every cartridge but Nightmare Soldiers,
+// whose stored egg cannot hatch there - its code is Pendulum 0-5's). Offsets: mistakes from the pet block, the rest from the
+// food meter. mist: care mistakes (+1 for every hunger / strength call that runs out; per growth stage). call: the two
+// 10-minute call countdowns (0xffff = no call); filling the meters does not stop a running call, so EZCARE cancels them.
+// sick: the 6-hour sickness countdown (0xffff = healthy); the medicine sets it to 0xffff and the state word (food-1) to 0,
+// and on the V-type layout also food+3 to 0. The state word has other values when the pet is healthy (poop or evolution
+// animations), so it is only touched while the sickness countdown runs.
+struct CareAt { unsigned mist, call, sick; bool f3; };
+static CareAt care_at(const Edition &e){
+    if(e.pendulum) return {e.calls==4 ? 0xdu : 0xcu,8,0xc,false};
+    if(e.calls==3) return {0xc,8,0xb,false};           // Xros Wars
+    return {0xd,10,0xf,true};                           // Ver.1-5, Godzilla, Monster Hunter
+}
+static bool care_pet(const Dmc *d){
+    const auto m=layout(*d->ed); const auto *r=d->g.ram;
+    return d->good() && r[m.pet]==0x9876 && !r[m.pet+m.flag] && r[m.food]<=4 && r[m.power]<=4;
+}
+int32_t dmc_mistakes(const Dmc *d){
+    if(!care_pet(d))return -1;
+    return d->g.ram[layout(*d->ed).pet+care_at(*d->ed).mist];
+}
+bool dmc_set_mistakes(Dmc *d,unsigned v){
+    if(!care_pet(d) || v>99)return false;
+    d->g.ram[layout(*d->ed).pet+care_at(*d->ed).mist]=(uint16_t)v;
+    return true;
+}
+int dmc_care(Dmc *d){
+    if(!care_pet(d))return -1;
+    const auto m=layout(*d->ed); const auto c=care_at(*d->ed); auto *r=d->g.ram;
+    int done=0;
+    if(r[m.food]<4 || r[m.power]<4) done|=1;
+    r[m.food]=4; r[m.power]=4;
+    r[m.food+c.call]=0xffff; r[m.food+c.call+1]=0xffff;
+    if(r[m.food+c.sick]!=0xffff){
+        r[m.food+c.sick]=0xffff; r[m.food-1]=0;
+        if(c.f3) r[m.food+3]=0;
+        done|=2;
+    }
+    return done;
+}
+// TamaNest 2026-12-30 (PINK POOP, Discord request): the two poop pictures (24 x 24, the two frames of its wobble) of each
+// cartridge, by their place in the cartridge file (found on the Mac: the sprite records drawn 8 times on a screen with 8
+// poops). Every cartridge has the same two pictures except Monster Hunter (its own); a checksum of the original pixels guards
+// against a patched cartridge that moved them. Nightmare Soldiers assumed at Nature Spirits' place (checked by the checksum).
+// The colours keep their brightness and become pink: nothing of the picture is stored here.
+namespace {
+struct PoopAt { uint32_t prefix, off[2], hash[2]; };
+constexpr uint32_t PH0=0x9e7ffe51u, PH1=0xe3969d09u;
+constexpr PoopAt poops[] = {
+    {0xc0f1c9a2,{0x293acc,0x2b701c},{PH0,PH1}}, {0xe05f1c5c,{0x293acc,0x2b791c},{PH0,PH1}},
+    {0x868e0002,{0x2b6948,0x2d9598},{PH0,PH1}}, {0xe42b880b,{0x2a5b0c,0x2c875c},{PH0,PH1}},
+    {0xc2b6a9ab,{0x2a5b0c,0x2c995c},{PH0,PH1}}, {0x2e3ac192,{0x767fdc,0x78b9ac},{PH0,PH1}},
+    {0x7ec74954,{0x7a6e60,0x7cf4b0},{0x6beedf1cu,0x6fbf73bau}}, {0x9cdb84c2,{0x4762c0,0x499c90},{PH0,PH1}},
+    {0x2f8d8e2f,{0x728594,0x74a074},{PH0,PH1}}, {0x9d67ab38,{0x71ad64,0x73c844},{PH0,PH1}},
+    {0x7eb0e6e3,{0x71ad64,0x73c844},{PH0,PH1}}, {0xd6171aa0,{0x71ad64,0x73c844},{PH0,PH1}},
+    {0x0588b694,{0x71ad64,0x73c844},{PH0,PH1}}, {0xd475afad,{0x71ad64,0x73c844},{PH0,PH1}},
+    {0x004b3989,{0x775bfc,0x799adc},{PH0,PH1}}, {0x8b67f6fb,{0x76a9bc,0x78e89c},{PH0,PH1}},
+    {0x271af257,{0x5d3aa0,0x5fe580},{PH0,PH1}}, {0xc7fe23e5,{0x46c47c,0x49035c},{PH0,PH1}},
+    {0x279c4af9,{0x45c8c4,0x4807a4},{PH0,PH1}},
+};
+uint32_t poop_hash(const uint16_t *px){ uint32_t h=2166136261u; for(int i=0;i<576;i++){ h=(h^(px[i]&255))*16777619u; h=(h^(px[i]>>8))*16777619u; } return h; }
+uint16_t pinkify(uint16_t c){
+    if(c==0x07e0) return c;                            // the see-through key
+    const int r=(c>>11)<<3, g=((c>>5)&63)<<2, b=(c&31)<<3, l=(r*299+g*587+b*114)/1000;
+    // brightness -> pink: the shared poop's outline (~22) stays dark, its dark brown body (~35) becomes hot pink
+    static const int P[6][4]={{0,60,10,40},{22,110,22,70},{35,232,90,156},{88,255,150,200},{212,255,226,240},{255,255,255,255}};
+    int k=0; while(k<4 && l>P[k+1][0]) k++;
+    const int t=P[k+1][0]-P[k][0] ? (l-P[k][0])*256/(P[k+1][0]-P[k][0]) : 0;
+    auto mix=[&](int j){ int v=P[k][j]+(P[k+1][j]-P[k][j])*t/256; return v<0?0:v>255?255:v; };
+    return uint16_t((mix(1)>>3)<<11 | (mix(2)>>2)<<5 | mix(3)>>3);
+}
+}
+int dmc_pink_poop(Dmc *d,bool on){
+    const PoopAt *pa=nullptr;
+    for(const auto &p: poops) if(p.prefix==d->ed->prefix) pa=&p;
+    if(!pa) return 0;
+    if(on==d->poop_pink) return 1;
+    uint16_t *pic[2];
+    for(int k=0;k<2;k++){
+        const uint32_t o=pa->off[k];
+        if(o+1152>SparseRom::first || (o>>16)!=((o+1151)>>16) || !d->rom.blocks[o>>16]) return 0;   // not held in memory (streamed)
+        pic[k]=reinterpret_cast<uint16_t*>(const_cast<uint8_t*>(d->rom.blocks[o>>16])+(o&65535u));
+        if(!on) continue;
+        if(poop_hash(pic[k])!=pa->hash[k]) return 0;   // a patched cartridge: not the pictures we know
+    }
+    for(int k=0;k<2;k++){
+        if(on){ std::memcpy(d->poop_orig[k],pic[k],1152); for(int i=0;i<576;i++) pic[k][i]=pinkify(pic[k][i]); }
+        else std::memcpy(pic[k],d->poop_orig[k],1152);
+    }
+    d->poop_pink=on;
+    return 1;
 }
 DmcMeters dmc_meters(const Dmc *d){
     const auto m=layout(*d->ed);
