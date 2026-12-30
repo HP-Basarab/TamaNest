@@ -68,6 +68,9 @@ endif()
 if(TAMANEST_BRIGHT)   # 2026-12-30: test boards - sets BRIGHTNESS to this value (5..100) once at start-up and saves it
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_SET_BRIGHT=${TAMANEST_BRIGHT})
 endif()
+if(TAMANEST_TOURFAM)   # 2026-12-30: memory tour (AUTOTEST 10) with up to 3 games of one ROM family only (4 = Digimon Color)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_TOUR_FAM=${TAMANEST_TOURFAM})
+endif()
 if(TAMANEST_TOURQUICK)   # 2026-12-29: memory tour (AUTOTEST 10) with only one Meets/On game + CHECK ONLINE
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_TOUR_QUICK=1)
 endif()

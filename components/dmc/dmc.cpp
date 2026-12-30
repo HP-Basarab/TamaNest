@@ -10,6 +10,9 @@
 #include <cstring>
 #include <new>
 #include <type_traits>
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"   // (TamaNest 2026-12-30: dma_io)
+#endif
 
 namespace {
 struct Edition {
@@ -93,8 +96,39 @@ uint32_t hash(const void *p, size_t n, uint32_t h=initial) {
     while(n--) h=(h ^ *src++) * 16777619u;
     return h;
 }
+// (TamaNest 2026-12-30, memory tour on the 2.16) the save lives in PSRAM; read or written in one go, the SD driver asked
+// for an 8 KB internal copy buffer it could not get in games (failed requests, logged and reported). Now it goes through a
+// small internal DMA buffer of our own, sized from the largest free block (up to 4 KB, 2 KB left over); none = as before.
+#ifdef ESP_PLATFORM
+static size_t io_piece() {
+    const size_t big=heap_caps_get_largest_free_block(MALLOC_CAP_DMA|MALLOC_CAP_INTERNAL);
+    size_t want=4096;
+    while(want>=512 && want+2048>big) want/=2;
+    return want>=512 ? want : 0;
+}
+static bool dma_io(FILE *f, void *p, size_t n, bool wr) {
+    const size_t cap=io_piece();
+    uint8_t *buf=cap ? static_cast<uint8_t *>(heap_caps_malloc(cap,MALLOC_CAP_DMA|MALLOC_CAP_INTERNAL)) : nullptr;
+    if(!buf) return wr ? std::fwrite(p,1,n,f)==n : std::fread(p,1,n,f)==n;
+    std::setvbuf(f,nullptr,_IONBF,0);              // (no stdio copy in between)
+    auto *q=static_cast<uint8_t *>(p);
+    bool ok=true;
+    while(ok && n) {
+        const size_t k=n<cap ? n : cap;
+        if(wr) { std::memcpy(buf,q,k); ok=std::fwrite(buf,1,k,f)==k; }
+        else { ok=std::fread(buf,1,k,f)==k; if(ok) std::memcpy(q,buf,k); }
+        q+=k; n-=k;
+    }
+    heap_caps_free(buf);
+    return ok;
+}
+#else
+static bool dma_io(FILE *f, void *p, size_t n, bool wr) {
+    return wr ? std::fwrite(p,1,n,f)==n : std::fread(p,1,n,f)==n;
+}
+#endif
 bool exact(FILE *f, void *dst, size_t size) {
-    return std::fread(dst,1,size,f)==size && std::fgetc(f)==EOF && !std::ferror(f);
+    return dma_io(f,dst,size,false) && std::fgetc(f)==EOF && !std::ferror(f);
 }
 // Only fixed-size guest data. No host addresses, vtables, code or ROM pages.
 struct Saved {
@@ -697,7 +731,7 @@ DmcResult dmc_save(Dmc *d,const char *path) {
     d->capture(*d->save);
     FILE *f=std::fopen(tmp,"wb");
     if(!f) return DMC_IO;
-    bool ok=std::fwrite(d->save,1,sizeof(Saved),f)==sizeof(Saved);
+    bool ok=dma_io(f,d->save,sizeof(Saved),true);
     if(std::fclose(f)!=0) ok=false;
     if(!ok) {std::remove(tmp);return DMC_IO;}
     // POSIX replaces atomically. FatFs returns EEXIST if the target exists.

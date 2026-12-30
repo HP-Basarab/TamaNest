@@ -3840,7 +3840,11 @@ static void menushot_poll(void)
  * (2) Per game: the lowest free memory (exact, kept by ESP-IDF itself from the game's start) and the largest free
  *     block, looked up only when the quick menu opens and when the game ends; one line per game in memory.txt.
  * (3) A REPORT for bug reports: players attach SD:/logs/ (crash.txt, memory.txt, last_log.txt; main/report.c). */
-typedef struct { uint32_t size, caps; const char *fn; char task[12]; } AllocFail;
+typedef struct { uint32_t size, caps; const char *fn; char task[12]; uint32_t bt[10]; uint8_t nbt; } AllocFail;
+#if TL_DEVLOG
+#include "esp_debug_helpers.h"
+#include "esp_cpu_utils.h"
+#endif
 static AllocFail s_af[8];
 static volatile uint32_t s_af_n;                   /* failures so far (the ring keeps the last 8) */
 static uint32_t s_af_shown;
@@ -3853,6 +3857,17 @@ static void alloc_failed_hook(size_t size, uint32_t caps, const char *fn)
     a->size = (uint32_t)size; a->caps = caps; a->fn = fn;
     const char *tn = xPortInIsrContext() ? "isr" : pcTaskGetName(NULL);
     snprintf(a->task, sizeof a->task, "%s", tn ? tn : "?");
+    a->nbt = 0;
+#if TL_DEVLOG
+    {   /* (2026-12-30, developer builds) where the request came from, printed with the MEMORY line */
+        esp_backtrace_frame_t fr;
+        esp_backtrace_get_start(&fr.pc, &fr.sp, &fr.next_pc);
+        for (int skip = 0; a->nbt < 10; skip++) {
+            if (skip >= 4) a->bt[a->nbt++] = esp_cpu_process_stack_pc(fr.pc);   /* (the first 4 are the heap itself) */
+            if (!fr.next_pc || !esp_backtrace_get_next_frame(&fr)) break;
+        }
+    }
+#endif
     s_af_n++;                                      /* (no logging here: it may itself need memory) */
 }
 static struct { bool on, dumped; char rom[48]; uint32_t ps_big, in_big, af0; int64_t t0; } s_mw;
@@ -3909,6 +3924,13 @@ static void mem_watch_tick(void)                   /* from keys_poll: only a cou
         ESP_LOGW(TAG, "MEMORY: a request for %lu bytes of %s memory failed (%s, task %s) | free now: PSRAM %lu KB (largest %lu KB), internal %lu KB (largest %lu KB)",
                  (unsigned long)a->size, kind, a->fn ? a->fn : "?", a->task,
                  (unsigned long)(pf / 1024), (unsigned long)(pl / 1024), (unsigned long)(inf / 1024), (unsigned long)(inl / 1024));
+#if TL_DEVLOG
+        if (a->nbt) {
+            char bt[120]; int o = 0;
+            for (int i = 0; i < a->nbt && o < (int)sizeof bt - 12; i++) o += snprintf(bt + o, sizeof bt - o, " %08lx", (unsigned long)a->bt[i]);
+            ESP_LOGW(TAG, "MEMORY: request came from%s", bt);
+        }
+#endif
         if (f && s_mw_lines < 20) {
             fprintf(f, "%s,FAILED,%s,bytes=%lu,kind=%s,fn=%s,task=%s,psram_free_kb=%lu,psram_largest_kb=%lu,internal_free_kb=%lu,internal_largest_kb=%lu\n",
                     h, s_mw.on ? s_mw.rom : (s_game_file[0] && s_emu_running ? s_game_file : "menus"), (unsigned long)a->size, kind,
@@ -19771,6 +19793,9 @@ static void memory_tour(void)
 #if TL_TOUR_QUICK
         if (ri->family != 3 || n) continue;           /* quick tour: one Meets/On/Some game, then CHECK ONLINE */
 #endif
+#ifdef TL_TOUR_FAM
+        if (ri->family != TL_TOUR_FAM || n >= 3) continue;   /* (developer: only up to 3 games of one family, no classics) */
+#endif
         TourRes *r = &res[n++];
         snprintf(r->name, sizeof r->name, "%s", files[i]); r->kind = ri->family == 4 ? 'D' : ri->family == 3 ? 'T' : 'C';
         ESP_LOGW(TAG, "MEMTOUR %d: %s", n, files[i]);
@@ -19783,7 +19808,11 @@ static void memory_tour(void)
         for (int w = 0; w < 300 && s_gif_busy; w++) vTaskDelay(pdMS_TO_TICKS(100));
         tour_take(r);
     }
+#ifdef TL_TOUR_FAM
+    const int nc = 0;
+#else
     const int nc = TL_TOUR_QUICK ? 0 : cls_scan_cached(true);
+#endif
     for (int i = 0; i < nc && n < MAXR; i++) {
         const ClsRom *c = &s_cls_cache[i];
         if (!TL_TOUR_FULL) {                       /* (one per emulator core) */
