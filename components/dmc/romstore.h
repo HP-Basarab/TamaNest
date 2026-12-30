@@ -17,6 +17,11 @@ struct SparseRom {
     uint8_t *scratch=nullptr;
     bool backed[128]{};
     mutable uint16_t cache_tag[16]{};
+    // TamaNest 2026-12-31 (PINK POOP): replacement bytes for parts of streamed blocks, laid over each sector as it is read
+    struct Over { uint32_t off, len; const uint8_t *src; };
+    Over over[8]{};
+    uint8_t n_over=0;
+    void drop_cache() const { for(auto &t: cache_tag) t=0; }
     const uint8_t *uncached(uint32_t off) const {
         if(!backed[off>>16] || fault) return nullptr;
         unsigned sector=off>>12, slot=sector%16;
@@ -25,6 +30,11 @@ struct SparseRom {
             if(!file || std::fseek(file,long(sector*4096),SEEK_SET) ||
                std::fread(buf,1,4096,file)!=4096){fault=true;return nullptr;}
             cache_tag[slot]=sector+1;
+            const uint32_t s0=sector*4096u, s1=s0+4096u;
+            for(unsigned k=0;k<n_over;k++){
+                const uint32_t a=over[k].off>s0?over[k].off:s0, b=over[k].off+over[k].len<s1?over[k].off+over[k].len:s1;
+                if(a<b) std::memcpy(buf+(a-s0),over[k].src+(a-over[k].off),b-a);
+            }
         }
         return buf+(off&4095u);
     }

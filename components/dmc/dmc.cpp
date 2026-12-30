@@ -169,8 +169,11 @@ struct Dmc {
     uint32_t pet_addr;
     bool modified=false;   // TamaNest 2026-12-22: the file is a patched cartridge (not a clean or played dump)
     uint32_t blit_hash=0;  // TamaNest 2026-12-29: hash of the sprite routine (blit_ok)
-    uint16_t poop_orig[2][576]{};  // TamaNest 2026-12-30 (PINK POOP): the poop pictures as the cartridge has them
-    bool poop_pink=false;
+    // TamaNest 2026-12-30/31 (PINK POOP): where the poop pictures are, as the cartridge has them, and the pink copies
+    uint32_t poop_at[4]{};
+    uint8_t poop_n=0;
+    bool poop_looked=false, poop_pink=false;
+    uint16_t poop_orig[4][576]{}, poop_new[4][576]{};
     uint16_t pet_species;
     bool pet_flip;
 
@@ -608,29 +611,96 @@ int dmc_care(Dmc *d){
     }
     return done;
 }
-// TamaNest 2026-12-30 (PINK POOP, Discord request): the two poop pictures (24 x 24, the two frames of its wobble) of each
-// cartridge, by their place in the cartridge file (found on the Mac: the sprite records drawn 8 times on a screen with 8
-// poops). Every cartridge has the same two pictures except Monster Hunter (its own); a checksum of the original pixels guards
-// against a patched cartridge that moved them. Nightmare Soldiers assumed at Nature Spirits' place (checked by the checksum).
-// The colours keep their brightness and become pink: nothing of the picture is stored here.
+// TamaNest 2026-12-30/31 (PINK POOP, Discord request): the two poop pictures (24 x 24, the two frames of its wobble).
+// Every cartridge has the same two pictures except Monster Hunter (its own). They are recognised by their SHAPE: which pixels
+// are see-through and how the colours rank by value (the English patches shift the browns slightly; the shape stays).
+// Known places (found on the Mac: the sprite records drawn 8 times on a screen with 8 poops) are tried first; modded
+// cartridges that moved them are searched once. The colours keep their brightness and become pink: nothing of the picture
+// is stored here, only checksums and a few see-through pixel positions to search with.
 namespace {
-struct PoopAt { uint32_t prefix, off[2], hash[2]; };
-constexpr uint32_t PH0=0x9e7ffe51u, PH1=0xe3969d09u;
+struct PoopAt { uint32_t prefix, off[2]; };
 constexpr PoopAt poops[] = {
-    {0xc0f1c9a2,{0x293acc,0x2b701c},{PH0,PH1}}, {0xe05f1c5c,{0x293acc,0x2b791c},{PH0,PH1}},
-    {0x868e0002,{0x2b6948,0x2d9598},{PH0,PH1}}, {0xe42b880b,{0x2a5b0c,0x2c875c},{PH0,PH1}},
-    {0xc2b6a9ab,{0x2a5b0c,0x2c995c},{PH0,PH1}}, {0x2e3ac192,{0x767fdc,0x78b9ac},{PH0,PH1}},
-    {0x7ec74954,{0x7a6e60,0x7cf4b0},{0x6beedf1cu,0x6fbf73bau}}, {0x9cdb84c2,{0x4762c0,0x499c90},{PH0,PH1}},
-    {0x2f8d8e2f,{0x728594,0x74a074},{PH0,PH1}}, {0x9d67ab38,{0x71ad64,0x73c844},{PH0,PH1}},
-    {0x7eb0e6e3,{0x71ad64,0x73c844},{PH0,PH1}}, {0xd6171aa0,{0x71ad64,0x73c844},{PH0,PH1}},
-    {0x0588b694,{0x71ad64,0x73c844},{PH0,PH1}}, {0xd475afad,{0x71ad64,0x73c844},{PH0,PH1}},
-    {0x004b3989,{0x775bfc,0x799adc},{PH0,PH1}}, {0x8b67f6fb,{0x76a9bc,0x78e89c},{PH0,PH1}},
-    {0x271af257,{0x5d3aa0,0x5fe580},{PH0,PH1}}, {0xc7fe23e5,{0x46c47c,0x49035c},{PH0,PH1}},
-    {0x279c4af9,{0x45c8c4,0x4807a4},{PH0,PH1}},
+    {0xc0f1c9a2,{0x293acc,0x2b701c}}, {0xe05f1c5c,{0x293acc,0x2b791c}}, {0x868e0002,{0x2b6948,0x2d9598}},
+    {0xe42b880b,{0x2a5b0c,0x2c875c}}, {0xc2b6a9ab,{0x2a5b0c,0x2c995c}}, {0x2e3ac192,{0x767fdc,0x78b9ac}},
+    {0x7ec74954,{0x7a6e60,0x7cf4b0}}, {0x9cdb84c2,{0x4762c0,0x499c90}}, {0x2f8d8e2f,{0x728594,0x74a074}},
+    {0x9d67ab38,{0x71ad64,0x73c844}}, {0x7eb0e6e3,{0x71ad64,0x73c844}}, {0xd6171aa0,{0x71ad64,0x73c844}},
+    {0x0588b694,{0x71ad64,0x73c844}}, {0xd475afad,{0x71ad64,0x73c844}}, {0x004b3989,{0x775bfc,0x799adc}},
+    {0x8b67f6fb,{0x76a9bc,0x78e89c}}, {0x271af257,{0x5d3aa0,0x5fe580}}, {0xc7fe23e5,{0x46c47c,0x49035c}},
+    {0x279c4af9,{0x45c8c4,0x4807a4}},
 };
-uint32_t poop_hash(const uint16_t *px){ uint32_t h=2166136261u; for(int i=0;i<576;i++){ h=(h^(px[i]&255))*16777619u; h=(h^(px[i]>>8))*16777619u; } return h; }
+// shape checksums: [set][frame], set 0 = the shared poop, 1 = Monster Hunter's
+constexpr uint32_t SHAPE[2][2]={{0xde502760u,0xf0e423a7u},{0x27ac9f3du,0x8aee9945u}};
+// pixels to test first when searching: (index << 1) | 1 for see-through, | 0 for drawn
+constexpr uint16_t PROBE[2][2][16]={
+    {{1,42,113,243,334,373,515,596,639,786,811,892,980,1068,1144,1151},
+     {0,7,119,243,334,373,509,596,639,786,811,892,980,1068,1144,1151}},
+    {{1,90,105,223,355,428,479,629,644,790,811,896,986,1068,1144,1151},
+     {1,2,113,229,357,422,483,629,646,792,811,896,986,1068,1144,1151}}};
+constexpr uint16_t KEY=0x07e0;
+uint32_t shape_hash(const uint16_t *px){
+    uint16_t cols[16]; int n=0;
+    for(int i=0;i<576;i++){
+        int j=0; while(j<n && cols[j]!=px[i]) j++;
+        if(j==n){ if(n==16) return 0; cols[n++]=px[i]; }
+    }
+    std::sort(cols,cols+n);
+    uint32_t h=2166136261u;
+    for(int i=0;i<576;i++){ int j=0; while(cols[j]!=px[i]) j++; h=(h^uint32_t(j))*16777619u; }
+    return h;
+}
+bool probe_ok(const uint8_t *p,const uint16_t *pr){
+    for(int t=0;t<16;t++){ uint16_t c; std::memcpy(&c,p+(pr[t]>>1)*2,2); if((c==KEY)!=bool(pr[t]&1)) return false; }
+    return true;
+}
+// copy n bytes of the cartridge image at off, from memory or from the file (streamed blocks); empty blocks read as 0
+bool rom_copy(const Dmc *d,uint32_t off,uint8_t *dst,uint32_t n){
+    while(n){
+        const uint32_t b=off>>16, k=std::min<uint32_t>(n,0x10000u-(off&65535u));
+        if(off+k>SparseRom::first) return false;
+        if(d->rom.blocks[b]) std::memcpy(dst,d->rom.blocks[b]+(off&65535u),k);
+        else if(d->rom.backed[b]){
+            if(!d->rom.file || std::fseek(d->rom.file,long(off),SEEK_SET) || std::fread(dst,1,k,d->rom.file)!=k) return false;
+            d->rom.drop_cache();
+        } else std::memset(dst,0,k);
+        off+=k; dst+=k; n-=k;
+    }
+    return true;
+}
+int which_frame(const uint16_t *px){
+    const uint32_t h=shape_hash(px);
+    for(int s=0;s<2;s++) for(int k=0;k<2;k++) if(h==SHAPE[s][k]) return s*2+k;
+    return -1;
+}
+void poop_find(Dmc *d){
+    d->poop_looked=true; d->poop_n=0;
+    uint16_t px[576];
+    for(const auto &p: poops) if(p.prefix==d->ed->prefix){
+        bool ok=true;
+        for(int k=0;k<2 && ok;k++) ok=rom_copy(d,p.off[k],reinterpret_cast<uint8_t*>(px),1152) && which_frame(px)>=0;
+        if(ok){ d->poop_at[0]=p.off[0]; d->poop_at[1]=p.off[1]; d->poop_n=2; return; }
+    }
+    // not where this edition keeps them (a modded cartridge): search the whole image
+    constexpr uint32_t CH=0x8000u;
+    uint8_t *buf=static_cast<uint8_t*>(std::malloc(CH+1152));
+    if(!buf) return;
+    for(uint32_t base=0;base+1152<=SparseRom::first && d->poop_n<4;base+=CH){
+        const uint32_t n=std::min<uint32_t>(CH+1152,SparseRom::first-base);
+        bool empty=true;
+        for(uint32_t b=base>>16;b<=(base+n-1)>>16;b++) if(d->rom.blocks[b] || d->rom.backed[b]) empty=false;
+        if(empty) continue;
+        if(!rom_copy(d,base,buf,n)) break;
+        for(uint32_t o=0;o+1152<=n && o<CH && d->poop_n<4;o+=2){
+            const uint8_t *p=buf+o;
+            for(int s=0;s<2;s++) for(int k=0;k<2;k++) if(probe_ok(p,PROBE[s][k])){
+                std::memcpy(px,p,1152);
+                if(shape_hash(px)==SHAPE[s][k]){ d->poop_at[d->poop_n++]=base+o; s=2; break; }
+            }
+        }
+    }
+    std::free(buf);
+}
 uint16_t pinkify(uint16_t c){
-    if(c==0x07e0) return c;                            // the see-through key
+    if(c==KEY) return c;                               // the see-through key
     const int r=(c>>11)<<3, g=((c>>5)&63)<<2, b=(c&31)<<3, l=(r*299+g*587+b*114)/1000;
     // brightness -> pink: the shared poop's outline (~22) stays dark, its dark brown body (~35) becomes hot pink
     static const int P[6][4]={{0,60,10,40},{22,110,22,70},{35,232,90,156},{88,255,150,200},{212,255,226,240},{255,255,255,255}};
@@ -639,27 +709,39 @@ uint16_t pinkify(uint16_t c){
     auto mix=[&](int j){ int v=P[k][j]+(P[k+1][j]-P[k][j])*t/256; return v<0?0:v>255?255:v; };
     return uint16_t((mix(1)>>3)<<11 | (mix(2)>>2)<<5 | mix(3)>>3);
 }
+// put a picture's bytes in place: into the block in memory, or over the streamed sectors
+void poop_put(Dmc *d,uint32_t off,const uint16_t *px){
+    const uint8_t *src=reinterpret_cast<const uint8_t*>(px);
+    uint32_t n=1152;
+    while(n){
+        const uint32_t b=off>>16, k=std::min<uint32_t>(n,0x10000u-(off&65535u));
+        if(d->rom.blocks[b]) std::memcpy(const_cast<uint8_t*>(d->rom.blocks[b])+(off&65535u),src,k);
+        else if(d->rom.backed[b] && d->rom.n_over<8) d->rom.over[d->rom.n_over++]={off,k,src};
+        off+=k; src+=k; n-=k;
+    }
+}
 }
 int dmc_pink_poop(Dmc *d,bool on){
-    const PoopAt *pa=nullptr;
-    for(const auto &p: poops) if(p.prefix==d->ed->prefix) pa=&p;
-    if(!pa) return 0;
     if(on==d->poop_pink) return 1;
-    uint16_t *pic[2];
-    for(int k=0;k<2;k++){
-        const uint32_t o=pa->off[k];
-        if(o+1152>SparseRom::first || (o>>16)!=((o+1151)>>16) || !d->rom.blocks[o>>16]) return 0;   // not held in memory (streamed)
-        pic[k]=reinterpret_cast<uint16_t*>(const_cast<uint8_t*>(d->rom.blocks[o>>16])+(o&65535u));
-        if(!on) continue;
-        if(poop_hash(pic[k])!=pa->hash[k]) return 0;   // a patched cartridge: not the pictures we know
+    if(!on){
+        for(int k=0;k<d->poop_n;k++) poop_put(d,d->poop_at[k],d->poop_orig[k]);
+        d->rom.n_over=0; d->rom.drop_cache();
+        d->poop_pink=false;
+        return 1;
     }
-    for(int k=0;k<2;k++){
-        if(on){ std::memcpy(d->poop_orig[k],pic[k],1152); for(int i=0;i<576;i++) pic[k][i]=pinkify(pic[k][i]); }
-        else std::memcpy(pic[k],d->poop_orig[k],1152);
+    if(!d->poop_looked) poop_find(d);
+    if(!d->poop_n) return 0;
+    d->rom.n_over=0;
+    for(int k=0;k<d->poop_n;k++){
+        if(!rom_copy(d,d->poop_at[k],reinterpret_cast<uint8_t*>(d->poop_orig[k]),1152)) return 0;
+        for(int i=0;i<576;i++) d->poop_new[k][i]=pinkify(d->poop_orig[k][i]);
     }
-    d->poop_pink=on;
+    for(int k=0;k<d->poop_n;k++) poop_put(d,d->poop_at[k],d->poop_new[k]);
+    d->rom.drop_cache();
+    d->poop_pink=true;
     return 1;
 }
+int dmc_poop_where(const Dmc *d,uint32_t *at){ for(int k=0;k<d->poop_n;k++) at[k]=d->poop_at[k]; return d->poop_n; }
 DmcMeters dmc_meters(const Dmc *d){
     const auto m=layout(*d->ed);
     auto r=d->g.ram;
