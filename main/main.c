@@ -9571,6 +9571,9 @@ static bool rom_optimised(const char *file)
 static void rom_speed_notice(const char *file)
 {
     if (rom_info(file)->family == 4 || rom_optimised(file)) return;
+#if TL_AUTOTEST
+    ESP_LOGW(TAG, "AUTOTEST: \"not tested\" notice for %s skipped", file); return;   /* (test builds run without keys) */
+#endif
     char key[12]; snprintf(key, sizeof key, "w%08lx", (unsigned long)rs_fnv((const uint8_t *)file, strlen(file)));
     nvs_handle_t nvs; int32_t seen = 0;
     if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) { nvs_get_i32(nvs, key, &seen); nvs_close(nvs); }
@@ -13713,7 +13716,13 @@ static void startup_time_check(void)
         ESP_LOGI(TAG, "Board clock: %04d-%02d-%02d %02d:%02d:%02d", t.year, t.month, t.day, t.hour, t.minute, t.second);
         sys_time_from_rtc();                           /* file dates on the SD card */
         if (!fresh) return;
+#if TL_AUTOTEST
+        save_flag("welcomed", 1); ESP_LOGW(TAG, "AUTOTEST: fresh install, clock kept without asking"); return;   /* (no keys in test builds) */
+#endif
     }
+#if TL_AUTOTEST
+    save_flag("welcomed", 1); ESP_LOGW(TAG, "AUTOTEST: the clock lost its time - not asking (test build)"); return;
+#endif
     ESP_LOGI(TAG, "Asking to set the clock (%s)", ok ? "new install" : "clock lost its time");
     char keep[40];
     const bool restored = !ok && rtc_restored();      /* LCD 1.54: running on from the time it was switched off */
