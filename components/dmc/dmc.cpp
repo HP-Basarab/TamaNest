@@ -531,10 +531,29 @@ int32_t dmc_grow_minutes(const Dmc *d){
     const uint16_t v=p[0x14];
     return (v==0 || v==0xffff) ? -1 : v;
 }
+// (TamaNest 2026-12-30, owner: is the age right after EZGROW?) pet+6 = age (the status page's years), pet+0x15 = the minutes
+// of the current day of life: the cartridge adds one to the age when it passes 1439 (checked on the Mac, Digimon Color V1 and
+// Pendulum Color; it counts from the egg's countdown and keeps counting while the pet sleeps, minute for minute with the
+// evolution timer at +0x14). GROW NOW skips the timer's minutes but one, so the same minutes are added to the life count:
+// the pet is as old as it would have been if that time had really passed.
+static uint32_t grow_life(const Dmc *d,int32_t left){
+    const auto *p=d->g.ram+layout(*d->ed).pet;
+    return (uint32_t)p[0x15]+(uint32_t)(left>1 ? left-1 : 0);
+}
+int32_t dmc_grow_age_after(const Dmc *d){
+    const int32_t v=dmc_grow_minutes(d);
+    if(v<1)return -1;
+    const uint32_t a=d->g.ram[layout(*d->ed).pet+6]+grow_life(d,v)/1440;
+    return a>0xffff ? 0xffff : (int32_t)a;
+}
 bool dmc_grow_now(Dmc *d){
     const int32_t v=dmc_grow_minutes(d);
     if(v<1)return false;
-    d->g.ram[layout(*d->ed).pet+0x14]=1;
+    const int32_t age=dmc_grow_age_after(d);
+    auto *p=d->g.ram+layout(*d->ed).pet;
+    p[0x15]=(uint16_t)(grow_life(d,v)%1440);
+    p[6]=(uint16_t)age;
+    p[0x14]=1;
     return true;
 }
 DmcMeters dmc_meters(const Dmc *d){

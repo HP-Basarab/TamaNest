@@ -1247,14 +1247,20 @@ static bool dc_menu(Dmc *d, const char *save)
         else if (r == D_GROW) {                    /* (2026-12-30: EZGROW - the evolution timer at pet+0x14 to one minute) */
             if (!dc_pause(false)) return false;
             const int32_t left = dmc_grow_minutes(d);
+            const int32_t age = dmc_grow_age_after(d);   /* (2026-12-30: read while the game is paused, like left) */
             dc_set(DC_RUN);
             if (left < 0) { tool_msg(IC_GROW " EZGROW", "YOUR DIGIMON HAS NO EVOLUTION WAITING, OR IT IS ALREADY FULLY GROWN.", NULL); continue; }
             if (left <= 1) { tool_msg(IC_GROW " EZGROW", "YOUR DIGIMON EVOLVES WITHIN A MINUTE.", NULL); continue; }
-            char msg[200];
+            char msg[256];
             if (left >= 1440) snprintf(msg, sizeof msg, "IT WOULD GROW BY ITSELF IN %ld D %ld H. ", (long)(left / 1440), (long)(left / 60 % 24));
             else if (left >= 60) snprintf(msg, sizeof msg, "IT WOULD GROW BY ITSELF IN %ld H %ld MIN. ", (long)(left / 60), (long)(left % 60));
             else snprintf(msg, sizeof msg, "IT WOULD GROW BY ITSELF IN %ld MIN. ", (long)left);
-            { size_t ml = strlen(msg); snprintf(msg + ml, sizeof msg - ml, "%s", "THE GAME CHECKS THE NEEDS FOR THE NEXT FORM AT ONCE: IF THEY ARE NOT MET YET, YOUR DIGIMON STAYS AS IT IS."); }
+            {   /* (2026-12-30) the skipped time is added to its age, as if it had passed */
+                size_t ml = strlen(msg);
+                if (age >= 0) { snprintf(msg + ml, sizeof msg - ml, "IT WILL BE AGE %ld, AS IF THAT TIME HAD PASSED. ", (long)age); ml = strlen(msg); }
+                snprintf(msg + ml, sizeof msg - ml, "%s", age >= 0 ? "IF IT DOES NOT MEET THE NEEDS FOR ITS NEXT FORM YET, IT STAYS AS IT IS."
+                                                                   : "THE GAME CHECKS THE NEEDS FOR THE NEXT FORM AT ONCE: IF THEY ARE NOT MET YET, YOUR DIGIMON STAYS AS IT IS.");
+            }
             tool_msg(IC_GROW " EZGROW", msg, NULL);
             const char *const ask[] = { IC_GROW " GROW NOW", IC_CANCEL " CANCEL" };
             if (run_list(IC_GROW " EZGROW", ask, 2, 1) != 0) continue;
