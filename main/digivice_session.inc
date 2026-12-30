@@ -899,7 +899,7 @@ static void dv_thumbnail(const char *file)
     save_path(tmp,sizeof tmp,file,dvh.nano?".nano.pic":".dv.pic");
     FILE *f=fopen(tmp,"wb");
     if(!f)return;
-    bool ok=fwrite(p,1,8+64*64*2,f)==8+64*64*2;
+    bool ok=sd_rw(f,p,8+64*64*2,true);   /* (TamaNest 2026-12-30: sd_rw - no 8 KB copy request to the SD driver) */
     if(fclose(f) || !ok){remove(tmp);return;}
     if(rename(tmp,path) && (errno!=EEXIST || remove(path) || rename(tmp,path)))remove(tmp);
 }
@@ -1055,6 +1055,7 @@ static void digivice_session(const char *file)
     const char *err=NULL;
     // Reserve the required frame before the core tries its optional caches.
     dvh.mail=heap_caps_malloc(DV_SIDE*DV_SIDE*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    mem_watch_begin(file);                         /* (TamaNest 2026-12-30: MEMORY WATCH + crash reports name the game) */
 #if CONFIG_TAMANEST_BOARD_LCD154
     DV_USB("[DIGIVICE] R78 open %s, LCD154",dv_title(model,ri->rv));
 #else
@@ -1188,6 +1189,14 @@ static void digivice_session(const char *file)
             if(now-low>=15000000)s_low_exit=true;
         } else low=0;
         quit=s_low_exit || s_power_req;
+#if TL_AUTOTEST == 10
+        {   /* (2026-12-30, MEMORY TOUR) the quick menu look at 5 s, then save and quit after 30 s */
+            static int64_t t0; static bool smp;
+            if(!t0){t0=now;smp=false;}
+            if(!smp && now-t0>5000000){smp=true;mem_watch_sample();}
+            if(now-t0>30000000){t0=0;quit=true;}
+        }
+#endif
         // Flash/SD pauses must not split a native turn. Explicit user
         // exits and low battery still park the worker and shut down Wi-Fi.
         // Avoid parking the audio producer in the middle of a cutscene.
@@ -1288,6 +1297,7 @@ static void digivice_session(const char *file)
     pm_hold(s_pm_ui,true);
     if(dvh.wake_dark)bsp_display_brightness_set(s_brightness);
     s_emu_running=false;
+    mem_watch_end();                               /* (TamaNest 2026-12-30) */
     tg_put(&tgz_active,0);
     tg_put(&tgz_music_buffer,0);
     s_audio_mode=CL_AUDIO_ORIGINAL;

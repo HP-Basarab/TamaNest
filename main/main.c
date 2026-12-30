@@ -19858,7 +19858,7 @@ static void memory_tour(void)
 #endif
 #endif
         TourRes *r = &res[n++];
-        snprintf(r->name, sizeof r->name, "%s", files[i]); r->kind = ri->family == 4 ? 'D' : ri->family == 3 ? 'T' : 'C';
+        snprintf(r->name, sizeof r->name, "%s", files[i]); r->kind = ri->family == 4 ? 'D' : ri->family == 6 ? 'V' : ri->family == 3 ? 'T' : 'C';
         ESP_LOGW(TAG, "MEMTOUR %d: %s", n, files[i]);
         s_mw_last.valid = false; s_load_err = NULL;
         s_autotest = true;
@@ -19869,6 +19869,7 @@ static void memory_tour(void)
         const bool hadp = had && copy_file(ps, pb);
 #endif
         if (ri->family == 4) dmc_session(files[i]);
+        else if (ri->family == 6) digivice_session(files[i]);   /* (2026-12-30: game_start runs it and returns false) */
         else if (game_start(files[i])) game_loop();
 #ifdef TL_TOUR_GROW
         if (hadp) { remove(ps); rename(pb, ps); }
