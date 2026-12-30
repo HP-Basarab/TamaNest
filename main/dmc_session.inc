@@ -1244,7 +1244,7 @@ static bool dc_menu(Dmc *d, const char *save)
             dc_set(DC_RUN);
             return false;
         }
-        else if (r == D_GROW) {                    /* (2026-12-30: EZGROW - the evolution timer at pet+0x14 to one minute) */
+        else if (r == D_GROW) {                    /* (2026-12-30: EZGROW - the evolution timer to one minute, the pet aged by the skipped time) */
             if (!dc_pause(false)) return false;
             const int32_t left = dmc_grow_minutes(d);
             const int32_t age = dmc_grow_age_after(d);   /* (2026-12-30: read while the game is paused, like left) */
