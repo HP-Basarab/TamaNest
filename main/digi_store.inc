@@ -119,7 +119,7 @@ static bool db_read(const char *path,void *out,size_t size)
 {
     FILE *f=fopen(path,"rb");
     if(!f)return false;
-    bool ok=fread(out,1,size,f)==size && fgetc(f)==EOF && !ferror(f);
+    bool ok=sd_rw(f,out,size,false) && fgetc(f)==EOF && !ferror(f);   /* (TamaNest 2026-12-30: sd_rw, no 8 KB copy request) */
     return fclose(f)==0 && ok;
 }
 static bool db_compare(FILE *f,const void *data,size_t size)
@@ -145,7 +145,7 @@ static bool db_write(const char *path,const void *data,size_t size)
 {
     FILE *f=fopen(path,"wb");
     if(!f)return false;
-    bool ok=fwrite(data,1,size,f)==size && !fflush(f);
+    bool ok=sd_rw(f,(void *)data,size,true) && !fflush(f);   /* (TamaNest 2026-12-30: sd_rw) */
     if(fclose(f)!=0)ok=false;
     return ok && db_matches(path,data,size);
 }
@@ -244,8 +244,8 @@ static bool db_journal_io(const char *path,bool write,const DbHeader *h,
     if(!f)return false;
     bool ok;
     if(write){
-        ok=fwrite(h,1,sizeof *h,f)==sizeof *h && fwrite(book,1,sizeof *book,f)==sizeof *book &&
-           (!h->size || fwrite(image,1,h->size,f)==h->size) && !fflush(f);
+        ok=fwrite(h,1,sizeof *h,f)==sizeof *h && sd_rw(f,(void *)book,sizeof *book,true) &&
+           (!h->size || sd_rw(f,(void *)image,h->size,true)) && !fflush(f);   /* (TamaNest 2026-12-30: sd_rw) */
     }else{
         ok=db_compare(f,h,sizeof *h) && db_compare(f,book,sizeof *book) &&
            (!h->size || db_compare(f,image,h->size)) && fgetc(f)==EOF && !ferror(f);

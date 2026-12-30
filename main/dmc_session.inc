@@ -1446,10 +1446,31 @@ static void dmc_session(const char *filename)
         } else low = 0;
         bool menu = host.held && !host.combo && now - host.start >= MENU_HOLD_MS*1000LL;
         bool at_quit = false;
-#if TL_AUTOTEST == 6 || TL_AUTOTEST == 10
+#if (TL_AUTOTEST == 6 || TL_AUTOTEST == 10) && !defined(TL_TOUR_GROW)
         { static int64_t t0; static bool smp; if (!t0) { t0 = now; smp = false; }
           if (!smp && now - t0 > 5000000) { smp = true; mem_watch_sample(); }   /* (MEMORY TOUR: the quick menu look) */
           if (now - t0 > 15000000) { t0 = 0; at_quit = true; } }   /* (switching test: leave after 15 s, like C tap + hold) */
+#endif
+#if TL_AUTOTEST == 10 && defined(TL_TOUR_GROW)
+        {   /* (2026-12-30, developer: EZGROW on the board) at 5 s the evolution timer goes to one minute as the quick menu's
+             * GROW NOW does; the timer is logged every 15 s for 2.5 minutes (the tour puts the save back afterwards) */
+            static int64_t t0, tl; static bool grown;
+            if (!t0) { t0 = tl = now; grown = false; }
+            if (!grown && now - t0 > 5000000) {
+                grown = true;
+                if (dc_pause(false)) {
+                    const int32_t left = dmc_grow_minutes(d);
+                    const bool ok = left > 1 && dmc_grow_now(d);
+                    dc_set(DC_RUN);
+                    ESP_LOGW(TAG, "GROWTEST %s: %ld minutes left -> %s", filename, (long)left, ok ? "GROW NOW" : left <= 1 ? "nothing to do" : "nothing changed");
+                } else ESP_LOGW(TAG, "GROWTEST %s: could not pause the game", filename);
+            }
+            if (grown && now - tl >= 15000000) {
+                tl = now;
+                if (dc_pause(false)) { const int32_t left = dmc_grow_minutes(d); dc_set(DC_RUN); ESP_LOGW(TAG, "GROWTEST %s: %lld s, timer %ld", filename, (long long)((now - t0) / 1000000), (long)left); }
+            }
+            if (now - t0 > 150000000) { t0 = 0; at_quit = true; }
+        }
 #endif
         const bool quit_hold = (menu && host.second) || at_quit;   /* (owner 2026-12-22) C tap, then C held = save and quit, as the other games */
         if (menu && !quit_hold) {                  /* (owner 2026-12-22) the quick menu does not pause the game, as the other games */

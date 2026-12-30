@@ -15592,6 +15592,24 @@ static size_t dma_piece(size_t want, size_t min)   /* a buffer size (multiple of
     while (want >= min && want + 2048 > big) want /= 2;
     return want >= min ? want : 0;
 }
+/* (2026-12-30) a big read or write between the SD card and PSRAM through a small internal DMA buffer (see dma_piece): the
+ * SD driver would otherwise ask for an 8 KB internal copy buffer that is often not free in games. Same result as fread /
+ * fwrite of the whole block; none of our own buffer free = a plain fread / fwrite. */
+static bool sd_rw(FILE *f, void *p, size_t n, bool wr)
+{
+    const size_t cap = dma_piece(4096, 512);
+    uint8_t *buf = cap ? heap_caps_malloc(cap, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) : NULL;
+    if (!buf) return wr ? fwrite(p, 1, n, f) == n : fread(p, 1, n, f) == n;
+    uint8_t *q = p; bool ok = true;              /* (the file may have been used already: its stdio buffering is left as it is) */
+    while (ok && n) {
+        const size_t k = n < cap ? n : cap;
+        if (wr) { memcpy(buf, q, k); ok = fwrite(buf, 1, k, f) == k; }
+        else { ok = fread(buf, 1, k, f) == k; if (ok) memcpy(q, buf, k); }
+        q += k; n -= k;
+    }
+    heap_caps_free(buf);
+    return ok;
+}
 static bool gif_spool_put(FILE *f, uint8_t *buf, size_t cap, size_t *fill, const void *src, size_t n)
 {
     const uint8_t *p = src;
@@ -18687,6 +18705,46 @@ static void ui_task(void *arg)
         }
         ESP_LOGW(TAG, "GIFTEST end");
     }
+#elif TL_AUTOTEST == 16
+    {   /* (2026-12-30) SD <-> PSRAM self-test: internal RAM is filled until its largest block is ~7 KB (as in games), then
+         * the Digimon Bank's own writer/reader (db_write / db_read, now through sd_rw) and plain fwrite/fread move PSRAM
+         * buffers of the Bank's sizes; every byte is compared and failed memory requests are counted for each. Test files
+         * in SD:/logs/sdrwtest*, removed at the end. Build: idf.py -B build-sdrw -DTAMANEST_DEV=1 -DTAMANEST_AUTOTEST=16 */
+        static void *hold[64]; int nh = 0;
+        while (nh < 64 && heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) > 7 * 1024) {
+            const size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+            hold[nh] = heap_caps_malloc(big > 8192 ? big - 4096 : 1024, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+            if (!hold[nh]) break;
+            nh++;
+        }
+        ESP_LOGW(TAG, "SDRWTEST: internal free %u, largest %u (%d blocks held)", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL), nh);
+        static const size_t SZ[] = { 168, 4096, 6000, 23696, 23696 + 168 + 9000, 65536 + 300 };
+        int fails = 0;
+        mkdir("/sdcard/logs", 0777);
+        for (int i = 0; i < (int)(sizeof SZ / sizeof SZ[0]); i++) {
+            const size_t n = SZ[i];
+            uint8_t *a = heap_caps_malloc(n, MALLOC_CAP_SPIRAM), *b = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+            if (!a || !b) { ESP_LOGE(TAG, "SDRWTEST: no PSRAM"); fails++; heap_caps_free(a); heap_caps_free(b); break; }
+            for (size_t k = 0; k < n; k++) a[k] = (uint8_t)(k * 31 + i * 7 + (k >> 9));
+            uint32_t af0 = s_af_n;
+            bool w = db_write("/sdcard/logs/sdrwtest.bin", a, n);
+            memset(b, 0, n);
+            bool r = db_read("/sdcard/logs/sdrwtest.bin", b, n);
+            const bool same = w && r && !memcmp(a, b, n);
+            const uint32_t af_new = s_af_n - af0;
+            af0 = s_af_n;
+            FILE *f = fopen("/sdcard/logs/sdrwtest2.bin", "wb"); bool w2 = f && fwrite(a, 1, n, f) == n; if (f) fclose(f);
+            const uint32_t af_old = s_af_n - af0;
+            ESP_LOGW(TAG, "SDRWTEST %u bytes: Bank writer+reader %s, %lu failed requests | plain fwrite %s, %lu failed requests",
+                     (unsigned)n, same ? "ok" : "WRONG", (unsigned long)af_new, w2 ? "ok" : "failed", (unsigned long)af_old);
+            if (!same || af_new) fails++;
+            heap_caps_free(a); heap_caps_free(b);
+        }
+        remove("/sdcard/logs/sdrwtest.bin"); remove("/sdcard/logs/sdrwtest2.bin");
+        for (int i = 0; i < nh; i++) heap_caps_free(hold[i]);
+        ESP_LOGW(TAG, "SDRWTEST end: %s", fails ? "FAILED" : "all ok");
+    }
 #elif TL_AUTOTEST == 13
     ESP_LOGW(TAG, "NESTMANAGER TEST: opening NESTMANAGER");   /* (2026-12-29: test the page from a computer, no keys) */
     wifi_transfer_mode();
@@ -19795,14 +19853,27 @@ static void memory_tour(void)
 #endif
 #ifdef TL_TOUR_FAM
         if (ri->family != TL_TOUR_FAM || n >= 3) continue;   /* (developer: only up to 3 games of one family, no classics) */
+#ifdef TL_TOUR_NAME
+        if (!strstr(files[i], TL_TOUR_NAME)) continue;   /* (developer: only games whose file name has this in it) */
+#endif
 #endif
         TourRes *r = &res[n++];
         snprintf(r->name, sizeof r->name, "%s", files[i]); r->kind = ri->family == 4 ? 'D' : ri->family == 3 ? 'T' : 'C';
         ESP_LOGW(TAG, "MEMTOUR %d: %s", n, files[i]);
         s_mw_last.valid = false; s_load_err = NULL;
         s_autotest = true;
+#ifdef TL_TOUR_GROW
+        char gs[160], gb[176]; save_path(gs, sizeof gs, files[i], ".sav"); snprintf(gb, sizeof gb, "%s.growtest", gs);
+        const bool had = ri->family == 4 && copy_file(gs, gb);   /* (EZGROW test: the pet is put back as it was) */
+        char ps[160], pb[176]; save_path(ps, sizeof ps, files[i], ".pet"); snprintf(pb, sizeof pb, "%s.growtest", ps);
+        const bool hadp = had && copy_file(ps, pb);
+#endif
         if (ri->family == 4) dmc_session(files[i]);
         else if (game_start(files[i])) game_loop();
+#ifdef TL_TOUR_GROW
+        if (hadp) { remove(ps); rename(pb, ps); }
+        if (had) { remove(gs); const bool back = rename(gb, gs) == 0; ESP_LOGW(TAG, "GROWTEST %s: save put back as it was: %s", files[i], back ? "yes" : "NO"); }
+#endif
         else ESP_LOGE(TAG, "MEMTOUR %s did not start: %s", files[i], s_load_err ? s_load_err : "?");
         s_autotest = false;
         for (int w = 0; w < 300 && s_gif_busy; w++) vTaskDelay(pdMS_TO_TICKS(100));
