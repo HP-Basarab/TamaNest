@@ -5,6 +5,7 @@
 #if !CONFIG_TAMANEST_BOARD_LCD154
 #include "bsp/esp-bsp.h"
 #include "driver/i2c_master.h"
+#include "esp_log.h"
 
 #define AXP_ADDR        0x34
 #define REG_STATUS1     0x00   /* bit 3: battery present */
@@ -43,6 +44,10 @@ bool battery_read(int *pct, bool *charging)
         set_bit(REG_ADC_CTRL, 0);
         set_bit(REG_GAUGE_CTRL, 3);
         s_setup = true;
+        uint8_t r22 = 0, r27 = 0;     /* PWR key: 0x22 bit 1 = long press switches off; 0x27 bits 3..2 = how long (4/6/8/10 s) */
+        if (rd(0x22, &r22) && rd(0x27, &r27))
+            ESP_LOGI("TamaNest", "Power chip: PWR key long press %s after %d s (0x22=%02x 0x27=%02x)",
+                     (r22 & 2) ? ((r22 & 1) ? "restarts" : "switches off") : "does nothing", 4 + 2 * ((r27 >> 2) & 3), r22, r27);
     }
     uint8_t s1, s2, p;
     if (!rd(REG_STATUS1, &s1) || !rd(REG_STATUS2, &s2) || !rd(REG_BAT_PERCENT, &p)) return false;
