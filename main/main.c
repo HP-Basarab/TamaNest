@@ -13990,10 +13990,19 @@ static int mistakes_edit(int v0, int vmax, const char *note)   /* returns the ne
         int64_t now = esp_timer_get_time();
         if (down & 4) break;
         int step = 0;
+        /* holding speeds up (steps of 5 after 1.2 s): on the 2.16 B is the power key, which the power chip switches the board
+         * off with after a few seconds of holding, so the top must be reachable in a short hold */
         if (down & 3) { held = down & 3; held_t = now; last_rep = now; step = (down & 1) ? -1 : 1; }
-        else if (held && (s_keys & held) && now - held_t > 400000 && now - last_rep > 120000) { last_rep = now; step = (held & 1) ? -1 : 1; }
+        else if (held && (s_keys & held) && now - held_t > 400000 && now - last_rep > 80000) {
+            last_rep = now; step = (now - held_t > 1200000 ? 5 : 1) * ((held & 1) ? -1 : 1);
+        }
         else if (held && !(s_keys & held)) held = 0;
-        if (step && v + step >= 0 && v + step <= vmax) { v += step; redraw = true; }
+        if (step) {
+            int nv = v + step;
+            if (nv < 0) nv = 0;
+            if (nv > vmax) nv = vmax;
+            if (nv != v) { v = nv; redraw = true; }
+        }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     if (v != v0) ESP_LOGI(TAG, "EZMISTAKE: care mistakes %d -> %d", v0, v);
