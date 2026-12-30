@@ -537,6 +537,9 @@ void bsp_display_menu_band(bool keep)
          * (sent in pieces); none at all: the driver works as before */
         for (int rows = 16; rows >= 4 && !s_band; rows /= 2) {
             const size_t n = (size_t)BSP_LCD_H_RES * rows * 2;
+            /* (TamaNest 2026-12-31) only ask when such a block is there: a refused request is logged and reported as a
+             * memory problem (memory watch), and here it is just the planned step down to a smaller band */
+            if (heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) < n + 16) continue;
             s_band = heap_caps_aligned_alloc(4, n, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
             s_band_n = s_band ? n : 0;
         }

@@ -131,6 +131,10 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
   Pendulum Color (`components/dmc`, `main/dmc_*.h`, `main/dmc_session.inc`, `main/colour_window.h`), and the ESP-NOW
   links between two nests for the M!X, Meets/On and Digimon Color (`main/mix_now.c`, `main/mix_air.c`,
   `main/t18_nest_link.c`, `main/wg_panel.c` and the Meets/On core's link and gift support).
+  Their R71-R78 work: the Digimon contact link for Digimon Color and Pendulum Color battles (R78: `main/dmc_link.h`,
+  `main/mix_now.c`, `main/mix_air.c`, `main/t18_nest_stream.h`), and the Digivice Color Evolution emulator (D-3,
+  D-Ark, Digivice 25th; `components/dmc/digivice*`, `main/digivice_*`, `main/tamagezi_audio.inc`; GNU GPL version 3 or
+  later, using the unSP CPU code above). The Digivice is in the source but not switched on in release builds yet.
 
 ## Fonts
 

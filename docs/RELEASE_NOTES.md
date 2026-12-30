@@ -1,3 +1,42 @@
+# TamaNest 1.21.0
+
+## Thank you, Rurounik
+
+The new Digimon Color / Pendulum Color battle link in this update is Rurounik's work. Thank you!
+
+## New
+
+- **EZMISTAKE** (quick menu > EZTOOLS): raise or lower your pet's care mistakes. Works on the colour Tamagotchis,
+  Meets/On/Some, the M!X, Digimon Color and Pendulum Color. On most of them the count is for the current growth
+  stage.
+- **Digimon Color / Pendulum Color EZTOOLS** (quick menu > EZTOOLS):
+  - **EZCARE:** fills hunger and strength, cancels a call that is already counting down, and cures sickness the way
+    the game's own medicine does.
+  - **EZMISTAKE:** see above.
+  - **EZGROW:** your Digimon grows to its next stage now and is as old as if that time had passed. A Digimon that
+    does not meet the needs of its next form yet stays as it is.
+- **Digimon Color / Pendulum Color MISTAKES:** quick menu > SHELL > STATUS BARS > MISTAKES shows the care mistakes
+  under the picture, like the Tamagotchis.
+- **PINK POOP** (Digimon Color / Pendulum Color, quick menu > GAME): pink poop, like the TV show. Kept for each game.
+
+## Better
+
+- **Digimon Color / Pendulum Color battles** between two TamaNests use a new link. Both devices need TamaNest
+  1.21.0 to battle.
+- **RECORD GIF** writes the clip to the SD card while recording, so it needs much less memory and now also records
+  in most big games that run from memory, on the LCD 1.54 too.
+
+## Fixes
+
+- **LCD 2.16:** holding B (the middle key) for 4 seconds switched the device off, for example while changing a value
+  in a menu. It now takes 10 seconds, so a frozen device can still be switched off by holding the middle key longer.
+- **Digimon Color / Pendulum Color** no longer note a memory problem in `logs/memory.txt` every time they save.
+
+## Known issues
+
+- **RECORD GIF** still says there is not enough memory when a big game running from memory leaves very little free
+  (for example some M!X editions). Pin the game in SETTINGS > ROMS > FAST LOAD and it will record.
+
 # TamaNest 1.20.0
 
 ## Thank you, Rurounik
