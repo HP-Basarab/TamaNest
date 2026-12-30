@@ -11086,6 +11086,9 @@ static void brightness_load_apply(void)
     if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) {
         int32_t v;
         if (nvs_get_i32(nvs, "bright", &v) == ESP_OK && v >= 5 && v <= 100) s_brightness = (int)v;
+#ifdef TL_SET_BRIGHT
+        if (s_brightness != TL_SET_BRIGHT) { s_brightness = TL_SET_BRIGHT; save_flag("bright", s_brightness); ESP_LOGW(TAG, "Test build: brightness set to %d%%", s_brightness); }
+#endif
         if (nvs_get_i32(nvs, "sound", &v) == ESP_OK && v >= 0 && v <= 100) s_sound = (int)v;
         if (nvs_get_i32(nvs, "colour", &v) == ESP_OK && v >= 50 && v <= SAT_MAX) s_colour = (int)v;
         const bool had_look = nvs_get_i32(nvs, "lcdlook", &v) == ESP_OK;
@@ -15462,8 +15465,13 @@ static bool shot_save(char *name, size_t n)
     enum { OFF = 512 };
     int rows = 8;                                  /* output rows per piece: 8 = two game rows (12 KB) */
     uint8_t *buf = NULL;
-    while (rows >= 1 && !(buf = heap_caps_malloc(ROW * rows, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL))) rows /= 2;
-    if (!buf) { rows = 1; buf = malloc(ROW); }
+    {   /* (2026-12-30) the size is picked from the largest free block, so no request fails (failed requests are logged
+         * and reported by the memory watch) */
+        const size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        while (rows >= 1 && ROW * rows + 2048 > big) rows /= 2;
+        if (rows >= 1) buf = heap_caps_malloc(ROW * rows, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    }
+    if (!buf) { rows = 1; buf = heap_caps_malloc(ROW, MALLOC_CAP_SPIRAM); }
     const int64_t t0 = esp_timer_get_time();
     FILE *f = buf ? fopen(tmp, "wb") : NULL;
     if (f) setvbuf(f, NULL, _IONBF, 0);            /* (no stdio copy in between) */
@@ -15551,10 +15559,36 @@ static void gif_free(void)
     heap_caps_free(s_gif_last); s_gif_last = NULL;
     s_gif_n = 0; s_gif_spooled = 0; s_gif_used = 0;
 }
+/* (2026-12-30, GIF self-test on the 2.16: in games the SD driver asked ~20 times per clip for an 8 KB internal copy buffer
+ * and could not get one - every failed request was logged and counted by the memory watch, and the first one in a game
+ * wrote a problem report) the frames are collected in a small internal DMA buffer of our own and go to the card in whole
+ * buffers: every write then starts on a 512-byte block and comes from DMA memory, so the driver needs no copy of its own.
+ * The buffer size follows the largest free internal block (never more than 2 KB, leaving 2 KB over); none = as before. */
+static size_t dma_piece(size_t want, size_t min)   /* a buffer size (multiple of 512) that fits without a failed request */
+{
+    const size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    while (want >= min && want + 2048 > big) want /= 2;
+    return want >= min ? want : 0;
+}
+static bool gif_spool_put(FILE *f, uint8_t *buf, size_t cap, size_t *fill, const void *src, size_t n)
+{
+    const uint8_t *p = src;
+    if (!buf) return fwrite(p, 1, n, f) == n;
+    while (n) {
+        size_t k = cap - *fill; if (k > n) k = n;
+        memcpy(buf + *fill, p, k); *fill += k; p += k; n -= k;
+        if (*fill == cap) { if (fwrite(buf, 1, cap, f) != cap) return false; *fill = 0; }
+    }
+    return true;
+}
 static void gif_spool_task(void *arg)              /* writes the queued frames to GIF_SPOOL, in order */
 {
     FILE *f = fopen(GIF_SPOOL, "wb");
     if (!f) s_gif_spool_err = true;
+    const size_t cap = dma_piece(2048, 512);
+    uint8_t *buf = cap ? heap_caps_malloc(cap, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) : NULL;
+    size_t fill = 0;
+    if (f && buf) setvbuf(f, NULL, _IONBF, 0);     /* (no stdio copy in between) */
     while (1) {
         const int k = s_gif_spooled;
         GifFr *fr = k < s_gif_n ? __atomic_exchange_n(&s_gif_fr[k], NULL, __ATOMIC_ACQ_REL) : NULL;   /* (taken: only this task frees it) */
@@ -15567,11 +15601,13 @@ static void gif_spool_task(void *arg)              /* writes the queued frames t
             continue;
         }
         const size_t sz = sizeof(GifFr) + (size_t)fr->w * fr->h * 2;
-        if (f && !s_gif_spool_err && fwrite(fr, 1, sz, f) != sz) s_gif_spool_err = true;
+        if (f && !s_gif_spool_err && !gif_spool_put(f, buf, cap, &fill, fr, sz)) s_gif_spool_err = true;
         heap_caps_free(fr);
         __atomic_sub_fetch(&s_gif_used, sz + 64, __ATOMIC_RELEASE);
         s_gif_spooled = k + 1;
     }
+    if (f && buf && fill && !s_gif_spool_err && fwrite(buf, 1, fill, f) != fill) s_gif_spool_err = true;
+    heap_caps_free(buf);
     if (f && fclose(f) != 0) s_gif_spool_err = true;
     s_gif_spool_on = false;
     vTaskDeleteWithCaps(NULL);

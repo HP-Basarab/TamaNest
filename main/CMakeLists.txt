@@ -65,6 +65,9 @@ target_compile_options(
 if(TAMANEST_AUTOTEST)   # 2026-12-03: starts roms/on_magic_en.bin by itself, presses C every 1.5 s (with and without screen updates), no save
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_AUTOTEST=${TAMANEST_AUTOTEST})
 endif()
+if(TAMANEST_BRIGHT)   # 2026-12-30: test boards - sets BRIGHTNESS to this value (5..100) once at start-up and saves it
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_SET_BRIGHT=${TAMANEST_BRIGHT})
+endif()
 if(TAMANEST_TOURQUICK)   # 2026-12-29: memory tour (AUTOTEST 10) with only one Meets/On game + CHECK ONLINE
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_TOUR_QUICK=1)
 endif()
