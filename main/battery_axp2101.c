@@ -45,6 +45,12 @@ bool battery_read(int *pct, bool *charging)
         set_bit(REG_GAUGE_CTRL, 3);
         s_setup = true;
         uint8_t r22 = 0, r27 = 0;     /* PWR key: 0x22 bit 1 = long press switches off; 0x27 bits 3..2 = how long (4/6/8/10 s) */
+        /* 2026-12-31 (owner): 10 s instead of the chip's 4 s, so holding B (the PWR key) in a game or an editor does not
+         * switch the board off; a frozen board can still be switched off by holding it longer */
+        if (rd(0x27, &r27) && (r27 & 0x0C) != 0x0C) {
+            uint8_t b[2] = { 0x27, (uint8_t)(r27 | 0x0C) };
+            i2c_master_transmit(s_dev, b, 2, 100);
+        }
         if (rd(0x22, &r22) && rd(0x27, &r27))
             ESP_LOGI("TamaNest", "Power chip: PWR key long press %s after %d s (0x22=%02x 0x27=%02x)",
                      (r22 & 2) ? ((r22 & 1) ? "restarts" : "switches off") : "does nothing", 4 + 2 * ((r27 >> 2) & 3), r22, r27);

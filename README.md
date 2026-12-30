@@ -283,7 +283,7 @@ example the Digimon can have their buttons on the side and the Tamagotchis at th
 
 TamaNest cannot permanently damage your device: the ESP32-S3's built-in installer mode is always available.
 
-- **Frozen?** AMOLED 2.16: hold the middle key (PWR) for a few seconds to switch off, then press/hold it to switch on.
+- **Frozen?** AMOLED 2.16: hold the middle key (PWR) for about 10 seconds to switch off, then press/hold it to switch on.
   LCD 1.54: hold the middle key for 5 seconds and let go; if nothing happens, unplug the USB cable and the battery for
   a moment, then switch on with the middle key.
 - **Will not start / reinstall:** hold the **BOOT key** (left key when the buttons are on top) while plugging the device into a computer (or Android
