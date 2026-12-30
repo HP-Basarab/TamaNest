@@ -356,6 +356,7 @@ static void dc_worker(void *unused)
             DmcMeters meter=dmc_meters(d);
             unsigned levels=meter.valid ? 0x100u | meter.food | ((unsigned)meter.strength<<4) : 0;
             __atomic_store_n(&dc_stats,levels,__ATOMIC_RELEASE);
+            s_dc_cm=meter.valid ? (int)dmc_mistakes(d) : -1;   /* (2026-12-31: MISTAKES under the picture, as the Tamagotchis) */
             xSemaphoreTake(s_ready_mtx, portMAX_DELAY);
             if (on) {
                 const uint16_t *src = dmc_screen(d);
@@ -695,9 +696,20 @@ static uint16_t dc_blue(uint16_t c)
     const int R = lo + hi / 5, G = lo + hi * 7 / 10, B = lo + hi;
     return (uint16_t)(((R > 31 ? 31 : R) << 11) | ((G > 31 ? 31 : G) * 2 << 5) | (B > 31 ? 31 : B));
 }
+static bool dc_sb_on;                            /* (the screenshot bar is open; more below) */
+static bool dc_cm_force;                         /* (the border was drawn again: draw MISTAKES again too) */
 static void dc_bars(void)
 {
     if(!s_bars_on || dc_zoom==5)return;
+    {   /* MISTAKES (2026-12-31, owner: as the Tamagotchis): the care mistakes of this growth stage under the picture;
+         * hidden while the screenshot bar sits there, drawn again when it closes */
+        static int drawn=-2; static bool sb;
+        const int cm=s_mistakes_on ? s_dc_cm : -1;
+        if(cm!=drawn || dc_cm_force || sb!=dc_sb_on){
+            if(!dc_sb_on){ s_bar_cm=cm; mistakes_draw(true); }
+            drawn=cm; sb=dc_sb_on; dc_cm_force=false;
+        }
+    }
     unsigned v=__atomic_load_n(&dc_stats,__ATOMIC_ACQUIRE);
     if(v==dc_drawn_stats)return;
 
@@ -828,6 +840,7 @@ static void dc_border(void)
         bezel_rect(hi,lo,SCR_W,hi);
     }
     dc_drawn_stats=0;
+    dc_cm_force=true;
     dc_bars();
     if(clock_shown() || s_shot_show)game_clock_draw();
     battery_draw();
@@ -1410,6 +1423,7 @@ static void dmc_session(const char *filename)
     s_shot_at=0;s_shot_show=0;
     dc_sb_on=false;s_shotbar_state=0;dc_sb_until=0;
     __atomic_store_n(&dc_stats,0,__ATOMIC_RELEASE);
+    s_dc_cm=-1;
     s_shell_rom_col=pen?0x9e57:0x96bd;
     shell_load(filename);
     if (s_pink_poop && dmc_pink_poop(d, true)) ESP_LOGI(TAG, "[DMC] pink poop");   /* (2026-12-30: before the worker runs) */

@@ -154,6 +154,10 @@ static volatile bool s_autotest, s_autotest_noscreen;   /* (TL_AUTOTEST) */
 #ifndef TL_DEVLOG               /* developer builds: idf.py -DTAMANEST_DEV=1 (main/CMakeLists.txt) */
 #define TL_DEVLOG 0    /* 1 = developer logs: battery diary + power locks + games' flash saves on the SD card (printed at start-up), press traces */
 #endif
+#ifndef TL_DIGIVICE            /* 2026-12-31 (owner): Digivice games are listed only in developer builds until they are understood
+                                * (idf.py -DTAMANEST_DIGIVICE=1 / 0 overrides); release builds leave the files out of the lists */
+#define TL_DIGIVICE TL_DEVLOG
+#endif
 #define PROF_REPORT_S 10
 #define BENCH_CYCLES 5000000ULL
 #define BENCH_HLE_MODE 1      /* compositor HLE during the benchmark: 0 off, 1 replace, 2 verify */
@@ -349,6 +353,7 @@ static uint32_t s_pet_shift;                       /* Hexagontchi: its pet block
                                                     * later than Plus Color's (0x84124 / 0x8416f) - from its save and date code */
 static volatile int s_bar_hunger = -1, s_bar_happy = -1, s_bar_loc = -1;
 static volatile int s_bar_cm = -1;                 /* care mistakes now (-1 = not known) */
+static volatile int s_dc_cm = -1;                  /* (2026-12-31) Digimon Color / Pendulum Color: care mistakes, written by its worker */
 static bool s_mistakes_on;                         /* SHELL > STATUS BARS > MISTAKES (2026-12-26, Discord; default off; NVS settings/mistakes) */
 static bool s_petline_on;                          /* SHELL > STATUS BARS > NAME & AGE (2026-12-26, owner; SIZE SMALL only; default off; NVS settings/petline) */
 static volatile int s_bar_game;                    /* status bars for: 0 none, 1 Plus Color, 2 P's, 3 iD L, 4 4U/4U+, 5 Meets/On */
@@ -2058,7 +2063,7 @@ static void mistakes_draw(bool here)               /* display task */
     shown = show;
     char t[16] = "";
     if (show) snprintf(t, sizeof t, IC_MISTAKE " %d", s_bar_cm > 99 ? 99 : s_bar_cm);   /* (2026-12-28, Discord: the squiggle, not the word) */
-    if (s_size_q == 8) border_text((SCR_W - MIST_VW * 2) / 2, s_ax + s_area + 8, 40, MIST_VW, 2, t, 2);   /* (SMALL: then name, then AGE/GEN below it) */
+    if (small_lay()) border_text((SCR_W - MIST_VW * 2) / 2, lay_ax() + lay_area() + 8, 40, MIST_VW, 2, t, 2);   /* (SMALL: then name, then AGE/GEN below it; Digimon 3X too) */
     else border_text((SCR_W - MIST_VW * 3) / 2, SCR_H - GCLK_Y - GCLK_VH * 3, 40, MIST_VW, 3, t, 2);   /* (vlcd rows 40..47: 16..23 met the battery's 10..17) */
 }
 /* SMALL (2026-12-26, owner's layout): the pet's name bottom left, AGE a - GEN g bottom right, 2x, with the status bars */
@@ -10453,6 +10458,18 @@ static void scan_roms(void)
     s_rom_count = 0;
     scan_dir();
     if (s_rom_count >= MAX_ROMS) ESP_LOGW(TAG, "Game list full: only the first %d ROMs found are listed", MAX_ROMS);
+#if !TL_DIGIVICE
+    {   /* (2026-12-31) Digivice games are not in this release: their files are left out of the lists */
+        int k = 0, hid = 0;
+        for (int i = 0; i < s_rom_count; i++) {
+            if (rom_info(s_rom_file[i])->m == M_DIGIVICE) { hid++; continue; }
+            if (k != i) { memcpy(s_rom_file[k], s_rom_file[i], sizeof s_rom_file[0]); s_rom_dir[k] = s_rom_dir[i]; s_rom_real[k] = s_rom_real[i]; }
+            k++;
+        }
+        s_rom_count = k;
+        if (hid) ESP_LOGI(TAG, "%d Digivice file(s) not listed (not in this version)", hid);
+    }
+#endif
     for (int i = 0; i < s_rom_count; i++) rom_display_name(s_rom_file[i], s_rom_name[i], sizeof s_rom_name[0]);
     {   /* stored ROMs whose files are gone free their space (2026-11-22) */
         static EXT_RAM_BSS_ATTR uint32_t ids[MAX_ROMS];
@@ -16501,6 +16518,7 @@ static void border_menu(void)
         if (s_bars_on && !s_cls && s_food.n) { items[n] = fi; id[n++] = 6; }   /* (only when the game's icons were found) */
         if (s_bars_on && !s_cls) { PetNow pn_; if (pet_now(&pn_) && pn_.cm >= 0) { items[n] = mi; id[n++] = 10; } }   /* (games whose count is known) */
         if (s_bars_on && s_cls && s_bar_game == 6) { items[n] = mi; id[n++] = 10; }   /* (classics with hearts: P1 family) */
+        if (s_bars_on && s_dmc_active && s_dc_cm >= 0) { items[n] = mi; id[n++] = 10; }   /* (2026-12-31: Digimon Color / Pendulum Color) */
         if (s_bars_on && !s_cls && s_size_q == 8) { items[n] = pl; id[n++] = 11; }   /* (only drawn at SIZE SMALL) */
         items[n] = gc; id[n++] = 2; items[n] = bt; id[n++] = 3;
         s_title_right = "THIS GAME";              /* (2026-12-28: everything in SHELL is kept per game since 2026-12-27) */
