@@ -3913,11 +3913,13 @@ static void power_off_now(void)
  * numbers (160x160) and the full-resolution title band (ov_pixel), as hex lines. The Mac draws the PNG with the
  * base palette and LCD grid (tools/readme_shots). */
 int64_t s_mshot_t;
+static bool s_mshot_rearm;
 static void menushot_poll(void)
 {
     static int64_t key_t; static uint8_t kseen = 0xFF; static bool armed = true;
     const int64_t now = esp_timer_get_time();
     if (s_keys != kseen) { kseen = s_keys; key_t = now; armed = true; }   /* (the menu may animate: wait for the keys) */
+    if (s_mshot_rearm) { s_mshot_rearm = false; key_t = now - 3000000; armed = true; }   /* (a self-test: print the next screen) */
     if (!armed || !s_mshot_t || now - key_t < 3000000 || now - s_mshot_t > 2000000) return;
     armed = false;
     static int n;
@@ -19405,6 +19407,26 @@ static void ui_task(void *arg)
     selftest();
 #elif TL_AUTOTEST == 19
     { extern void net_leftover_test(void); net_leftover_test(); }
+#elif TL_AUTOTEST == 20
+    {   /* (2027-01-01) the ONLINE screens one after another, 5 s each (with -DTAMANEST_MENUSHOT=1 each is printed) */
+        s_vlcd_direct = true;
+#if TL_MENUSHOT
+#define ST_HOLD() do { for (int q = 0; q < 10; q++) { s_mshot_t = esp_timer_get_time(); if (q == 1) s_mshot_rearm = true; keys_poll(); vTaskDelay(pdMS_TO_TICKS(500)); } } while (0)
+#else
+#define ST_HOLD() vTaskDelay(pdMS_TO_TICKS(5000))
+#endif
+        static const char *const items[2] = { IC_PLUS " HOST: MAKE A ROOM", IC_KEYB " JOIN: TYPE A CODE" };
+        draw_list(IC_WIFI " DIGIMON ONLINE", items, 2, 0, 0); vlcd_present(); ST_HOLD();
+        { const int d[6] = { 1, 0, 6, 5, 0, 0 }; dc_net_code_draw(IC_WIFI " DIGIMON ONLINE", d, 3); ST_HOLD();
+          dc_net_code_draw(IC_WIFI " DIGIMON ONLINE", d, 6); ST_HOLD(); }
+        dc_net_card("ONLINE", "WI-FI", "CONNECTING"); ST_HOLD();
+        dc_net_card("ROOM CODE", "106594", "WAITING   C BACK"); ST_HOLD();
+        dc_net_card("CONNECTED", "B START", "C  CANCEL"); ST_HOLD();
+        dc_net_card("ONLINE", "BATTLE", "SYNCING"); ST_HOLD();
+        dc_net_card("ONLINE   C BACK", "ERROR", "ROOM NOT FOUND"); ST_HOLD();
+        s_vlcd_direct = false;
+        ESP_LOGW(TAG, "SCREENTEST end");
+    }
 #elif TL_AUTOTEST == 14
     {   /* (2026-12-29) classic CUSTOM COLOURS: a few classics (Umino first), the palette changed as from the quick menu */
         const int n = cls_scan_cached(true);

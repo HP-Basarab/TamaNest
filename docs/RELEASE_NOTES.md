@@ -1,3 +1,26 @@
+# TamaNest 1.23.0 (in progress)
+
+## Thank you, Rurounik
+
+Online play in this update is Rurounik's work. Thank you!
+
+## New
+
+- **Online battles for Digimon Color and Pendulum Color:** battle a friend anywhere in the world over Wi-Fi. At
+  BATTLE > CONNECT, tap the screen (or hold A for a second) and choose HOST to get a six-digit room code. Your friend
+  chooses JOIN and types the code, then you both press B. Each TamaNest runs its own game; only the data the game would
+  send to the other toy travels. If the connection drops before the end, your game goes back to where it was before the
+  battle.
+- **Online play and your data:** online play goes through TamaNest's own relay server, hosted on Cloudflare. It passes the
+  game's link data on and stores nothing: no ROMs, saves, Wi-Fi passwords or pictures are sent. Both players need the same
+  TamaNest version.
+
+## Better
+
+- **The ROM list tells English ROMs apart by themselves:** iD L (and its editions), P's, 4U+, On and the English Meets
+  patches are marked EN from the text inside the ROM, whatever the file is called. (Plus Color, Hexagontchi and iD still
+  need EN in the file name.)
+
 # TamaNest 1.22.0
 
 ## New

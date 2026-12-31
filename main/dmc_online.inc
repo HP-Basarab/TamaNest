@@ -16,13 +16,44 @@ static void dc_net_big(int x,int y,const char *s)
         vlcd_rect(x+j*2,y+r*2,2,2,c);
     }
 }
+/* (TamaNest 2027-01-01) the ONLINE screens in TamaNest's menu style: title band with the Wi-Fi icon, the big word in a
+ * box, a status line in the small font and the key hint at the bottom. Rurounik's texts are kept; a key hint can come
+ * after three spaces in the title or the bottom line ("ONLINE   C BACK", "WAITING   C BACK") or be the whole bottom line
+ * ("C  CANCEL"); it is shown as "C:BACK". */
+static void dc_net_hint(char *dst,size_t n,const char *s)
+{
+    while(*s==' ')s++;
+    if(!s[0]){dst[0]=0;return;}
+    int k=0;
+    if(s[1]==' '){                      /* "C  CANCEL" -> "C:CANCEL" */
+        k=snprintf(dst,n,"%c:",s[0]);
+        s++; while(*s==' ')s++;
+    }
+    snprintf(dst+k,n-k,"%s",s);
+}
+static bool dc_net_is_hint(const char *s)
+{
+    return (s[0]=='A'||s[0]=='B'||s[0]=='C') && s[1]==' ';
+}
 static void dc_net_card(const char *title,const char *big,const char *bottom)
 {
+    char t[24],status[32]="",hint[24]="",tmp[40];
+    snprintf(tmp,sizeof tmp,"%s",title);
+    char *sp=strstr(tmp,"   ");
+    if(sp){*sp=0;dc_net_hint(hint,sizeof hint,sp+3);}
+    snprintf(t,sizeof t,IC_WIFI " %s",tmp);
+    snprintf(tmp,sizeof tmp,"%s",bottom?bottom:"");
+    sp=strstr(tmp,"   ");
+    if(sp){*sp=0;dc_net_hint(hint,sizeof hint,sp+3);snprintf(status,sizeof status,"%s",tmp);}
+    else if(dc_net_is_hint(tmp))dc_net_hint(hint,sizeof hint,tmp);
+    else snprintf(status,sizeof status,"%s",tmp);
     vlcd_clear(0);
-    vlcd_text_center(19,title,2);
-    vlcd_rect(6,52,148,48,1);
-    dc_net_big(-1,68,big);
-    vlcd_text_center(130,bottom,2);
+    vlcd_title(t);
+    vlcd_rect(6,50,VL-12,44,1);
+    dc_net_big(-1,64,big);
+    if(status[0])vlcd_text_small_center(104,status,2);
+    if(hint[0])vlcd_text_center(134,hint,1);
+    vlcd_clock();vlcd_battery();
     vlcd_present();
 }
 static bool dc_net_cancel(void)
@@ -44,18 +75,58 @@ static const char *u4_title(char mode)
     default:return "4U EXCHANGE";
     }
 }
+/* (TamaNest 2027-01-01) the room code: six digits like the Gotchi Points editor, then OK. A = next, B = +1 on a digit
+ * (hold to repeat) or JOIN on OK, C = back. Leading zeroes count. */
+static void dc_net_code_draw(const char *title,const int d[6],int k)
+{
+    vlcd_clear(0);
+    vlcd_title(title);
+    vlcd_text_small_center(46,"YOUR FRIEND'S ROOM CODE",1);
+    const int x0=(VL-6*14)/2,y=62;
+    for(int i=0;i<6;i++){
+        char ch[2]={(char)('0'+d[i]),0};
+        int x=x0+i*14;
+        vlcd_rect(x,y-3,12,14,i==k?3:1);
+        vlcd_text(x+2,y,ch,2);
+        if(i==k)vlcd_rect(x+1,y+12,10,1,2);
+    }
+    const int ox=(VL-44)/2,oy=86;
+    vlcd_rect(ox,oy,44,14,k==6?3:1);
+    if(k==6)vlcd_frame(ox,oy,44,14,2);
+    vlcd_text_center(oy+3,"JOIN",2);
+    vlcd_text_center(134,k==6?"B:JOIN C:BACK":"A:NEXT B:+1",1);
+    vlcd_clock();vlcd_battery();
+    vlcd_present();
+}
+static bool dc_net_code(const char *title,char pin[7])
+{
+    int d[6]={0},k=0;
+    int64_t held_t=0,last_rep=0,end=esp_timer_get_time()+180000000;
+    bool held=false,redraw=true;
+    while(keys_poll()&7)vTaskDelay(pdMS_TO_TICKS(10));
+    while(esp_timer_get_time()<end && !s_power_req && !s_low_exit){
+        if(redraw){redraw=false;dc_net_code_draw(title,d,k);}
+        uint8_t down=keys_poll();
+        int64_t now=esp_timer_get_time();
+        if(down&4)return false;
+        if(down&1){k=(k+1)%7;redraw=true;}
+        bool inc=false;
+        if(down&2){
+            if(k==6){for(int i=0;i<6;i++)pin[i]=(char)('0'+d[i]);pin[6]=0;return true;}
+            inc=true;held=true;held_t=now;last_rep=now;
+        }else if(held && (s_keys&2) && now-held_t>400000 && now-last_rep>150000){inc=true;last_rep=now;}
+        else if(held && !(s_keys&2))held=false;
+        if(inc && k<6){d[k]=(d[k]+1)%10;redraw=true;}
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return false;
+}
 static bool dc_net_choose(char pin[7],uint8_t mode)
 {
     // P's assigns roles and the room size in its own PLAY menu.
     if(mode>='2' && mode<='4')return true;
-    bool held=true,pad=mode=='W',redraw=true;
-    int focus=0,n=0;
-    int64_t end=esp_timer_get_time()+90000000;
-    while (esp_timer_get_time()<end && !s_power_req && !s_low_exit){
-        if(redraw){
-            vlcd_clear(0);
-            if(!pad){
-                const char *title=mode=='Z'?"MEETS / ON ONLINE":
+    pin[0]=0;
+    const char *title=mode=='Z'?"MEETS / ON ONLINE":
                     mode==DMC_PORT_PEN?"PENDULUM ONLINE":
                     mode==DMC_PORT_COLOR?"DIGIMON ONLINE":
                     mode>='a' && mode<='z'?u4_title(mode):
@@ -74,54 +145,17 @@ static bool dc_net_choose(char pin[7],uint8_t mode)
                     mode=='F'?"iD L PHOTO ONLINE":
                     mode=='G'||mode=='R'?"iD L ITEM ONLINE":
                     mode=='M'?"iD L PROPOSE ONLINE":"PLUS COLOR ONLINE";
-                vlcd_text_center(9,title,2);
-                for(int k=0;k<2;k++){
-                    vlcd_rect(4,29+k*54,152,49,1);
-                    if(focus==k)vlcd_frame(4,29+k*54,152,49,2);
-                    dc_net_big(-1,45+k*54,k?"JOIN":"HOST");
-                }
-                vlcd_text_center(143,mode>='a' && mode<='z'?"C  BACK":"C  LOCAL",2);
-            }else{
-                char digits[]="------";
-                memcpy(digits,pin,n);
-                dc_net_big(-1,6,digits);
-                for(int k=0;k<12;k++){
-                    int x=(k%3)*160/3,y=28+(k/3)*33;
-                    int d=dc_net_digit(k);
-                    char s[2]={(char)('0'+d),0};
-                    vlcd_rect(x+1,y+1,51,31,1);
-                    if(focus==k)vlcd_frame(x+1,y+1,51,31,2);
-                    if(d>=0)dc_net_big(x+18,y+8,s);
-                    else vlcd_text(x+16,y+12,k==9?"DEL":"OK",2);
-                }
-            }
-            vlcd_present();redraw=false;
+    char t[32];
+    if(strlen(title)<=17)snprintf(t,sizeof t,IC_WIFI " %s",title); else snprintf(t,sizeof t,"%s",title);
+    static const char *const items[2]={IC_PLUS " HOST: MAKE A ROOM",IC_KEYB " JOIN: TYPE A CODE"};
+    while(!s_power_req && !s_low_exit){
+        if(mode!='W'){
+            const int r=run_list(t,items,2,0);
+            if(r<0)return false;
+            if(r==0){pin[0]=0;return true;}
         }
-        vTaskDelay(pdMS_TO_TICKS(10)?pdMS_TO_TICKS(10):1);
-        uint8_t key=keys_poll();
-        int x=0,y=0;
-        bool down=touch_panel(&x,&y);
-        int hit=down && !held ? dc_net_hit(pad,x/3,y/3) : -1;
-        held=down;
-        if(key&4){
-            if(!pad || mode=='W')return false;
-            n=0;pin[0]=0;focus=1;pad=false;redraw=true;continue;
-        }
-        if(key&1){focus=(focus+1)%(pad?12:2);redraw=true;continue;}
-        if(key&2)hit=focus;
-        if(hit<0)continue;
-        focus=hit;redraw=true;
-        if(!pad){
-            if(!hit)return true;
-            pad=true;focus=0;continue;
-        }
-        if(hit==11){if(n==6)return true;continue;}
-        if(hit==9){if(n)pin[--n]=0;continue;}
-        if(n<6){
-            pin[n++]=(char)('0'+dc_net_digit(hit));
-            pin[n]=0;
-            if(n==6)focus=11;
-        }
+        if(dc_net_code(t,pin))return true;
+        if(mode=='W')return false;
     }
     return false;
 }
