@@ -36,6 +36,8 @@
 
 - **RECORD GIF** still says there is not enough memory when a big game running from memory leaves very little free
   (for example some M!X editions). Pin the game in SETTINGS > ROMS > FAST LOAD and it will record.
+- **PINK POOP** can need more memory than a big game running from memory leaves (for example some M!X editions).
+  TamaNest then says so and keeps the normal colour. Pin the game in SETTINGS > ROMS > FAST LOAD.
 
 # TamaNest 1.21.0
 
