@@ -1,3 +1,39 @@
+# TamaNest 1.22.0
+
+## New
+
+- **POOP** (quick menu > GAME), kept for each game:
+  - **Every colour Tamagotchi** (Plus Color to 4U+, M!X and Meets/On/Some): NORMAL or PINK.
+  - **Digimon Color / Pendulum Color:** NORMAL, PINK or RAINBOW.
+
+  Only the picture changes: saves and exports keep the game's own colours. If a game's poop pictures cannot be found
+  (for example in some modded ROMs), TamaNest tells you.
+- **LCD GAPS and GHOSTING** for the classic toys (quick menu > PICTURE), kept for each game:
+  - **LCD GAPS:** thin lines between the dots, like the real LCD.
+  - **GHOSTING:** dots fade out slowly instead of vanishing at once, like a real LCD.
+- **Defaults for your games:** SETTINGS > PICTURE > SIZE and SETTINGS > TONE set the size and tone for every game
+  that has no setting of its own. With PIEZO as the default, games without a PIEZO tone play ORIGINAL.
+- **Patched classic ROMs** are named after their files (for example P2 EN B CARD MATCH) and sit in their toy's family
+  in the list, so you can tell your mods apart.
+- **English Princess Spacy:** EZGROW and Virtual Deka now work with it.
+- **NestManager > SHELLS** shows every list in `skins/CUSTOM SHELLS/`, including ones you made yourself, and has a
+  NEW LIST button.
+
+## Fixes
+
+- **Pokémon Breeder mini:** its clock now follows the device's clock (with CLOCK SYNC on), also after being away for
+  a long time, and it wakes up from its own sleep with one key press.
+- **M!X:** EZMISTAKE always said it failed. It now works.
+- **Meets and Some** no longer show the "not tested" note.
+- **Patched P1 Japan ROMs** (for example card match or slots mods) were listed as homebrew. They now run as P1.
+- **Big games with a custom shell** are less likely to run short of memory: the shell picture is counted when
+  TamaNest decides whether a game can run from memory.
+
+## Known issues
+
+- **RECORD GIF** still says there is not enough memory when a big game running from memory leaves very little free
+  (for example some M!X editions). Pin the game in SETTINGS > ROMS > FAST LOAD and it will record.
+
 # TamaNest 1.21.0
 
 ## Thank you, Rurounik

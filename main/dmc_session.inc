@@ -1427,7 +1427,8 @@ static void dmc_session(const char *filename)
     s_dc_cm=-1;
     s_shell_rom_col=pen?0x9e57:0x96bd;
     shell_load(filename);
-    if (s_pink_poop && dmc_pink_poop(d, s_pink_poop)) ESP_LOGI(TAG, "[DMC] %s poop", s_pink_poop == 2 ? "rainbow" : "pink");   /* (2026-12-30: before the worker runs) */
+    {   const int pp = TOUR_FORCE ? 2 : s_pink_poop;   /* (the memory tour: RAINBOW in every Digimon game) */
+        if (pp && dmc_pink_poop(d, pp)) ESP_LOGI(TAG, "[DMC] %s poop", pp == 2 ? "rainbow" : "pink"); }   /* (2026-12-30: before the worker runs) */
     s_pet_ok=false; pet_frames_seed(filename);   /* (2026-12-22) walking frames for the loading screen */
     s_food.n=0;                                    /* (no food icons here: SHELL showed a dead FOOD ICONS item after a colour game) */
     ESP_LOGI(TAG,"[DMC] %s size=%dx fx=%d intensity=%dx",audio_name(s_audio_mode),dc_zoom,dc_effect,dc_strength);

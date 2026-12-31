@@ -3947,6 +3947,10 @@ static struct { bool valid; uint32_t pmin, pb, imin, ib, fails; long long secs; 
 #if TL_AUTOTEST == 10
 static bool s_tour, s_tour_norestart, s_tour_wouldrestart, s_tour_nosave;
 static char s_tour_shell[112];                      /* a custom shell picture put on every game in the tour */
+#define TOUR_FORCE s_tour                           /* (2026-12-31) the tour turns on POOP COLOUR and the classic LCD GAPS / GHOSTING
+                                                    * in every game (memory), without saving them */
+#else
+#define TOUR_FORCE false
 #endif
 static void report_head(char *h, size_t n)          /* "2026-12-28 21:05" (or "time not set") for the report files */
 {
@@ -8594,7 +8598,7 @@ static bool t18_start(const char *filename)
     s_bezel_col = rom_info(filename)->m == M_MEETS ? RGB565(232, 196, 160) : RGB565(160, 206, 204);   /* provisional: peach / soft teal */
     s_shell_rom_col = s_bezel_col;
     shell_load(filename);
-    {   const int r = t18g_poop(s_pink_poop == 1);   /* (POOP COLOUR, per game) */
+    {   const int r = t18g_poop(s_pink_poop == 1 || TOUR_FORCE);   /* (POOP COLOUR, per game) */
         s_pp_result = s_pink_poop != 1 ? 0 : r < 0 ? 2 : r ? 0 : 1; s_pp_tell = s_pp_result != 0; }
     tone_reset();
     publish_cycles(0);
@@ -9059,7 +9063,7 @@ static bool cls_start(const char *path, const char *filename, const ClsInfo *ci)
     if (ok) ok = cls_crc32(s_cls_rom, ci->size) == ci->crc;
     game_flags_load(filename);                    /* (2026-12-28: this game's BUMP LIMIT, before the core starts) */
     cls_friends_unlimited(s_bump_free);           /* (Friends: before the core starts) */
-    cls_set_lcd(s_cls_gaps, s_cls_ghost);
+    cls_set_lcd(s_cls_gaps || TOUR_FORCE, s_cls_ghost || TOUR_FORCE);
     cls_pm_bios(NULL);
     if (ok && ci->kind == CLS_PMINI) {             /* Pokemon mini: its BIOS, else PokeMini's free BIOS */
         FILE *bf = s_pm_bios_path[0] ? fopen(s_pm_bios_path, "rb") : NULL;
@@ -9347,7 +9351,7 @@ static bool game_start(const char *filename)
     else                                                 s_bezel_col = RGB565(166, 196, 176);   /* mint */
     s_shell_rom_col = s_bezel_col;
     shell_load(filename);
-    poop_paint(s_emu, s_pink_poop == 1);           /* (POOP COLOUR, per game, 2026-12-31) */
+    poop_paint(s_emu, s_pink_poop == 1 || TOUR_FORCE);   /* (POOP COLOUR, per game, 2026-12-31) */
     s_pp_tell = s_pink_poop == 1 && s_pp_result;
     s_dc_p = NULL;
     s_date = find_game_date(s_emu);
