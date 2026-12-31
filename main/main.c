@@ -16838,7 +16838,7 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         list_item(bl, sizeof bl, IC_HEART " BUMP LIMIT", s_bump_free ? "OFF" : "ON");
         list_item(ck, sizeof ck, IC_CLOCK " CLOCK SYNC", s_clock_sync ? "ON" : "OFF");
         static const char *const PC_[3] = { "NORMAL", "PINK", "RAINBOW" };
-        char pp[24]; list_item(pp, sizeof pp, IC_POOP " POOP COLOUR", PC_[s_pink_poop >= 0 && s_pink_poop <= (s_dmc_active ? 2 : 1) ? s_pink_poop : 0]);
+        char pp[24]; list_item(pp, sizeof pp, IC_POOP " POOP", PC_[s_pink_poop >= 0 && s_pink_poop <= (s_dmc_active ? 2 : 1) ? s_pink_poop : 0]);
         enum { G_AUDIO, G_SPEED, G_FAST, G_BUMP, G_CLOCK, G_BUTTONS, G_REMEMBER, G_POOP };
         const char *items[9]; int ids[9], n = 0;
         items[n] = gs; ids[n++] = G_SPEED;             /* (2026-12-21: BUMP moved to the quick menu's actions) */

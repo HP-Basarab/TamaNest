@@ -1314,7 +1314,7 @@ static bool dc_menu(Dmc *d, const char *save)
                 if (!dc_pause(false)) return true;
                 const int ok = dmc_pink_poop(d, s_pink_poop);
                 dc_set(DC_RUN);
-                if (!ok && s_pink_poop) tool_msg(IC_EXTRAS " POOP COLOUR", "THIS CARTRIDGE'S POOP PICTURES ARE NOT KNOWN TO TAMANEST (A PATCHED CARTRIDGE?), SO THEY STAY AS THEY ARE.", NULL);
+                if (!ok && s_pink_poop) tool_msg(IC_POOP " POOP COLOUR", "THIS CARTRIDGE'S POOP PICTURES ARE NOT KNOWN TO TAMANEST (A PATCHED CARTRIDGE?), SO THEY STAY AS THEY ARE.", NULL);
             }
             if (close) return false;
         }
