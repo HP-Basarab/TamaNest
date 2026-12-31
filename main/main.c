@@ -65,6 +65,7 @@
 #include "tc.h"
 #include "food_icons.h"
 #include "food_rom.h"                             /* the food icons read from the player's own ROM (2026-12-21) */                           /* original food icons (replaced the game-cut ones, 2026-11-23) */
+#include "poop_paint.h"                           /* POOP COLOUR for the colour Tamagotchis (2026-12-31) */
 #include "loading_eggs.h"
 #include <sys/time.h>
 #include <time.h>
@@ -5393,8 +5394,71 @@ static void rom_sig_compute(uint32_t rom_size)
 }
 
 /* Point the emulator's ROM blocks at the store or the PSRAM copies (after tc_init). */
+/* POOP COLOUR for the colour Tamagotchis (2026-12-31): the blocks holding the poop pictures are copied into PSRAM and the
+ * copy's colour lists recoloured; the emulator reads the copy (rom_src / rom_blk), the page store, saves and exports keep
+ * reading the original (poop_orig_blk). Never saved, never exported. */
+static EXT_RAM_BSS_ATTR uint8_t *s_pp_copy[128];
+static EXT_RAM_BSS_ATTR const uint8_t *s_pp_orig[128];
+static uint32_t s_pp_at[POOP_MAX];
+static int s_pp_n = -1, s_pp_mode;
+static inline const uint8_t *poop_orig_blk(const Emu *e, uint32_t b) { return s_pp_orig[b] ? s_pp_orig[b] : e->rom_src[b]; }
+static void poop_paint_drop(Emu *e)                /* the copies go; e: its pointers go back to the originals (NULL: tc_init
+                                                   * has just set them again) */
+{
+    for (int b = 0; b < 128; b++) {
+        if (s_pp_copy[b] && e && e->rom_src[b] == s_pp_copy[b]) { e->rom_src[b] = s_pp_orig[b]; tc_blk_update(e, (uint32_t)b); }
+        if (s_pp_copy[b]) heap_caps_free(s_pp_copy[b]);
+        s_pp_copy[b] = NULL; s_pp_orig[b] = NULL;
+    }
+    s_pp_n = -1; s_pp_mode = 0;
+}
+static void poop_view(Emu *e, bool orig)          /* (export) the emulator reads the original blocks / the copies again */
+{
+    for (uint32_t b = 0; b < 128; b++) if (s_pp_copy[b]) { e->rom_src[b] = orig ? s_pp_orig[b] : s_pp_copy[b]; tc_blk_update(e, b); }
+}
+static void poop_paint(Emu *e, int mode)           /* 0 = the game's own colours, 1 = pink. The emulator must not be running. */
+{
+    if (!e || mode == s_pp_mode) return;
+    if (mode == 0) {
+        for (uint32_t b = 0; b < 128; b++) if (s_pp_copy[b]) {
+            e->rom_src[b] = s_pp_orig[b]; tc_blk_update(e, b);
+            heap_caps_free(s_pp_copy[b]); s_pp_copy[b] = NULL; s_pp_orig[b] = NULL;
+        }
+        s_pp_mode = 0;
+        ESP_LOGI(TAG, "Poop colour: the game's own");
+        return;
+    }
+    if (s_pp_n < 0) {
+        int64_t t0 = esp_timer_get_time();
+        s_pp_n = poop_find(e->rom_src, e->dev.rom_size, s_pp_at, POOP_MAX);
+        ESP_LOGI(TAG, "Poop pictures: %d found (%lld ms)", s_pp_n, (long long)((esp_timer_get_time() - t0) / 1000));
+    }
+    int done = 0;
+    for (int i = 0; i < s_pp_n; i++) {
+        const uint32_t b = (s_pp_at[i] >> 16) & 127u;
+        if (!s_pp_copy[b]) {
+            if (!e->rom_src[b] || heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 832 * 1024) continue;
+            uint8_t *c = heap_caps_malloc(0x10000, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!c) continue;
+            memcpy(c, e->rom_src[b], 0x10000);
+            s_pp_copy[b] = c; s_pp_orig[b] = e->rom_src[b];
+            e->rom_src[b] = c; tc_blk_update(e, b);
+        }
+        const uint32_t o = s_pp_at[i] & 0xFFFFu;
+        if (poop_colours(s_pp_copy[b] + o, s_pp_orig[b] + o, s_pp_at[i], mode)) done++;
+    }
+    s_pp_mode = mode;
+    ESP_LOGI(TAG, "Poop colour: pink (%d of %d pictures, PSRAM free %u KB)", done, s_pp_n, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+}
+static void poop_live_job(void *a)                /* (quick menu, the emulator parked) */
+{
+    if (s_t18) t18g_poop((int)(intptr_t)a);
+    else if (s_emu && !s_cls) poop_paint(s_emu, (int)(intptr_t)a);
+}
+
 static void rom_apply_map(Emu *e)
 {
+    poop_paint_drop(NULL);
     if (!s_rom_in_store) return;
     for (uint32_t b = 0; b < 128; b++) {
         const uint8_t *p = (b << 16) >= e->dev.rom_size ? NULL : s_rom_ram[b] ? s_rom_ram[b]
@@ -5641,7 +5705,7 @@ static int pg_big_erase(Emu *e, uint32_t base)    /* tc_big_erase: a 64 KB secto
  * up the 128 pages after ~16 blocks, writes were lost and the game crashed. */
 static bool pg_same_as_rom(const Emu *e, uint32_t b, uint32_t part, const uint8_t *d)   /* 1 = equal, for 0xFE */
 {
-    const uint8_t *r = e->rom_src[b];
+    const uint8_t *r = poop_orig_blk(e, b);       /* (never the POOP COLOUR copy) */
     if (!r) return false;
     return memcmp(d, r + part * OVL_SIZE, OVL_SIZE) == 0;
 }
@@ -5669,7 +5733,7 @@ static uint8_t *pg_wptr(Emu *e, uint32_t base)
     uint8_t *pg = pg_has(k) ? tc_pg_page[idx] : NULL;
     if (!pg) {
         if ((pg = pg_new_page(idx)) != NULL) {
-            if (k == 0xFEu && e->rom_src[b]) memcpy(pg, e->rom_src[b] + part * OVL_SIZE, OVL_SIZE);
+            if (k == 0xFEu && e->rom_src[b]) memcpy(pg, poop_orig_blk(e, b) + part * OVL_SIZE, OVL_SIZE);
             else memset(pg, 0xFF, OVL_SIZE);
             e->pg_map[idx] = PG_HAVE;
         } else pg_full_said();
@@ -8467,6 +8531,7 @@ static bool t18_start(const char *filename)
     s_bezel_col = rom_info(filename)->m == M_MEETS ? RGB565(232, 196, 160) : RGB565(160, 206, 204);   /* provisional: peach / soft teal */
     s_shell_rom_col = s_bezel_col;
     shell_load(filename);
+    t18g_poop(s_pink_poop == 1);                   /* (POOP COLOUR, per game) */
     tone_reset();
     publish_cycles(0);
     s_game_hz = T18G_HZ;
@@ -9203,6 +9268,7 @@ static bool game_start(const char *filename)
     else                                                 s_bezel_col = RGB565(166, 196, 176);   /* mint */
     s_shell_rom_col = s_bezel_col;
     shell_load(filename);
+    poop_paint(s_emu, s_pink_poop == 1);           /* (POOP COLOUR, per game, 2026-12-31) */
     s_dc_p = NULL;
     s_date = find_game_date(s_emu);
     {
@@ -9296,6 +9362,7 @@ static void game_stop(void)
     tc_lcd_done_hook = NULL;
     tc_lcd_row_hook = NULL;
     tone_reset();
+    poop_paint_drop(s_emu && !s_t18 && !s_cls ? s_emu : NULL);   /* (POOP COLOUR copies) */
     if (s_t18) {
 #if defined(T18_TF_STATS) && defined(T18_PROF_CC)
         { void t18_tfs_print(void); t18_tfs_print(); }   /* (measuring build: where the game was interpreted) */
@@ -9551,6 +9618,7 @@ static void rom_export(void)
     pm_hold(s_pm_ui, true);
     int64_t t0 = esp_timer_get_time();
     int last_pct = -1;
+    poop_view(s_emu, true);                        /* (the game's own colours in the exported file) */
     for (uint32_t off = 0; ok && off < size; off += 32768) {
         uint32_t n = size - off < 32768 ? size - off : 32768;
         tc_rom_export(s_emu, off, buf, n);
@@ -9558,6 +9626,7 @@ static void rom_export(void)
         int pct = (int)((uint64_t)(off + n) * 100 / size);
         if (pct / 2 != last_pct / 2) { last_pct = pct; draw_loading(pct); }
     }
+    poop_view(s_emu, false);
     if (f) ok = (fclose(f) == 0) && ok;
     if (ok) { remove(path); ok = rename(tmp, path) == 0; }
     else remove(tmp);
@@ -13931,6 +14000,7 @@ static void game_restart(void)
     memcpy(ovl_blk, e->ovl_blk, sizeof ovl_blk); memcpy(pg_blk, e->pg_blk, sizeof pg_blk); memcpy(pg_map, e->pg_map, sizeof pg_map);
     tc_init(e, e->rom, s_gram, s_ovl_pool, OVL_SLOTS);
     rom_apply_map(e);
+    poop_paint(e, s_pink_poop == 1);
     if (s_mix_audio) mix_sleep_reset();           /* (no replay / nap state left from before the restart) */
     e->ovl = ovl;
     memcpy(e->ovl_blk, ovl_blk, sizeof ovl_blk); memcpy(e->pg_blk, pg_blk, sizeof pg_blk); memcpy(e->pg_map, pg_map, sizeof pg_map);
@@ -16690,7 +16760,7 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         list_item(bl, sizeof bl, IC_HEART " BUMP LIMIT", s_bump_free ? "OFF" : "ON");
         list_item(ck, sizeof ck, IC_CLOCK " CLOCK SYNC", s_clock_sync ? "ON" : "OFF");
         static const char *const PC_[3] = { "NORMAL", "PINK", "RAINBOW" };
-        char pp[24]; list_item(pp, sizeof pp, IC_POOP " POOP COLOUR", PC_[s_pink_poop >= 0 && s_pink_poop <= 2 ? s_pink_poop : 0]);
+        char pp[24]; list_item(pp, sizeof pp, IC_POOP " POOP COLOUR", PC_[s_pink_poop >= 0 && s_pink_poop <= (s_dmc_active ? 2 : 1) ? s_pink_poop : 0]);
         enum { G_AUDIO, G_SPEED, G_FAST, G_BUMP, G_CLOCK, G_BUTTONS, G_REMEMBER, G_POOP };
         const char *items[9]; int ids[9], n = 0;
         items[n] = gs; ids[n++] = G_SPEED;             /* (2026-12-21: BUMP moved to the quick menu's actions) */
@@ -16699,7 +16769,8 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         items[n] = au; ids[n++] = G_AUDIO;
         if (s_t18 || s_cls || s_mix_audio) { items[n] = fm; ids[n++] = G_FAST; }   /* (FAST MENUS: Meets/On (Rurounik's menu speed-ups, 2026-12-29), M!X; SCREEN OFF: classics) */
         if (s_cls && cls_friends_link()) { items[n] = bl; ids[n++] = G_BUMP; }
-        if (s_dmc_active) { items[n] = pp; ids[n++] = G_POOP; }   /* (Digimon Color / Pendulum Color) */
+        if (s_dmc_active || s_t18 || (s_emu && !s_cls)) { items[n] = pp; ids[n++] = G_POOP; }   /* (Digimon Color / Pendulum Color:
+                                                   * NORMAL / PINK / RAINBOW; every COLOUR TMGC game: NORMAL / PINK, 2026-12-31) */
         items[n] = bu; ids[n++] = G_BUTTONS;
         s_title_right = "THIS GAME";              /* (2026-12-28: every GAME option is kept per game) */
         int r = run_list(IC_EXTRAS " GAME", items, n, sel);
@@ -16714,7 +16785,9 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         case G_CLOCK: clock_sync_toggle(); break;
         case G_BUTTONS: flip_toggle(); break;
         case G_REMEMBER: speed_remember_toggle(); break;
-        case G_POOP: s_pink_poop = (s_pink_poop + 1) % 3; game_flag_save("pp", s_pink_poop); break;
+        case G_POOP: s_pink_poop = (s_pink_poop + 1) % (s_dmc_active ? 3 : 2); game_flag_save("pp", s_pink_poop);
+                     if (!s_dmc_active) emu_call_here(poop_live_job, (void *)(intptr_t)(s_pink_poop == 1));
+                     break;
         default: bump_limit_toggle(); break;
         }
     }

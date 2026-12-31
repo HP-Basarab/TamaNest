@@ -14,6 +14,7 @@
 #include "t18_game.h"
 #include "colour_window.h"
 #include "t18cpu.h"
+#include "poop_paint.h"
 #include "r64.h"
 
 static const char *TAG = "TamaNest";
@@ -820,6 +821,43 @@ static void fix_en_anim(void)
     ESP_LOGI(TAG, "Meets/On: English patch - 20 pet animation entries put back to the original frames (first at %06lx)", (unsigned long)at[0]);
 }
 
+/* POOP COLOUR (2026-12-31): blocks holding the poop pictures are copied, recoloured and read by the game through t18_fblk;
+ * s_orig stays the ROM's (saves compare with it), a block the game writes gets its copy from s_orig (the game's colours). */
+EXT_RAM_BSS_ATTR static uint8_t *s_pp[128];
+static uint32_t s_pp_at[POOP_MAX];
+static int s_pp_n = -1, s_pp_mode;
+static void poop_told(uint32_t b) { t18_flash_wm[b >> 5] |= 1u << (b & 31); t18_flash_wn++; t18_flash_gen++; t18_search_banks[b] = 0; }
+static void poop_free(void)
+{
+    for (uint32_t b = 0; b < 128; b++) if (s_pp[b]) {
+        if (t18_fblk[b] == s_pp[b]) { t18_fblk[b] = s_cow[b] ? s_cow[b] : s_orig[b]; poop_told(b); }
+        free(s_pp[b]); s_pp[b] = NULL;
+    }
+    s_pp_mode = 0;
+}
+int t18g_poop(int mode)                           /* 0 = the game's colours, 1 = pink; the game must not be running. Returns pictures done. */
+{
+    if (!T) return 0;
+    if (!mode) { if (s_pp_mode) { poop_free(); ESP_LOGI(TAG, "Meets/On: poop colour: the game's own"); } return 0; }
+    if (s_pp_n < 0) s_pp_n = poop_find(s_orig, 0x800000u, s_pp_at, POOP_MAX);
+    int done = 0;
+    for (int i = 0; i < s_pp_n; i++) {
+        const uint32_t b = (s_pp_at[i] >> 16) & 127u, o = s_pp_at[i] & 0xFFFFu;
+        if (s_cow[b] || !s_orig[b]) continue;          /* (the game wrote that block: left as it is) */
+        if (!s_pp[b]) {
+            if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < 832 * 1024) continue;
+            s_pp[b] = heap_caps_malloc(0x10000, MALLOC_CAP_SPIRAM);
+            if (!s_pp[b]) continue;
+            memcpy(s_pp[b], s_orig[b], 0x10000);
+        }
+        if (poop_colours(s_pp[b] + o, s_orig[b] + o, s_pp_at[i], mode)) done++;
+        t18_fblk[b] = s_pp[b]; poop_told(b);
+    }
+    s_pp_mode = mode;
+    ESP_LOGI(TAG, "Meets/On: poop colour pink (%d of %d pictures)", done, s_pp_n);
+    return done;
+}
+
 bool t18g_open(const uint8_t *const blk[128], void *state_mem)
 {
     { void t18_idle_reset(void), t18_memo_reset(void); t18_idle_reset(); t18_memo_reset(); }
@@ -876,6 +914,8 @@ void t18g_close(void)
     { extern void (*t18_hle_done_fn)(void); t18_hle_done_fn = NULL; }
     if (T && s_state_own) free(T);
     T = NULL;
+    for (int b = 0; b < 128; b++) { free(s_pp[b]); s_pp[b] = NULL; }
+    s_pp_n = -1; s_pp_mode = 0;
     for (int b = 0; b < 128; b++) { free(s_cow[b]); s_cow[b] = NULL; free(s_fix[b]); s_fix[b] = NULL; s_orig[b] = s_base[b] = NULL; t18_fblk[b] = NULL; }
     free(t18_sram); t18_sram = NULL;
     s_published=NULL;

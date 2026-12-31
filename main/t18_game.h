@@ -16,6 +16,7 @@ bool t18g_is_rom(const char *path);
 uint32_t t18g_state_bytes(void);
 bool t18g_open(const uint8_t *const blk[128], void *state_mem);
 void t18g_close(void);
+int t18g_poop(int mode);                          /* POOP COLOUR: 0 the game's own, 1 pink (game paused) */
 void t18g_reset(void);                    /* RESTART ROM: the toy's reset, its flash (save) is kept */
 
 /* Picture cost, in sixteenths. Native timing stays at 16. */
