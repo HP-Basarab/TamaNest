@@ -835,7 +835,8 @@ static void poop_free(void)
     }
     s_pp_mode = 0;
 }
-int t18g_poop(int mode)                           /* 0 = the game's colours, 1 = pink; the game must not be running. Returns pictures done. */
+int t18g_poop(int mode)                           /* 0 = the game's colours, 1 = pink; the game must not be running. Returns pictures
+                                                   * done, -1 = no poop pictures found in this ROM */
 {
     if (!T) return 0;
     if (!mode) { if (s_pp_mode) { poop_free(); ESP_LOGI(TAG, "Meets/On: poop colour: the game's own"); } return 0; }
@@ -853,9 +854,9 @@ int t18g_poop(int mode)                           /* 0 = the game's colours, 1 =
         if (poop_colours(s_pp[b] + o, s_orig[b] + o, s_pp_at[i], mode)) done++;
         t18_fblk[b] = s_pp[b]; poop_told(b);
     }
-    s_pp_mode = mode;
+    s_pp_mode = done ? mode : 0;                   /* (nothing done: tried again next time) */
     ESP_LOGI(TAG, "Meets/On: poop colour pink (%d of %d pictures)", done, s_pp_n);
-    return done;
+    return s_pp_n ? done : -1;
 }
 
 bool t18g_open(const uint8_t *const blk[128], void *state_mem)

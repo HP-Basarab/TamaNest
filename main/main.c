@@ -5462,15 +5462,17 @@ static void poop_view(Emu *e, bool orig)          /* (export) the emulator reads
 {
     for (uint32_t b = 0; b < 128; b++) if (s_pp_copy[b]) { e->rom_src[b] = orig ? s_pp_orig[b] : s_pp_copy[b]; tc_blk_update(e, b); }
 }
+static int s_pp_result;                            /* last pink attempt: 0 done, 1 no memory, 2 no poop pictures in this ROM */
+static bool s_pp_tell;                             /* (a game started with PINK and it could not be applied: said in the GAME menu) */
 static void poop_paint(Emu *e, int mode)           /* 0 = the game's own colours, 1 = pink. The emulator must not be running. */
 {
-    if (!e || mode == s_pp_mode) return;
+    if (!e || mode == s_pp_mode) { s_pp_result = 0; return; }
     if (mode == 0) {
         for (uint32_t b = 0; b < 128; b++) if (s_pp_copy[b]) {
             e->rom_src[b] = s_pp_orig[b]; tc_blk_update(e, b);
             heap_caps_free(s_pp_copy[b]); s_pp_copy[b] = NULL; s_pp_orig[b] = NULL;
         }
-        s_pp_mode = 0;
+        s_pp_mode = 0; s_pp_result = 0;
         ESP_LOGI(TAG, "Poop colour: the game's own");
         return;
     }
@@ -5493,13 +5495,24 @@ static void poop_paint(Emu *e, int mode)           /* 0 = the game's own colours
         const uint32_t o = s_pp_at[i] & 0xFFFFu;
         if (poop_colours(s_pp_copy[b] + o, s_pp_orig[b] + o, s_pp_at[i], mode)) done++;
     }
-    s_pp_mode = mode;
+    s_pp_mode = done ? mode : 0;                   /* (nothing done: tried again next time) */
+    s_pp_result = !s_pp_n ? 2 : done ? 0 : 1;
     ESP_LOGI(TAG, "Poop colour: pink (%d of %d pictures, PSRAM free %u KB)", done, s_pp_n, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }
 static void poop_live_job(void *a)                /* (quick menu, the emulator parked) */
 {
-    if (s_t18) t18g_poop((int)(intptr_t)a);
-    else if (s_emu && !s_cls) poop_paint(s_emu, (int)(intptr_t)a);
+    const int mode = (int)(intptr_t)a;
+    if (s_t18) { const int r = t18g_poop(mode); s_pp_result = !mode ? 0 : r < 0 ? 2 : r ? 0 : 1; }
+    else if (s_emu && !s_cls) poop_paint(s_emu, mode);
+}
+static void poop_say(void)                         /* PINK could not be applied: tell the player why */
+{
+    if (s_pp_result == 1)
+        tool_msg(IC_POOP " POOP COLOUR", "NOT ENOUGH MEMORY FOR PINK POOP IN THIS GAME RIGHT NOW, SO IT STAYS NORMAL. "
+                 "TIP: PIN THE GAME IN SETTINGS > ROMS > FAST LOAD.", NULL);
+    else if (s_pp_result == 2)
+        tool_msg(IC_POOP " POOP COLOUR", "TAMANEST COULD NOT FIND THE POOP PICTURES IN THIS GAME, SO IT STAYS NORMAL "
+                 "(A MODDED GAME MAY DRAW THEM DIFFERENTLY).", NULL);
 }
 
 static void rom_apply_map(Emu *e)
@@ -8577,7 +8590,8 @@ static bool t18_start(const char *filename)
     s_bezel_col = rom_info(filename)->m == M_MEETS ? RGB565(232, 196, 160) : RGB565(160, 206, 204);   /* provisional: peach / soft teal */
     s_shell_rom_col = s_bezel_col;
     shell_load(filename);
-    t18g_poop(s_pink_poop == 1);                   /* (POOP COLOUR, per game) */
+    {   const int r = t18g_poop(s_pink_poop == 1);   /* (POOP COLOUR, per game) */
+        s_pp_result = s_pink_poop != 1 ? 0 : r < 0 ? 2 : r ? 0 : 1; s_pp_tell = s_pp_result != 0; }
     tone_reset();
     publish_cycles(0);
     s_game_hz = T18G_HZ;
@@ -9323,6 +9337,7 @@ static bool game_start(const char *filename)
     s_shell_rom_col = s_bezel_col;
     shell_load(filename);
     poop_paint(s_emu, s_pink_poop == 1);           /* (POOP COLOUR, per game, 2026-12-31) */
+    s_pp_tell = s_pink_poop == 1 && s_pp_result;
     s_dc_p = NULL;
     s_date = find_game_date(s_emu);
     {
@@ -16807,6 +16822,7 @@ static void border_menu(void)
 static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
 {
     int sel = 0;
+    if (s_pp_tell) { s_pp_tell = false; poop_say(); }   /* (the game started with PINK and it could not be applied) */
     while (1) {
         char au[24], gs[24], fm[24], bl[24], ck[24], bu[24], v[12];
         list_item(au, sizeof au, IC_AUDIO " TONE", audio_name(s_audio_mode));
@@ -16848,7 +16864,7 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         case G_BUTTONS: flip_toggle(); break;
         case G_REMEMBER: speed_remember_toggle(); break;
         case G_POOP: s_pink_poop = (s_pink_poop + 1) % (s_dmc_active ? 3 : 2); game_flag_save("pp", s_pink_poop);
-                     if (!s_dmc_active) emu_call_here(poop_live_job, (void *)(intptr_t)(s_pink_poop == 1));
+                     if (!s_dmc_active) { emu_call_here(poop_live_job, (void *)(intptr_t)(s_pink_poop == 1)); s_pp_tell = false; poop_say(); }
                      break;
         default: bump_limit_toggle(); break;
         }
