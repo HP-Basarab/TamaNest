@@ -251,6 +251,7 @@ static void dc_net_memory(Dmc *d)
 static void dc_net_return(void)
 {
     if(!dc_borrowed || !s_emu_buf || s_emu || s_t18 || s_cls || s_emu_lent || s_bt_lent)return;
+    MENU_BAND(false);   /* (TamaNest 2027-01-01) the ONLINE screens' menu send buffer (15 KB) sat inside the space */
     for(int i=0;i<5;i++){
         Emu *fast=heap_caps_calloc(1,sizeof(Emu),MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
         if(fast){

@@ -747,7 +747,7 @@ static void rom_name_guess(const char *file, char *out, size_t n)   /* (fallback
  * and then to the file name. Everything per game (CPU profile, 4U NFC chip, name, year, shell colour, date
  * handling, status bars) follows the model. */
 typedef enum { M_UNKNOWN = 0, M_PLUS, M_HEXA, M_ID, M_IDL, M_PS, M_4U, M_4UP, M_IDM, M_IDL15, M_IDLSP, M_ON, M_MEETS, M_SOME, M_MIX, M_DMC, M_PENC, M_DIGIVICE } RomModel;
-typedef struct { RomModel m; int family; uint32_t fp, rv; bool known, unsupported; } RomInfo;   /* unsupported: a file in no family we can run (2026-12-21) */
+typedef struct { RomModel m; int family; uint32_t fp, rv; bool known, unsupported; char lang; } RomInfo;   /* lang (2027-01-01): 'E' = English text found inside, 0 = not known */   /* unsupported: a file in no family we can run (2026-12-21) */
 static void rom_path(char *out, size_t n, const char *file);   /* /sdcard/roms[/<folder>]/<file> (ROM folders, 2026-12-06) */   /* family: 0 unknown, 1 Plus Color, 2 iD, 3 TG18 (Meets / On, T18 core) */
 static const struct { RomModel m; const char *name, *year; } MODEL_INFO[] = {
     { M_UNKNOWN, "", "" },                { M_PLUS, "PLUS COLOR", "2008" },  { M_HEXA, "HEXAGONTCHI", "2009" },
@@ -811,7 +811,7 @@ static uint32_t rs_fnv(const uint8_t *p, size_t n);
 #define RF_PATH_MAX (16 + RF_DIR_MAX + RF_NAME_MAX)
 #define RF_DIRS_MAX 256                           /* folders read in one walk */
 #define ROM_IDX_MAX 320
-typedef struct { uint32_t key, size, mtime, v0, v4, fp; } RomIdx;
+typedef struct { uint32_t key, size, mtime, v0, v4, fp, lang; } RomIdx;   /* (RIX2 2027-01-01: + lang) */
 static EXT_RAM_BSS_ATTR RomIdx s_ridx[ROM_IDX_MAX];
 static int s_ridx_n = -1; static bool s_ridx_dirty; static int s_ridx_reads;
 static void rom_idx_load(void)
@@ -821,7 +821,7 @@ static void rom_idx_load(void)
     FILE *f = fopen(ROM_IDX_PATH, "rb");
     if (!f) return;
     uint32_t hd[2];
-    if (fread(hd, 4, 2, f) == 2 && hd[0] == 0x31584952u && hd[1] <= ROM_IDX_MAX && fread(s_ridx, sizeof s_ridx[0], hd[1], f) == hd[1])
+    if (fread(hd, 4, 2, f) == 2 && hd[0] == 0x32584952u && hd[1] <= ROM_IDX_MAX && fread(s_ridx, sizeof s_ridx[0], hd[1], f) == hd[1])
         s_ridx_n = (int)hd[1];
     fclose(f);
 }
@@ -831,7 +831,7 @@ static void rom_idx_save(void)
     s_ridx_dirty = false;
     FILE *f = fopen(ROM_IDX_PATH ".tmp", "wb");
     if (!f) return;
-    const uint32_t hd[2] = { 0x31584952u, (uint32_t)s_ridx_n };   /* "RIX1" */
+    const uint32_t hd[2] = { 0x32584952u, (uint32_t)s_ridx_n };   /* "RIX2" (2027-01-01: + language) */
     bool ok = fwrite(hd, 4, 2, f) == 2 && fwrite(s_ridx, sizeof s_ridx[0], (size_t)s_ridx_n, f) == (size_t)s_ridx_n;
     if (fclose(f) != 0) ok = false;
     if (ok) { remove(ROM_IDX_PATH); rename(ROM_IDX_PATH ".tmp", ROM_IDX_PATH); } else remove(ROM_IDX_PATH ".tmp");
@@ -849,6 +849,47 @@ static bool buf_v6_check(FILE *f)
     }
     free(b);
     return ok && h == DMC_V6_BLOCK1A;
+}
+/* LANGUAGE FROM THE ROM (2027-01-01, Minty: two iD L files both listed as "IDL", one of them English): English dumps and
+ * translations hold words like FRIEND and PLEASE in the game's own letter code, Japanese ones do not (checked on every
+ * ROM we have). Only the 64 KB blocks where each model keeps its text are read, once per file (the ROM index keeps the
+ * answer). iD L / P's: one byte per letter, A = 0xE0; 4U / 4U+: two bytes, A = 0x04E0; On: A = 0x08E0; the English Meets
+ * patcher: A = 0x0401. Plus Color, Hexagontchi and iD use other codes (not mapped yet): their file names still decide. */
+static char rom_lang_scan(FILE *f, RomModel m)
+{
+    static const uint8_t B_ID[] = { 0x4E, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57 };
+    static const uint8_t B_4U[] = { 0x3E, 0x53, 0x54, 0x55, 0x56, 0x57 };
+    static const uint8_t B_18[] = { 0x1A, 0x1B, 0x1C, 0x1D, 0x55, 0x56 };
+    const uint8_t *bl; int nb; uint16_t a[2]; int na, w;
+    if (m == M_IDL || m == M_IDL15 || m == M_IDLSP || m == M_PS) { bl = B_ID; nb = sizeof B_ID; a[0] = 0xE0; na = 1; w = 1; }
+    else if (m == M_4U || m == M_4UP) { bl = B_4U; nb = sizeof B_4U; a[0] = 0x04E0; na = 1; w = 2; }
+    else if (m == M_ON || m == M_MEETS || m == M_SOME) { bl = B_18; nb = sizeof B_18; a[0] = 0x08E0; a[1] = 0x0401; na = 2; w = 2; }
+    else return 0;
+    static const char *const WORDS[] = { "FRIEND", "PLEASE" };
+    uint8_t pat[2][2][12]; int pl[2];
+    for (int k = 0; k < na; k++)
+        for (int j = 0; j < 2; j++) {
+            int n = 0;
+            for (const char *c = WORDS[j]; *c; c++) {
+                const uint16_t v = (uint16_t)(a[k] + (*c - 'A'));
+                if (w == 2) pat[k][j][n++] = (uint8_t)(v >> 8);
+                pat[k][j][n++] = (uint8_t)v;
+            }
+            pl[j] = n;
+        }
+    uint8_t *buf = heap_caps_malloc(0x10000, MALLOC_CAP_SPIRAM);
+    if (!buf) return 0;
+    int hits = 0;
+    for (int i = 0; i < nb && hits < 3; i++) {
+        if (fseek(f, (long)bl[i] << 16, SEEK_SET) != 0) break;
+        const size_t n = fread(buf, 1, 0x10000, f);
+        for (int k = 0; k < na; k++)
+            for (int j = 0; j < 2; j++)
+                for (size_t o = 0; o + (size_t)pl[j] <= n && hits < 3; o++)
+                    if (buf[o] == pat[k][j][0] && !memcmp(buf + o, pat[k][j], (size_t)pl[j])) hits++;
+    }
+    free(buf);
+    return hits >= 3 ? 'E' : 0;
 }
 static void rom_identify(const char *file, RomInfo *ri)
 {
@@ -930,12 +971,14 @@ static void rom_identify(const char *file, RomInfo *ri)
                     if (RV_ROMS[i].rv == ri->rv) { ri->m = RV_ROMS[i].m; ri->known = true; }
             }
         }
+        if (f) ri->lang = rom_lang_scan(f, ri->m);   /* (2027-01-01) the language, from the text inside */
+        else if (hit >= 0) ri->lang = (char)s_ridx[hit].lang;
         if (f) {
             fclose(f);
             int i = 0;
             while (i < s_ridx_n && s_ridx[i].key != key) i++;
             if (i == s_ridx_n) { if (s_ridx_n == ROM_IDX_MAX) { memmove(s_ridx, s_ridx + 1, sizeof s_ridx[0] * (ROM_IDX_MAX - 1)); i = ROM_IDX_MAX - 1; } else s_ridx_n++; }
-            s_ridx[i] = (RomIdx){ key, (uint32_t)size, (uint32_t)st.st_mtime, v0, v4, ri->fp };
+            s_ridx[i] = (RomIdx){ key, (uint32_t)size, (uint32_t)st.st_mtime, v0, v4, ri->fp, (uint32_t)ri->lang };
             s_ridx_dirty = true;
         }
     }
@@ -10691,9 +10734,10 @@ static void scan_roms(void)
         char *dot = strrchr(base, '.'); if (dot) *dot = 0;
         const char *lang = NULL;
         for (char *t = strtok(base, "_- ."); t; t = strtok(NULL, "_- ."))
-            if (!strcmp(t, "en") || !strcmp(t, "eng") || !strcmp(t, "english")) lang = "EN";
+            if (!strcmp(t, "en") || !strcmp(t, "eng") || !strcmp(t, "english") || !strcmp(t, "idle")) lang = "EN";
             else if (!strcmp(t, "jp") || !strcmp(t, "jpn") || !strcmp(t, "ja") || !strcmp(t, "japan") || !strcmp(t, "japanese")) lang = "JP";
             else if (!strcmp(t, "ko") || !strcmp(t, "kor") || !strcmp(t, "korea") || !strcmp(t, "korean")) lang = "KO";
+        if (!lang && rom_info(s_rom_file[i])->lang == 'E') lang = "EN";   /* (2027-01-01) the name says nothing: the text inside */
         /* (2026-12-29) not when the name already says it ("DMC REVIVAL EN" showed as "DMC REVIVAL EN EN") */
         const size_t nl = strlen(s_rom_name[i]);
         const bool has = lang && nl >= 3 && s_rom_name[i][nl - 3] == ' ' && !strcmp(s_rom_name[i] + nl - 2, lang);
@@ -17504,6 +17548,7 @@ static void net_ui_end(void)
     wifi_off();
     if (s_emu_lent) lent_trace_dump();
     if (s_emu_lent) {                              /* take the emulator's fast memory back in one piece */
+        MENU_BAND(false);                          /* (2027-01-01) the menu send buffer can sit inside it; it comes back by itself */
         s_emu_buf = heap_caps_calloc(1, sizeof(Emu), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         for (int t = 0; !s_emu_buf && t < 12; t++) {   /* (2026-12-27: things that end a moment later - closing
                                                         * connections, tasks still being deleted - get 3 s) */
@@ -19358,6 +19403,8 @@ static void ui_task(void *arg)
     memory_tour();
 #elif TL_AUTOTEST == 17
     selftest();
+#elif TL_AUTOTEST == 19
+    { extern void net_leftover_test(void); net_leftover_test(); }
 #elif TL_AUTOTEST == 14
     {   /* (2026-12-29) classic CUSTOM COLOURS: a few classics (Umino first), the palette changed as from the quick menu */
         const int n = cls_scan_cached(true);
@@ -21031,4 +21078,59 @@ static void selftest(void)
     wifi_transfer_mode();
 }
 #undef STR
+#endif
+
+#if TL_AUTOTEST == 19
+/* ONLINE MEMORY TEST (2026-12-31): the online battle borrows the idle emulator's 65 KB of internal RAM for Wi-Fi and
+ * the secure room connection; afterwards it did not come back in one piece. This repeats Wi-Fi + room HOST (no
+ * game, no second player) three times and logs what is still inside the borrowed space. Build: idf.py -B build-net
+ * -DTAMANEST_DEV=1 -DTAMANEST_AUTOTEST=19 */
+static const char *nt_exchange(esp_transport_handle_t ws, void *ctx, const char *pin)
+{
+    (void)ctx; (void)pin;
+    char in[34];
+    const int64_t until = esp_timer_get_time() + 15000000;
+    while (esp_timer_get_time() < until) {
+        const int n = dc_net_read(ws, in, 33);
+        if (n < 0) return "DISCONNECTED";
+        if (n == 7 && in[0] == 'C') { ESP_LOGW(TAG, "NETTEST: room opened (code received)"); return NULL; }
+    }
+    return "TIMEOUT";
+}
+void net_leftover_test(void)
+{
+    wifi_creds_load(); wifi_txt_import();
+    for (int round = 1; round <= 3; round++) {
+        ESP_LOGW(TAG, "NETTEST %d: start | internal free %u largest %u", round, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        emu_lend();
+        ESP_LOGW(TAG, "NETTEST %d: emulator RAM lent: %s", round, s_emu_lent ? "yes" : "NO");
+        const char *why = NULL;
+        g_wifi_lean = true;
+        const esp_err_t e = wifi_connect(s_wifi_ssid, s_wifi_pass, 12000, &why);
+        g_wifi_lean = false;
+        const char *r = "WI-FI FAILED";
+        if (e == ESP_OK) { online_host_refresh(); r = dc_net_room(DMC_PORT_COLOR, "", NULL, nt_exchange); }
+        ESP_LOGW(TAG, "NETTEST %d: room result: %s", round, r ? r : "ok");
+        wifi_off();
+        MENU_BAND(false);
+        for (int t = 0; t <= 40 && s_emu_lent; t++) {   /* up to 10 s */
+            s_emu_buf = heap_caps_calloc(1, sizeof(Emu), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (s_emu_buf) { s_emu_lent = false; ESP_LOGW(TAG, "NETTEST %d: emulator RAM back after %d ms", round, t * 250); break; }
+            if (t == 0 || t == 12 || t == 40) lent_space_log();
+            vTaskDelay(pdMS_TO_TICKS(250));
+        }
+        if (s_emu_lent) {
+            ESP_LOGE(TAG, "NETTEST %d: emulator RAM NOT back after 10 s", round);
+            s_emu_buf = heap_caps_calloc(1, sizeof(Emu), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            s_emu_lent = false;
+        }
+        if (s_emu_buf && !esp_ptr_internal(s_emu_buf)) {   /* (a failed round: try to get it back into internal RAM) */
+            Emu *in = heap_caps_calloc(1, sizeof(Emu), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (in) { heap_caps_free(s_emu_buf); s_emu_buf = in; }
+        }
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+    ESP_LOGW(TAG, "NETTEST end");
+}
 #endif
