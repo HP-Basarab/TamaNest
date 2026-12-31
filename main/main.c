@@ -11360,7 +11360,7 @@ static void brightness_load_apply(void)
         if (nvs_get_i32(nvs, "clock24", &v) == ESP_OK) s_clock24 = v != 0;
         if (nvs_get_i32(nvs, "speedmem", &v) == ESP_OK) s_speed_remember = v != 0;
         if (nvs_get_i32(nvs, "gsize", &v) == ESP_OK && (v == 8 || v == 12 || v == 14 || v == 15 || v == 16)) s_def_size_q = (int)v;
-        if (nvs_get_i32(nvs, "audef", &v) == ESP_OK && v >= 0 && v < CL_AUDIO_COUNT) s_def_audio = (int)v;
+        if (nvs_get_i32(nvs, "audef", &v) == ESP_OK && v >= 0 && v <= AU_PIEZO) s_def_audio = (int)v;
         if (nvs_get_i32(nvs, "gclock_sk", &v) == ESP_OK) s_gclock_sk = v != 0;
         if (nvs_get_i32(nvs, "bat_sk", &v) == ESP_OK) s_bat_sk = v != 0;
         if (nvs_get_i32(nvs, "bars", &v) == ESP_OK) s_bars_on = v != 0;
@@ -11922,6 +11922,13 @@ static void speed_remember_toggle(void)            /* (2026-12-28: per game; OFF
     game_flag_save("sr", s_speed_remember);
     if (!s_speed_remember) game_speed_save();     /* (OFF: erases this game's key) */
 }
+/* (2026-12-31, owner) SETTINGS > TONE may be PIEZO: the colour Tamagotchis and Digimon Color / Pendulum Color use their
+ * PIEZO, Meets/On/Some their ORIGINAL (= their buzzer, shown as PIEZO); a toy without one (classics) ORIGINAL */
+static int audio_default_here(void)
+{
+    if (s_def_audio != AU_PIEZO) return s_def_audio;
+    return (s_dmc_active || (s_emu && !s_t18 && !s_cls)) ? AU_PIEZO : CL_AUDIO_ORIGINAL;
+}
 static void audio_mode_load(const char *filename)
 {
     clock_sync_load(filename);                    /* (the CLOCK SYNC setting comes with every game start too) */
@@ -11931,7 +11938,7 @@ static void audio_mode_load(const char *filename)
     nvs_handle_t nvs;
     /* ON/Meets exposes its original buzzer as PIEZO at index 0. (2026-12-22, owner: every game starts on ENHANCED -
      * Rurounik's R26 had Meets/On on ORIGINAL and M!X / Digimon Color on PIEZO) */
-    const int32_t fallback = s_def_audio;            /* (2026-12-31: SETTINGS > TONE, ENHANCED unless changed) */
+    const int32_t fallback = audio_default_here();   /* (2026-12-31: SETTINGS > TONE, ENHANCED unless changed) */
     int32_t v = fallback;
     if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) { nvs_get_i32(nvs, k, &v); nvs_close(nvs); }
     s_audio_mode = v >= 0 && v <= AU_PIEZO ? (uint8_t)v : (uint8_t)fallback;
@@ -13442,6 +13449,7 @@ static void size_default_pick(void)
 /* AUDIO (2026-12-08, Rurounik's sound modes): per game, chosen in the quick menu; the picker explains each mode, B puts
  * it on at once (the game's next sound uses it). ENHANCED (the default since 2026-12-11) is not stored (the key is erased). */
 static const char *const AUDIO_NAME[AU_PIEZO + 1] = { "ORIGINAL", "FILTERED", "ENHANCED", "PIEZO" };
+static bool s_audio_info_def;                     /* (SETTINGS > TONE: PIEZO says what toys without it do) */
 static void audio_info(int k)
 {
     static const char *const T[4][4] = {
@@ -13449,8 +13457,9 @@ static void audio_info(int k)
         { "SOFT AND ROUND, WITH", "NO HARSH EDGE. A BIT", "QUIETER. NICE FOR", "QUIET ROOMS AT NIGHT." },
         { "BRIGHTER AND LOUDER,", "STILL WITHOUT THE", "HARSH EDGE. GOOD FOR", "NOISY PLACES." },
         { "LIKE THE SMALL BUZZER", "INSIDE THE REAL TOYS:", "BRIGHT, WITH QUIET", "LOW NOTES." } };
+    static const char *const DEF[4] = { "LIKE THE SMALL BUZZER", "INSIDE THE REAL TOYS.", "TOYS WITHOUT ONE", "PLAY ORIGINAL." };
     if (k == 0 && s_t18) k = 3;                    /* (Meets/On: ORIGINAL is the buzzer sound - shown as PIEZO) */
-    for (int i = 0; i < 4; i++) vlcd_text_small_center(s_opt_y + 7 + i * 11, T[k][i], 2);
+    for (int i = 0; i < 4; i++) vlcd_text_small_center(s_opt_y + 7 + i * 11, k == 3 && s_audio_info_def ? DEF[i] : T[k][i], 2);
 }
 static const char *audio_name(int m)              /* (2026-12-15, owner: same name for the same sound in every game) */
 {
@@ -13468,21 +13477,21 @@ static void audio_pick(void)
     nvs_handle_t nvs;
     if (nvs_open("settings", NVS_READWRITE, &nvs) == ESP_OK) {
         /* the SETTINGS > TONE default is not stored (no key); other choices are kept */
-        if (r == s_def_audio) nvs_erase_key(nvs, k);
+        if (r == audio_default_here()) nvs_erase_key(nvs, k);
         else nvs_set_i32(nvs, k, r);
         nvs_commit(nvs); nvs_close(nvs);
     }
     ESP_LOGI(TAG, "AUDIO for %s: %s", s_audio_file, audio_name(r));
 }
-/* SETTINGS > TONE (2026-12-31): the sound every game starts with until it is given its own (PIEZO is a colour-game
- * choice only, so not offered as everyone's default) */
+/* SETTINGS > TONE (2026-12-31): the sound every game starts with until it is given its own (PIEZO: games without one
+ * use ORIGINAL, audio_default_here) */
 static void audio_default_pick(void)
 {
-    const char *names[CL_AUDIO_COUNT];
-    for (int i = 0; i < CL_AUDIO_COUNT; i++) names[i] = AUDIO_NAME[i];
-    s_title_right = "GAMES";
-    int r = option_pick(IC_AUDIO " TONE", names, CL_AUDIO_COUNT, s_def_audio, audio_info);
-    s_title_right = NULL;
+    const char *names[AU_PIEZO + 1];
+    for (int i = 0; i <= AU_PIEZO; i++) names[i] = AUDIO_NAME[i];
+    s_title_right = "GAMES"; s_audio_info_def = true;
+    int r = option_pick(IC_AUDIO " TONE", names, AU_PIEZO + 1, s_def_audio, audio_info);
+    s_title_right = NULL; s_audio_info_def = false;
     if (r < 0 || r == s_def_audio) return;
     s_def_audio = r;
     save_flag("audef", r);
