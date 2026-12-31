@@ -199,6 +199,7 @@ int pmm_core_frame(uint8_t *out){
     pmm_core_video(out);return loud?1:0;
 }
 /* Structural check for the native chunked state, including the EEPROM in PIO-. */
+static uint32_t s_stat_time;                       /* (TamaNest: the board time when the loaded save was made) */
 static uint32_t readle(const uint8_t *p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 static bool valid_state(const uint8_t *p){
     if(memcmp(p,"PokeMiniStat",12)||readle(p+12)!=0x006b4d50u)return false;
@@ -216,6 +217,7 @@ bool pmm_core_load(uint8_t *in){
     /* Restoring the complete guest state must not replace its RTC/EEPROM
      * with the ESP32 clock. In particular, keep BIOS clock configuration. */
     CommandLine.updatertc=0;
+    s_stat_time=readle(in+16);                    /* ("PokeMiniStat", state id, the time it was saved) */
     return PokeMini_LoadSSStream(in,PMM_STATE_SIZE)!=0;
 }
 
@@ -225,21 +227,47 @@ bool pmm_core_load(uint8_t *in){
 #include "MinxTimers.h"
 bool pmm_core_display_on(void){return core_live&&MinxLCD.DisplayOn;}
 /* The Pokemon mini's clock: the BIOS keeps the date and time the clock was set (EEPROM 0x1FF9..0x1FFE: year % 100,
- * month, day, hour, minute, second; 0x1FFF their sum) and the seconds counter counts from then. Restoring a save put
- * back the counter as it was when the game was left, so the time the game was closed never passed (a player's pet slept
- * all day: its clock was still in the evening). Forward only: the counter never goes back (games measure time with it). */
+ * month, day, hour, minute, second; 0x1FF6..0x1FF8 the seconds counter at that moment, 24 bits; 0x1FFF the sum of
+ * 0x1FF6..0x1FFE - from a real BIOS save on the Mac, 2026-12-31): the time = that date + (counter - that value); games stamp their events with that date (Pokemon
+ * Breeder mini's RAM holds such records). A game reads that date only when it powers on and then counts on with the
+ * counter (Mac, Breeder: its record [counter][date] at RAM 0x1525 follows only the counter). Restoring a save put back
+ * the counter as it was when the game was left, so the time the game was closed never passed (a player's pet slept all
+ * day). CLOCK SYNC: the counter gets the whole difference to the board time when its 24 bits allow (~194 days); a clock
+ * further behind (set to a wrong year) gets the real time since the save, and the date the clock was set moves on by the
+ * rest, so the next power-on (RESTART ROM) shows the board time. Forward only. */
+static bool s_clock_partly;
+bool pmm_core_clock_partly(void){return s_clock_partly;}
+uint8_t pmm_core_peek(uint32_t a){return core_live&&a>=0x1000u&&a<0x2000u?PM_RAM[a-0x1000u]:0;}   /* (developer self-test) */
 static long days_from_civil(long y,unsigned m,unsigned d){y-=m<=2;const long era=(y>=0?y:y-399)/400;const unsigned yoe=(unsigned)(y-era*400);
     const unsigned doy=(153*(m+(m>2?-3:9))+2)/5+d-1;const unsigned doe=yoe*365+yoe/4-yoe/100+doy;return era*146097+(long)doe-719468;}
+static void civil_from_days(long z,long *y,unsigned *m,unsigned *d){z+=719468;const long era=(z>=0?z:z-146096)/146097;const unsigned doe=(unsigned)(z-era*146097);
+    const unsigned yoe=(doe-doe/1460+doe/36524-doe/146096)/365;const unsigned doy=doe-(365*yoe+yoe/4-yoe/100);const unsigned mp=(5*doy+2)/153;
+    *d=doy-(153*mp+2)/5+1;*m=mp<10?mp+3:mp-9;*y=(long)yoe+era*400+(*m<=2);}
 long pmm_core_clock_forward(long now){
     if(!core_live||!EEPROM)return -1;
-    const uint8_t *t=&EEPROM[0x1FF9];
-    if((uint8_t)(t[0]+t[1]+t[2]+t[3]+t[4]+t[5])!=EEPROM[0x1FFF]||t[1]<1||t[1]>12||t[2]<1||t[2]>31||t[3]>23||t[4]>59||t[5]>59)return -1;
+    uint8_t *t=&EEPROM[0x1FF9],sum=0;
+    for(int i=0x1FF6;i<=0x1FFE;i++)sum=(uint8_t)(sum+EEPROM[i]);
+    if(sum!=EEPROM[0x1FFF]||t[1]<1||t[1]>12||t[2]<1||t[2]>31||t[3]>23||t[4]>59||t[5]>59)return -1;
     if(!(PMR_SEC_CTRL&1))return -1;               /* (the counter is not running: the clock was never set) */
     const long set=days_from_civil(2000+t[0],t[1],t[2])*86400L+t[3]*3600L+t[4]*60L+t[5];
-    const long game=set+(long)(MinxTimers.SecTimerCnt&0xFFFFFFu);
-    long add=now-game;
-    if(add<60)return 0;                           /* (behind by less than a minute, or ahead: left alone) */
-    if((long)(MinxTimers.SecTimerCnt&0xFFFFFFu)+add>0xFFFFFFL)return -1;   /* (the 24-bit counter would overflow) */
-    MinxTimers.SecTimerCnt+=(uint32_t)add;
-    return add;
+    const long ref=(long)(EEPROM[0x1FF6]|EEPROM[0x1FF7]<<8|EEPROM[0x1FF8]<<16);
+    const long cnt=(long)(MinxTimers.SecTimerCnt&0xFFFFFFu),diff=now-(set+((cnt-ref)&0xFFFFFFL));
+    if(diff<60)return 0;                          /* (behind by less than a minute, or ahead: left alone) */
+    long real=diff;
+    s_clock_partly=real>0xFFFFFFL-cnt;
+    if(s_clock_partly){
+        real=s_stat_time&&now>(long)s_stat_time?now-(long)s_stat_time:0;
+        if(real>diff)real=diff;
+        if(real>0xFFFFFFL-cnt)real=0xFFFFFFL-cnt;
+    }
+    const long rest=diff-real;
+    if(rest>0){                                   /* the date the clock was set moves on */
+        const long ns=set+rest;long y;unsigned m,d;civil_from_days(ns/86400L,&y,&m,&d);
+        if(y<2000||y>2099)return -1;
+        const long sec=ns%86400L;
+        t[0]=(uint8_t)(y-2000);t[1]=(uint8_t)m;t[2]=(uint8_t)d;t[3]=(uint8_t)(sec/3600);t[4]=(uint8_t)(sec/60%60);t[5]=(uint8_t)(sec%60);
+        sum=0;for(int i=0x1FF6;i<=0x1FFE;i++)sum=(uint8_t)(sum+EEPROM[i]);EEPROM[0x1FFF]=sum;
+    }
+    MinxTimers.SecTimerCnt+=(uint32_t)real;
+    return diff;
 }

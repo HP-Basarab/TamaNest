@@ -151,7 +151,8 @@ void cls_pm_bios(const uint8_t *bios);
 void cls_pm_touch(uint8_t bits);
 void cls_pm_layout(int n);
 bool cls_is_pmini(void);
-long cls_pm_clock_forward(long now);   /* (2026-12-31) Pokemon mini: its clock moved forward to `now` (pmm_core_clock_forward) */
+long cls_pm_clock_forward(long now);
+bool cls_pm_clock_partly(void);   /* (2026-12-31) Pokemon mini: its clock moved forward to `now` (pmm_core_clock_forward) */
 void cls_dp_card(uint32_t us, uint32_t window);
 uint32_t cls_dp_card_window(void);
 bool cls_dp_reader(void);

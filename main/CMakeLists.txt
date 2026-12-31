@@ -80,6 +80,9 @@ endif()
 if(TAMANEST_TOURNAME)   # 2026-12-30: memory tour: only games whose file name contains this text (with TAMANEST_TOURFAM)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_TOUR_NAME="${TAMANEST_TOURNAME}")
 endif()
+if(TAMANEST_STBREEDER)   # 2026-12-31: self-test (AUTOTEST 17) with only Pokemon Breeder
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_ST_BREEDER=1)
+endif()
 if(TAMANEST_TOURQUICK)   # 2026-12-29: memory tour (AUTOTEST 10) with only one Meets/On game + CHECK ONLINE
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_TOUR_QUICK=1)
 endif()

@@ -300,6 +300,10 @@ static void mem_watch_end(void);
 #if TL_AUTOTEST == 10
 static void memory_tour(void);
 #endif
+#if TL_AUTOTEST == 17
+static void selftest(void);
+static int (*s_st_hook)(int64_t ms);              /* (self-test: the running game's script; 1 = leave) */
+#endif
 static void clock_sync_load(const char *filename);   /* (2026-12-16) per-game CLOCK SYNC */
 #include "classic/classic_audio.h"
 #include "dmc_piezo.h"            /* (Rurounik R26) Digimon Color / Pendulum Color buzzer */
@@ -8650,7 +8654,12 @@ static bool cls_step(uint32_t us)                 /* one step of the game; true 
     s_cls_wake_hide &= b;                         /* (forgotten once released) */
     if (b & ~prev) {
         s_cls_act = esp_timer_get_time();
-        if (s_cls_dark) { s_cls_dark = false; s_cls_wake_hide |= b; ESP_LOGI(TAG, "SCREEN OFF: woken by a button"); }
+        if (s_cls_dark) {
+            s_cls_dark = false;
+            /* (Pokemon mini asleep itself: the same press wakes the game too - classic_game.c pm_run_us) */
+            if (!(cls_is_pmini() && !cls_screen_on())) s_cls_wake_hide |= b;
+            ESP_LOGI(TAG, "SCREEN OFF: woken by a button");
+        }
     }
     prev = b;
     cls_run_us(us, (uint8_t)(b & ~s_cls_wake_hide), cls_tone);
@@ -8916,8 +8925,10 @@ static void cls_emu_task(void *arg)
             if (ck_ok && !pm_fwd && cls_is_pmini()) {     /* (2026-12-31) the time it was closed passes for it too */
                 pm_fwd = true;
                 const long a = cls_pm_clock_forward((long)bnow);
-                ESP_LOGI(TAG, "Pokemon mini clock: %s", a > 0 ? "moved forward to the board time" : a == 0 ? "already right" : "not set yet (or out of range)");
-                if (a > 0) ESP_LOGI(TAG, "Pokemon mini clock: %ld s added", a);
+                const bool part = a > 0 && cls_pm_clock_partly();
+                ESP_LOGI(TAG, "Pokemon mini clock: %s", a > 0 ? (part ? "too far behind to catch up while it runs (the time since the save added; RESTART ROM shows the board time)"
+                                                                       : "moved forward to the board time") : a == 0 ? "already right" : "not set yet (or out of range)");
+                if (a > 0) ESP_LOGI(TAG, "Pokemon mini clock: it was %ld s behind", a);
             }
             int was = 0;
             if (cls_clock_follow(board, &was))
@@ -9700,6 +9711,9 @@ static void rom_export(void)
     if (ok) { remove(path); ok = rename(tmp, path) == 0; }
     else remove(tmp);
     free(buf);
+#if TL_AUTOTEST == 17
+    { extern char g_st_export[128]; snprintf(g_st_export, sizeof g_st_export, "%s", ok ? path : ""); }
+#endif
     ESP_LOGI(TAG, "ROM export %s: %s (%lu bytes, %lld ms)", ok ? "done" : "FAILED", path, (unsigned long)size,
              (esp_timer_get_time() - t0) / 1000);
     show_error(ok ? "SAVE EXPORTED" : "EXPORT FAILED", ok ? "SD:/EXPORTS/" : "CHECK SD CARD");
@@ -10071,6 +10085,8 @@ static void game_loop_run(void)
                 if (ms > 20000 && !s_gif_busy && !s_shot_at) { at0 = 0; break; }
                 if (ms > 40000) { at0 = 0; break; }
             }
+#elif TL_AUTOTEST == 17
+            if (!s_st_hook || s_st_hook(ms)) { at0 = 0; break; }   /* (pre-release self-test, 2026-12-31) */
 #elif TL_AUTOTEST == 14
             s_btn_mask = 0;                                  /* (classic CUSTOM COLOURS test, 2026-12-29: Minty's report) */
             if (pal_autotest_step((int)ms)) { at0 = 0; break; }
@@ -12925,6 +12941,9 @@ static void cls_label(const ClsRom *r, char *out, size_t n)
     const char *nw[6]; int nn = 0; char *sv = NULL;           /* the words of the name */
     for (char *q = strtok_r(nm, " ", &sv); q && nn < 6; q = strtok_r(NULL, " ", &sv)) nw[nn++] = q;
     for (char *t = strtok_r(w, " _-.()[]+", &tv); t; t = strtok_r(NULL, " _-.()[]+", &tv)) {
+        bool noise = false;                                       /* (a whole noise word first: "ENGLISH" is not "EN" + "GLISH") */
+        for (size_t i = 0; i < sizeof NOISE / sizeof NOISE[0]; i++) if (!strcmp(t, NOISE[i])) noise = true;
+        if (noise) continue;
         static const char *const PRE[] = { "TAMAGOTCHI", "TMGC", "DIGIMON" };   /* ("TamagotchiYasashii" -> "YASASHII") */
         bool cut = false;
         for (size_t i = 0; i < 3; i++) { const size_t L = strlen(PRE[i]); if (!strncmp(t, PRE[i], L) && t[L]) { t += L; cut = true; } }
@@ -13166,9 +13185,9 @@ static void classic_menu(int grp)
     for (int i = 0; i < n; i++) {
         snprintf(cbase[i], sizeof cbase[i], "%s", roms[i].ci->name);
         for (bool cut = true; cut; ) {
-            static const char *const TAG_[] = { " EN", " JP", " JAPAN" };
+            static const char *const TAG_[] = { " EN", " JP", " JAPAN", " MOD" };   /* (2026-12-31: patched copies join their toy too) */
             cut = false;
-            for (int t = 0; t < 3; t++) {
+            for (int t = 0; t < 4; t++) {
                 const size_t L = strlen(cbase[i]), T = strlen(TAG_[t]);
                 if (L > T && !strcmp(cbase[i] + L - T, TAG_[t])) { cbase[i][L - T] = 0; cut = true; }
             }
@@ -19272,6 +19291,8 @@ static void ui_task(void *arg)
     }
 #elif TL_AUTOTEST == 10
     memory_tour();
+#elif TL_AUTOTEST == 17
+    selftest();
 #elif TL_AUTOTEST == 14
     {   /* (2026-12-29) classic CUSTOM COLOURS: a few classics (Umino first), the palette changed as from the quick menu */
         const int n = cls_scan_cached(true);
@@ -20677,3 +20698,272 @@ void app_main(void)
     xTaskCreatePinnedToCore(display_task, "display_task", 4096, NULL, 4, NULL, 0);
     xTaskCreatePinnedToCore(ui_task, "ui_task", 8192, NULL, 5, &s_ui_task_h, 0);
 }
+
+#if TL_AUTOTEST == 17
+/* PRE-RELEASE SELF-TEST (2026-12-31, owner watching the screen): the new things of the next release, one after the other,
+ * keys pressed by the test; results as "SELFTEST PASS/FAIL" lines. Build: idf.py -B build-st -DTAMANEST_DEV=1
+ * -DTAMANEST_AUTOTEST=17. Exit saves are off (s_autotest): the games' saves stay as they were. */
+char g_st_export[128];
+static int s_st_fails, s_st_n;
+#define STR(c, ...) do { s_st_n++; if (c) ESP_LOGW(TAG, "SELFTEST PASS: " __VA_ARGS__); else { s_st_fails++; ESP_LOGE(TAG, "SELFTEST FAIL: " __VA_ARGS__); } } while (0)
+static int s_st_want_size, s_st_want_audio;
+static int st_defaults_hook(int64_t ms)
+{
+    s_btn_mask = 0;
+    if (ms < 5000) return 0;
+    STR(s_cls || s_size_q == s_st_want_size, "default SIZE used: %d (wanted %d)", s_size_q, s_st_want_size);
+    STR(s_audio_mode == s_st_want_audio, "default TONE used: %s (wanted %s)", AUDIO_NAME[s_audio_mode <= AU_PIEZO ? s_audio_mode : 0], AUDIO_NAME[s_st_want_audio]);
+    return 1;
+}
+static int st_mix_hook(int64_t ms)
+{
+    s_btn_mask = 0;
+    if (ms < 8000) return 0;
+    PetNow pn;
+    if (!pet_now(&pn) || pn.cm < 0) { STR(false, "M!X EZMISTAKE: the pet is not ready (egg / away?)"); return 1; }
+    const int old = pn.cm, want = old < 99 ? old + 1 : old - 1;
+    emu_call(mistakes_job, (void *)(uintptr_t)(want + 1));
+    const bool ok1 = ezm_ok; PetNow p2; const bool rd = pet_now(&p2);
+    STR(ok1 && rd && p2.cm == want, "M!X EZMISTAKE: %d -> %d (read back %d)", old, want, rd ? p2.cm : -1);
+    emu_call(mistakes_job, (void *)(uintptr_t)(old + 1));
+    PetNow p3; STR(pet_now(&p3) && p3.cm == old && ezm_ok, "M!X EZMISTAKE: put back to %d", old);
+    return 1;
+}
+static int st_spacy_hook(int64_t ms)
+{
+    s_btn_mask = 0;
+    if (ms < 8000) return 0;
+    const bool rd = emu_call(color_grow_read_job, NULL);
+    STR(rd && cg_info.p && cg_info.code_ok, "Princess Spacey EN: EZGROW offered (vector %08lx fingerprint %08lx)", (unsigned long)cg_info.rv, (unsigned long)cg_info.fp);
+    STR(virtual_deka_available(), "Princess Spacey EN: VIRTUAL DEKA offered");
+    return 1;
+}
+static int st_moth_hook(int64_t ms)                /* A on the meter icon, then B through its pages */
+{
+    static const struct { int t; uint8_t m; } K[] = { {3000,1}, {4500,2}, {7000,2}, {9500,2}, {12000,2}, {14500,2} };
+    uint8_t m = 0;
+    for (unsigned i = 0; i < sizeof K / sizeof K[0]; i++) if (ms >= K[i].t && ms < K[i].t + 250) m = K[i].m;
+    s_btn_mask = m;
+    if (ms < 18000) return 0;
+    STR(true, "Mothra ES: meter pages opened, still running at 18 s (a crash would have restarted TamaNest)");
+    return 1;
+}
+static int s_st_pp_old; static uint32_t s_st_pp_at; static uint8_t s_st_orig[128], s_st_pink[128]; static int s_st_pp_len, s_st_pp_step;
+static int st_pink_hook(int64_t ms)
+{
+    s_btn_mask = 0;
+    if (s_st_pp_step == 0 && ms >= 4000) {
+        s_st_pp_step = 1;
+        s_pink_poop = 1; game_flag_save("pp", 1);
+        emu_call_here(poop_live_job, (void *)1);
+        STR(s_pp_mode == 1 && s_pp_result == 0 && s_pp_n > 0, "PINK on in a colour game (%d poop pictures, result %d)", s_pp_n, s_pp_result);
+        if (s_pp_n > 0) {
+            s_st_pp_at = s_pp_at[0];
+            const uint32_t b = (s_st_pp_at >> 16) & 127u, o = s_st_pp_at & 0xFFFFu;
+            const int c = s_pp_orig[b] ? (s_pp_orig[b][o + 2] | s_pp_orig[b][o + 3] << 8) : 0;
+            s_st_pp_len = 2 * c > (int)sizeof s_st_orig ? (int)sizeof s_st_orig : 2 * c;
+            if (s_pp_orig[b] && s_pp_copy[b]) { memcpy(s_st_orig, s_pp_orig[b] + o + 6, s_st_pp_len); memcpy(s_st_pink, s_pp_copy[b] + o + 6, s_st_pp_len); }
+            STR(s_st_pp_len && memcmp(s_st_orig, s_st_pink, s_st_pp_len), "PINK: the poop colours in the game differ from the ROM's");
+        }
+    }
+    if (s_st_pp_step == 1 && ms >= 8000) {
+        s_st_pp_step = 2;
+        game_restart();
+        const uint32_t b = (s_st_pp_at >> 16) & 127u;
+        STR(s_pp_mode == 1 && s_pp_copy[b] && s_emu->rom_src[b] == s_pp_copy[b], "PINK still on after RESTART ROM");
+    }
+    if (s_st_pp_step == 2 && ms >= 12000) { s_st_pp_step = 3; s_export_req = true; return 1; }   /* (EXPORT SAVE, then out) */
+    return 0;
+}
+static int st_pink2_hook(int64_t ms)
+{
+    s_btn_mask = 0;
+    if (ms < 5000) return 0;
+    STR(s_pp_mode == 1, "PINK on again after leaving and starting the game again");
+    s_pink_poop = s_st_pp_old; game_flag_save("pp", s_st_pp_old);   /* (the owner's own choice back) */
+    emu_call_here(poop_live_job, (void *)(intptr_t)(s_st_pp_old == 1));
+    return 1;
+}
+static int s_st_pm_step; static int64_t s_st_pm_t;
+static void st_pm_record(const char *when)          /* Pokemon Breeder mini's clock record (Mac: RAM 0x1525 counter, 0x1528 date) */
+{
+    uint8_t r[6]; for (int i = 0; i < 6; i++) r[i] = pmm_core_peek(0x1528 + i);
+    ESP_LOGW(TAG, "SELFTEST: Pokemon Breeder clock %s: 20%02u-%02u-%02u %02u:%02u:%02u", when, r[0], r[1], r[2], r[3], r[4], r[5]);
+}
+static int st_breeder_hook(int64_t ms)
+{
+    s_btn_mask = 0;
+    const bool on = cls_screen_on();
+    if (s_st_pm_step == 0 && ms >= 15000) {        /* the clock: as loaded (log "Pokemon mini clock"), then RESTART ROM */
+        st_pm_record("after loading");
+        s_st_pm_step = 1;
+        if (cls_pm_clock_partly()) { ESP_LOGW(TAG, "SELFTEST: Pokemon Breeder: RESTART ROM (its clock was too far behind)"); cls_restart(); }
+        else s_st_pm_step = 2;
+    }
+    if (s_st_pm_step == 1 && ms >= 45000) {
+        st_pm_record("after RESTART ROM");
+        rtc_time_t t; bool lost = false;
+        STR(rtc_read(&t, &lost) && pmm_core_peek(0x1528) == t.year % 100 && pmm_core_peek(0x1529) == t.month && pmm_core_peek(0x152a) == t.day,
+            "Pokemon Breeder: its date is the board's after RESTART ROM");
+        s_st_pm_step = 2;
+    }
+    if (s_st_pm_step == 2) {                       /* waiting for the game to switch its own screen off (up to 35 min) */
+        if (!on) { if (!s_st_pm_t) s_st_pm_t = ms; if (ms - s_st_pm_t > 3000) { s_st_pm_step = 3; s_st_pm_t = ms; ESP_LOGW(TAG, "SELFTEST: Pokemon Breeder switched its screen off after %lld s", ms / 1000); } }
+        else s_st_pm_t = 0;
+        if (ms > 35LL * 60 * 1000) { STR(false, "Pokemon Breeder: its screen did not go off in 35 min"); return 1; }
+        return 0;
+    }
+    if (s_st_pm_step == 3) {                       /* one press of A, like a player */
+        if (ms - s_st_pm_t < 20000) return 0;      /* (asleep for 20 s first) */
+        s_btn_mask = ms - s_st_pm_t < 20200 ? 1 : 0;
+        if (ms - s_st_pm_t > 28000) { STR(cls_screen_on(), "Pokemon Breeder: one press woke it from its own sleep"); return 1; }
+    }
+    return 0;
+}
+static int st_colour_file(bool want_no_own)        /* a colour Tamagotchi (4 MB, has a save), none of its own SIZE / TONE */
+{
+    nvs_handle_t nvs; const bool op = nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK;
+    int pick = -1;
+    for (int i = 0; i < s_rom_count && pick < 0; i++) {
+        const RomInfo *ri = rom_info(s_rom_file[i]);
+        if (ri->family != 1) continue;
+        char sp[160]; struct stat st; save_path(sp, sizeof sp, s_rom_file[i], ".sav");
+        if (stat(sp, &st) != 0) continue;
+        if (want_no_own && op) {
+            const uint32_t f = rs_fnv((const uint8_t *)s_rom_file[i], strlen(s_rom_file[i]));
+            int32_t v; char k[16];
+            if (pic_get(nvs, "size", f, &v)) continue;
+            audio_key(k, sizeof k, s_rom_file[i]); if (nvs_get_i32(nvs, k, &v) == ESP_OK) continue;
+        }
+        pick = i;
+    }
+    if (op) nvs_close(nvs);
+    return pick;
+}
+static bool st_start(const char *file, int (*hook)(int64_t))
+{
+    s_st_hook = hook; s_autotest = true; s_load_err = NULL;
+    ESP_LOGW(TAG, "SELFTEST: starting %s", file);
+    const bool ok = game_start(file);
+    if (ok) game_loop(); else ESP_LOGE(TAG, "SELFTEST: %s did not start (%s)", file, s_load_err ? s_load_err : "?");
+    s_autotest = false; s_st_hook = NULL;
+    return ok;
+}
+static bool st_cls_start(const char *needle, bool by_name, int (*hook)(int64_t))
+{
+    const int n = cls_scan_cached(true);
+    for (int i = 0; i < n; i++) {
+        const ClsRom *c = &s_cls_cache[i];
+        const char *fn = c->real ? c->real : c->file;
+        if (by_name ? strcmp(c->ci->name, needle) != 0 : strcmp(fn, needle) != 0) continue;
+        static EXT_RAM_BSS_ATTR char path[RF_PATH_MAX];
+        cls_rom_path(c, path, sizeof path);
+        s_st_hook = hook; s_autotest = true;
+        ESP_LOGW(TAG, "SELFTEST: starting %s (%s)", fn, c->ci->name);
+        const bool ok = cls_start(path, c->file, c->ci);
+        if (ok) game_loop();
+        s_autotest = false; s_st_hook = NULL;
+        return ok;
+    }
+    ESP_LOGE(TAG, "SELFTEST: classic %s not found", needle);
+    return false;
+}
+static void selftest(void)
+{
+    {   static const char id[] = __DATE__ " " __TIME__;   /* (once per build) */
+        char got[32] = ""; size_t gl = sizeof got; nvs_handle_t h;
+        if (nvs_open("dev", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_get_str(h, "selftest", got, &gl);
+            const bool done = !strcmp(got, id);
+            if (!done) { nvs_set_str(h, "selftest", id); nvs_commit(h); }
+            nvs_close(h);
+            if (done) { ESP_LOGW(TAG, "SELFTEST: already run for this build"); return; }
+        }
+    }
+    ESP_LOGW(TAG, "SELFTEST start");
+    scan_roms();
+#ifdef TL_ST_BREEDER
+    s_st_pm_step = 0; s_st_pm_t = 0;
+    st_cls_start("POKEMON BREEDER", true, st_breeder_hook);
+    ESP_LOGW(TAG, "SELFTEST end: %d checks, %d failed", s_st_n, s_st_fails);
+    return;
+#endif
+    /* 6. Meets / Some: no "not tested" notice */
+    static const char *const MS[] = { "meets_fantasy_jp.bin", "meets_sanrio_jp.bin", "meets_fantasy_en.bin", "meets_sanrio_en.bin" };
+    for (unsigned i = 0; i < 4; i++) STR(rom_optimised(MS[i]), "%s: no \"not tested\" notice", MS[i]);
+    /* 4. Gunther's patched P1 / P2: names and families */
+    {   const int n = cls_scan_cached(true);
+        for (int i = 0; i < n; i++) {
+            const ClsRom *c = &s_cls_cache[i];
+            static EXT_RAM_BSS_ATTR char path[RF_PATH_MAX];
+            cls_rom_path(c, path, sizeof path);
+            if (!strstr(path, "TEST 2026-12-31")) continue;
+            char lab[48], base[48]; cls_label(c, lab, sizeof lab);
+            snprintf(base, sizeof base, "%s", c->ci->name);
+            for (bool cut = true; cut; ) {
+                static const char *const T_[] = { " EN", " JP", " JAPAN", " MOD" }; cut = false;
+                for (int t = 0; t < 4; t++) { const size_t L = strlen(base), T = strlen(T_[t]); if (L > T && !strcmp(base + L - T, T_[t])) { base[L - T] = 0; cut = true; } }
+            }
+            ESP_LOGW(TAG, "SELFTEST: classic list: %-40s -> \"%s\" (family %s)", c->real ? c->real : c->file, lab, base);
+        }
+    }
+    /* 1. defaults: SIZE FULL and TONE PIEZO for a colour game without its own; a classic -> ORIGINAL */
+    const int def_q = s_def_size_q, def_a = s_def_audio;
+    {   const int i = st_colour_file(true);
+        if (i < 0) STR(false, "defaults: no colour game without its own SIZE / TONE");
+        else {
+            static char f[64]; snprintf(f, sizeof f, "%s", s_rom_file[i]);
+            s_def_size_q = 15; s_def_audio = AU_PIEZO; s_st_want_size = 15; s_st_want_audio = AU_PIEZO;
+            st_start(f, st_defaults_hook);
+        }
+        s_st_want_audio = CL_AUDIO_ORIGINAL; s_def_audio = AU_PIEZO;
+        {   char k[16]; nvs_handle_t nvs; int32_t v; bool own = false;
+            audio_key(k, sizeof k, "TamagotchiP1.bin");
+            if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) { own = nvs_get_i32(nvs, k, &v) == ESP_OK; nvs_close(nvs); }
+            if (own) ESP_LOGW(TAG, "SELFTEST: P1 has its own TONE - classic default not checked");
+            else st_cls_start("TamagotchiP1.bin", false, st_defaults_hook);
+        }
+        s_def_size_q = def_q; s_def_audio = def_a;
+    }
+    /* 3. M!X EZMISTAKE */
+    {   int pick = -1;
+        for (int i = 0; i < s_rom_count && pick < 0; i++) {
+            if (strncmp(s_rom_file[i], "mix_", 4)) continue;
+            char sp[160]; struct stat st; save_path(sp, sizeof sp, s_rom_file[i], ".sav");
+            if (stat(sp, &st) == 0) pick = i;
+        }
+        if (pick < 0) STR(false, "M!X: no M!X game with a save"); else { static char f[64]; snprintf(f, sizeof f, "%s", s_rom_file[pick]); st_start(f, st_mix_hook); }
+    }
+    /* 5. Princess Spacey EN */
+    st_start("iDL_Princess_Spacey_EN.bin", st_spacy_hook);
+    /* 8. PINK poop: on, RESTART ROM, EXPORT SAVE (normal colours in the file), start again */
+    {   const int i = st_colour_file(false);
+        if (i < 0) STR(false, "pink: no colour game with a save");
+        else {
+            static char f[64]; snprintf(f, sizeof f, "%s", s_rom_file[i]);
+            s_st_pp_old = s_pink_poop; s_st_pp_step = 0; g_st_export[0] = 0;
+            /* (the game's own POOP choice is loaded at its start: remember it for putting back) */
+            st_start(f, st_pink_hook);
+            if (!g_st_export[0]) STR(false, "pink: EXPORT SAVE did not write a file");
+            else {
+                FILE *e = fopen(g_st_export, "rb"); uint8_t got[128] = { 0 };
+                const bool rd = e && fseek(e, (long)(s_st_pp_at + 6), SEEK_SET) == 0 && fread(got, 1, s_st_pp_len, e) == (size_t)s_st_pp_len;
+                if (e) fclose(e);
+                STR(rd && s_st_pp_len && !memcmp(got, s_st_orig, s_st_pp_len), "pink: the exported file has the game's own poop colours");
+                remove(g_st_export);
+            }
+            st_start(f, st_pink2_hook);
+        }
+    }
+    /* Mothra ES: the meter pages (a player's crash) */
+    st_cls_start("MothraES.bin", false, st_moth_hook);
+    /* 7. Pokemon Breeder: clock (log line "Pokemon mini clock"), then its own screen off and a press */
+    s_st_pm_step = 0; s_st_pm_t = 0;
+    st_cls_start("POKEMON BREEDER", true, st_breeder_hook);
+    ESP_LOGW(TAG, "SELFTEST end: %d checks, %d failed", s_st_n, s_st_fails);
+    /* 2. NestManager: opened for the check from the computer */
+    ESP_LOGW(TAG, "SELFTEST: opening NESTMANAGER (shells tab checked from the computer)");
+    wifi_transfer_mode();
+}
+#undef STR
+#endif

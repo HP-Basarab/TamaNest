@@ -25,6 +25,8 @@ bool pmm_core_display_on(void);
 /* (TamaNest 2026-12-31) the game's clock (the EEPROM time stamp + the seconds counter) moved forward to the board time
  * `now` (seconds since 1970, local time); never backwards. Returns the seconds added, 0 if none, -1 if no time is set. */
 long pmm_core_clock_forward(long now);
+bool pmm_core_clock_partly(void);
+uint8_t pmm_core_peek(uint32_t a);   /* (the last clock_forward could not catch up fully while the game runs) */
 void pmm_audio_enable(bool on);
 /* Modes 0..2: native PCM, Filtered and Enhanced (timer-driven synthesis).
  * UI sets mode; the native audio callback owns synthesis state. */

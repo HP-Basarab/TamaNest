@@ -420,6 +420,7 @@ bool cls_open(const ClsInfo *ci, const uint8_t *rom)
         if (!s_pmsnap || !s_pmfr || !s_pmwk) { cls_close(); return false; }
         s_ci = ci; s_rom = rom;
         if (!pmm_core_start((uint8_t *)rom, s_pm_bios)) { cls_close(); return false; }   /* (it uses the ROM in place) */
+        { void pm_wake_reset(void); pm_wake_reset(); }
         s_pm = true; s_pm_bad = false;
         pmm_audio_enable(true);
         cls_rebase();
@@ -935,17 +936,24 @@ void cls_pm_touch(uint8_t bits) { s_pm_touch = bits & (CLS_PM_UP | CLS_PM_DOWN |
 void cls_pm_layout(int n) { if (n >= 96 && n <= 128 && n != s_pm_n) { s_pm_n = n; s_force = true; } }
 bool cls_is_pmini(void) { return s_pm; }
 /* (2026-12-31, a player: "times out to a blank screen and will not work again unless RESTART ROM") the game switches its
- * LCD off in its own sleep, and only the Pokemon mini's POWER button wakes it - which TamaNest never pressed. Once the
- * game's screen has been off for 2 s of game time, a press of any key reaches it as POWER (held while the key is). */
-static uint64_t s_pm_off_us; static bool s_pm_wake;
+ * LCD off in its own sleep and only wakes from the console's POWER button pressed twice (classic/pm_wake.h, found on
+ * the Mac). Once the game's screen has been off for 2 s of game time, a fresh press of any key starts that sequence;
+ * the player's keys reach the game again once released. */
+#include "classic/pm_wake.h"
+static uint64_t s_pm_off_us; static PmWake s_pmw; static uint8_t s_pm_user; static bool s_pm_hold;
+void pm_wake_reset(void) { s_pm_off_us = 0; s_pmw.st = 0; s_pm_user = 0; s_pm_hold = false; }
 long cls_pm_clock_forward(long now) { return s_pm ? pmm_core_clock_forward(now) : -1; }
+bool cls_pm_clock_partly(void) { return s_pm && pmm_core_clock_partly(); }
 static void pm_run_us(uint32_t us, uint8_t keys)
 {
     uint8_t k = (uint8_t)((keys & 7) | (s_pm_touch & ~CLS_PM_SELECT));
-    if (pmm_core_display_on()) s_pm_off_us = 0; else if (s_pm_off_us < 4000000u) s_pm_off_us += us;
-    if (!k) s_pm_wake = false;
-    else if (!s_pm_wake && s_pm_keys == 0 && s_pm_off_us >= 2000000u) s_pm_wake = true;
-    if (s_pm_wake) k = 0x80;                      /* (bit 7 = MINX_KEY_POWER in pmm_core_keys) */
+    const bool on = pmm_core_display_on();
+    if (on) s_pm_off_us = 0; else if (s_pm_off_us < 4000000u) s_pm_off_us += us;
+    const bool fresh = k && !s_pm_user;
+    s_pm_user = k;
+    if (!pmw_busy(&s_pmw) && fresh && !on && s_pm_off_us >= 2000000u) { pmw_start(&s_pmw); s_pm_hold = true; }
+    if (pmw_busy(&s_pmw)) k = pmw_step(&s_pmw, us, on);   /* (POWER: bit 7 = MINX_KEY_POWER in pmm_core_keys) */
+    else if (s_pm_hold) { if (k) k = 0; else s_pm_hold = false; }   /* (the press that woke it is not a game press) */
     if (k != s_pm_keys) { s_pm_keys = k; pmm_core_keys(k); }
     s_us += us;
     const uint64_t due = s_us * 72u / 1000000u;
