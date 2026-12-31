@@ -23,6 +23,7 @@ int wifi_rssi(void);                                     /* signal of the last c
 
 /* HTTPS GET into a buffer (text, zero-terminated). Follows redirects. */
 esp_err_t net_get_text(const char *url, char *buf, size_t max);
+esp_err_t net_get_text_quick(const char *url, char *buf, size_t max);   /* one try, no retries */
 /* HTTPS GET into a file: downloaded into PSRAM first, then Wi-Fi is SWITCHED OFF and the file written (as
  * path.tmp, renamed when complete). progress(done, total) may be NULL; total is 0 if the server did not say.
  * Returns ESP_OK only for a complete file. Up to 3 tries. */

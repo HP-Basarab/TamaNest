@@ -266,6 +266,10 @@ esp_err_t net_get_text(const char *url, char *buf, size_t max)
     }
     return e;
 }
+esp_err_t net_get_text_quick(const char *url, char *buf, size_t max)   /* (2026-12-31) one try, for small optional files */
+{
+    return net_get_text_once(url, buf, max);
+}
 esp_err_t net_download(const char *url, const char *path, void (*progress)(long done, long total))
 {
     esp_err_t e = ESP_FAIL;

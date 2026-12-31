@@ -17246,6 +17246,63 @@ static void wifi_creds_load(void)
 #endif
     nvs_close(nvs);
 }
+/* ONLINE SERVER (2026-12-31, owner): online play goes through the TamaNest relay (Rurounik's Cloudflare Worker). Its address
+ * is built in, but our website's online.json may name another one: TamaNest reads it at most once a day, when it has just
+ * connected for online play, and remembers it (NVS "online"/"host"). If the website cannot be reached, the remembered or
+ * built-in address is used. So the relay can move without a firmware update. */
+#define ONLINE_HOST_DEFAULT "tamanest-link.tamanest.workers.dev"
+#define ONLINE_INFO_URL "https://waviegotchi.github.io/TamaNest/online.json"
+static char s_online_host[64];
+static bool online_host_ok(const char *h)          /* a plain host name: letters, digits, '-' and '.', at least one dot */
+{
+    size_t n = strlen(h); bool dot = false;
+    if (n < 4 || n >= sizeof s_online_host || h[0] == '.' || h[0] == '-' || h[n - 1] == '.') return false;
+    for (size_t i = 0; i < n; i++) {
+        const char c = h[i];
+        if (c == '.') dot = true;
+        else if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+    }
+    return dot;
+}
+static const char *online_host(void)
+{
+    if (!s_online_host[0]) {
+        nvs_handle_t nvs; size_t n = sizeof s_online_host;
+        if (nvs_open("online", NVS_READONLY, &nvs) == ESP_OK) {
+            if (nvs_get_str(nvs, "host", s_online_host, &n) != ESP_OK || !online_host_ok(s_online_host)) s_online_host[0] = 0;
+            nvs_close(nvs);
+        }
+        if (!s_online_host[0]) snprintf(s_online_host, sizeof s_online_host, "%s", ONLINE_HOST_DEFAULT);
+    }
+    return s_online_host;
+}
+static void online_host_refresh(void)              /* Wi-Fi is connected: look at online.json once a day */
+{
+    online_host();
+    const uint32_t day = (uint32_t)(time(NULL) / 86400);
+    nvs_handle_t nvs; uint32_t last = 0;
+    if (nvs_open("online", NVS_READWRITE, &nvs) != ESP_OK) return;
+    nvs_get_u32(nvs, "day", &last);
+    if (last == day && day > 20000) { nvs_close(nvs); return; }   /* (a clock not set yet: always look) */
+    static char buf[256];
+    const esp_err_t e = net_get_text_quick(ONLINE_INFO_URL, buf, sizeof buf);
+    if (e == ESP_OK) {
+        nvs_set_u32(nvs, "day", day);
+        const char *k = strstr(buf, "\"host\"");
+        char h[sizeof s_online_host] = "";
+        if (k && (k = strchr(k + 6, '"')) != NULL) {
+            const char *end = strchr(k + 1, '"');
+            if (end && end - k - 1 < (int)sizeof h) { memcpy(h, k + 1, end - k - 1); h[end - k - 1] = 0; }
+        }
+        if (online_host_ok(h) && strcmp(h, s_online_host)) {
+            snprintf(s_online_host, sizeof s_online_host, "%s", h);
+            if (strcmp(h, ONLINE_HOST_DEFAULT)) nvs_set_str(nvs, "host", h); else nvs_erase_key(nvs, "host");
+            ESP_LOGI(TAG, "Online server: %s (from the website)", h);
+        }
+        nvs_commit(nvs);
+    } else ESP_LOGI(TAG, "Online server: website not reached (%s), using %s", esp_err_to_name(e), s_online_host);
+    nvs_close(nvs);
+}
 static void wifi_creds_save(void)
 {
     nvs_handle_t nvs;

@@ -203,7 +203,9 @@ static const char *dc_net_exchange(esp_transport_handle_t ws,void *context,const
 }
 #include "esp_tls.h"
 #include <stdio.h>
+#ifndef DC_ROOM_HOST   /* (TamaNest 2026-12-31: main.c gives online_host(), which our website can change) */
 #define DC_ROOM_HOST "tamanest-link.tamanest.workers.dev"
+#endif
 static char dc_net_detail[21];
 #ifdef TN_PLUS_TASK
 #include "psa/crypto.h"
@@ -384,7 +386,7 @@ static const char *dc_net_connect(Dmc *d,uint8_t mode,const char *pin)
     g_wifi_lean=true;
     esp_err_t e=wifi_connect(s_wifi_ssid,s_wifi_pass,12000,&error);
     g_wifi_lean=false;
-    if(e==ESP_OK)error=dc_net_room(mode,pin,&b,dc_net_exchange);
+    if(e==ESP_OK){online_host_refresh();error=dc_net_room(mode,pin,&b,dc_net_exchange);}   /* (TamaNest: online_host_refresh) */
     wifi_off();
 #ifdef ESP_PLATFORM
     dc_net_return();
