@@ -315,6 +315,7 @@ static volatile uint8_t s_audio_mode;
 static int s_def_size_q = 12;                     /* 8 SMALL, 12 PERFECT (1.54 NORMAL), 14 LARGE, 15 FULL, 16 1.54 SHARP */
 static int s_def_audio = 2;                       /* CL_AUDIO_ENHANCED */
 static volatile int s_dmc_zoom = 4;   /* (2026-12-28) the Digimon picture's zoom (dc_zoom), for the SIZE SMALL layout */
+static bool s_cls_gaps, s_cls_ghost; /* (2026-12-31, Discord) classic PICTURE > LCD GAPS / GHOSTING, per game (GFLAG "lg" / "lh") */
 static int s_pink_poop;            /* (2026-12-30, Discord: "make the poop pink like the TV show") Digimon Color / Pendulum Color, per game:
                                     * POOP COLOUR 0 normal, 1 pink, 2 rainbow (2026-12-31) */
 static volatile bool s_dmc_active;  /* (Rurounik R26) a Digimon Color / Pendulum Color game: GPCE4 owns its CPU, so s_emu stays NULL */
@@ -3167,6 +3168,25 @@ void bsp_r02_frame_stage(int x0,int y0,int x1,int y1,const uint16_t *src);
 bool bsp_r02_frame_end(int x0,int y0,int x1,int y1,bool native_pixels);
 #endif
 
+/* LCD GAPS (classics, 2026-12-31): the 1-panel-pixel line between two dot cells shows the background (bgl: the row of the
+ * screen picture, or paper), or for Tama-Go / Friends (cells that touch) gapa/64 of it over the dot */
+static void cls_gap_line(uint16_t *line, int q0, int q1, const uint8_t *gx, bool all, const uint16_t *bgl, uint16_t paper_sw, int gapa)
+{
+    for (int q = q0; q < q1; q++) {
+        if (!all && !gx[q]) continue;
+        const uint16_t b = bgl ? bgl[q] : paper_sw;
+        if (gapa >= 64) { line[q] = b; continue; }
+        line[q] = __builtin_bswap16(mixa565(__builtin_bswap16(b), __builtin_bswap16(line[q]), gapa * 4));
+    }
+}
+static inline bool cls_ghost_key(uint16_t k) { return k > CLS_KEY_GHOST0 && k <= CLS_KEY_GHOST0 + 7; }
+static inline uint16_t cls_ghost_px(uint16_t k, uint16_t ink, uint16_t under, bool fx)   /* a fading dot: swapped panel colour */
+{
+    uint16_t c = mixa565(ink, under, (k - CLS_KEY_GHOST0) * 13);
+    if (fx) c = s_col_lut[c];
+    return (uint16_t)((c >> 8) | (c << 8));
+}
+
 static void game_present(void)
 {
 #if TL_AUTOTEST
@@ -3359,6 +3379,23 @@ static void game_present(void)
 #endif
     const int lx0 = X0 - s_ax;                         /* slice of the lines that is sent */
     int built = -1, flip = 0;
+    static uint8_t gapx[SCR_W], gapy[SCR_W];          /* LCD GAPS (classics): panel columns / rows of the cell lines */
+    int gx0 = 0, gx1 = 0, gy0 = 0, gy1 = 0, gapa = 64;
+    bool gaps = false;
+    if (s_cls) {
+        int ox, oy, pg, gw, gh;
+        if (cls_dot_grid(&ox, &oy, &pg, &gw, &gh, &gapa) && pg > 1) {
+            gaps = true; gx0 = gy0 = s_area; gx1 = gy1 = 0;
+            for (int q = 0; q < s_area; q++) {
+                const int g = s_srcx[q];
+                const bool inx = g >= ox && g < ox + gw * pg, iny = g >= oy && g < oy + gh * pg;
+                gapx[q] = inx && (g - ox) % pg == pg - 1 && s_edge[q];
+                gapy[q] = iny && (g - oy) % pg == pg - 1 && s_edge[q];
+                if (inx) { if (q < gx0) gx0 = q; gx1 = q + 1; }
+                if (iny) { if (q < gy0) gy0 = q; gy1 = q + 1; }
+            }
+        }
+    }
 #if CONFIG_TAMANEST_BOARD_LCD154
     bsp_r02_frame_begin();
 #endif
@@ -3427,6 +3464,7 @@ static void game_present(void)
                         if (k == INKC) for (int q = p; q < e; q++) lineN[q] = inkp;
                         else if (k == CLS_KEY_BG) memcpy(lineN + p, bgl + p, (size_t)(e - p) * 2);
                         else if (k == CLS_KEY_GH) memcpy(lineN + p, ghl + p, (size_t)(e - p) * 2);
+                        else if (cls_ghost_key(k)) for (int q = p; q < e; q++) lineN[q] = cls_ghost_px(k, INKC, gh[q], fx);
                         else { uint16_t c = fx ? s_col_lut[k] : k; c = (uint16_t)((c >> 8) | (c << 8)); for (int q = p; q < e; q++) lineN[q] = c; }
                         p = e;
                     }
@@ -3437,12 +3475,14 @@ static void game_present(void)
                         if (e > pe) e = pe;
                         for (; q < e; q++) {
                             const uint16_t k = src[s_srcx[q]];
-                            if (k != CLS_KEY_BG && k != CLS_KEY_GH) continue;
+                            if (k != CLS_KEY_BG && k != CLS_KEY_GH && !cls_ghost_key(k)) continue;
                             uint16_t c = (uint16_t)((lineN[q] >> 8) | (lineN[q] << 8));
                             c = mixa565(0, c, 26);
                             lineN[q] = (uint16_t)((c >> 8) | (c << 8));
                         }
                     }
+                    if (gaps && py >= gy0 && py < gy1)
+                        cls_gap_line(lineN, lx0 > gx0 ? lx0 : gx0, pe < gx1 ? pe : gx1, gapx, gapy[py], bgl, 0, gapa);
                     if (s_pad_spr) pad_overlay(yy, lineN, lx0, w);
                     memcpy(o, lineN + lx0, (size_t)w * 2);
                     o += w;
@@ -3455,6 +3495,7 @@ static void game_present(void)
                     if (k == INKC) { lineN[p] = inkp; continue; }
                     if (k == CLS_KEY_BG) out = bgl[p];
                     else if (k == CLS_KEY_GH) out = ghl[p];
+                    else if (cls_ghost_key(k)) out = cls_ghost_px(k, INKC, gh[p], fx);
                     else if (k == CLS_KEY_ION || k == CLS_KEY_IOFF) {   /* icon cell: blend by coverage */
                         const int cov = icm ? icm[p] : 0;
                         if (!cov) out = bgl[p];
@@ -3476,6 +3517,8 @@ static void game_present(void)
                     }
                     lineN[p] = out;
                 }
+                if (gaps && py >= gy0 && py < gy1)
+                    cls_gap_line(lineN, lx0 > gx0 ? lx0 : gx0, lx0 + w < gx1 ? lx0 + w : gx1, gapx, gapy[py], bgl, 0, gapa);
                 if (s_pad_spr) pad_overlay(yy, lineN, lx0, w);   /* Yasashii's buttons reaching into the game */
                 memcpy(o, lineN + lx0, (size_t)w * 2);
                 o += w;
@@ -3488,8 +3531,11 @@ static void game_present(void)
                 const int SH = (4 * s_area + 192) / 384;
                 const uint16_t INKC = cls_ink();
                 const uint16_t *src = s_shown[sy], *ssrc = py >= SH ? s_shown[s_srcx[py - SH]] : NULL;
+                const bool grow = gaps && py >= gy0 && py < gy1, gline = grow && gapy[py];
+                const uint16_t PAPERC = cls_paper();
                 for (int p = lx0; p < lx0 + w; p++) {
-                    const uint16_t k = src[s_srcx[p]];
+                    uint16_t k = src[s_srcx[p]];
+                    if (grow && p >= gx0 && p < gx1 && (gline || gapx[p])) k = gapa >= 64 ? PAPERC : mixa565(PAPERC, k, gapa * 4);   /* (LCD GAPS) */
                     uint16_t c = k;
                     if (bgr) c = (uint16_t)((c >> 11) | (c & 0x07E0) | ((c & 0x1F) << 11));
                     if (inv) c = (uint16_t)~c;
@@ -8605,7 +8651,14 @@ static bool cls_step(uint32_t us)                 /* one step of the game; true 
     /* (2026-12-16) not while SCREEN OFF has blanked it: building the picture was ~20% of the work (Uratama, Mac) */
     const bool ch = !s_cls_dark && cls_picture(&s_gram[0][0]);
     bool r02_publish=false;
-    if (ch) { if (!s_cpic_pend) s_cpic_since = gt; s_cpic_pend = true; s_cpic_last = gt; }
+    const bool gonly = ch && cls_ghost_only();     /* (GHOSTING: only fading dots redrawn - a still picture, shown at once, not "drawing") */
+    if (ch && !gonly) { if (!s_cpic_pend) s_cpic_since = gt; s_cpic_pend = true; s_cpic_last = gt; }
+    if (gonly && !s_cpic_pend) {
+        xSemaphoreTake(s_ready_mtx, portMAX_DELAY);
+        memcpy(s_ready, s_gram, GRAM_W * GRAM_H * sizeof(uint16_t));
+        s_ready_new = true; s_ready_t = esp_timer_get_time(); r02_publish = true;
+        xSemaphoreGive(s_ready_mtx);
+    }
     /* (2026-12-23) "fluid" after 100 ms of drawing (was 40): P1 draws a pet frame in ~50 ms and its food menu in ~85 ms
      * (4 bursts 10-15 ms apart), so 40 ms showed both half-drawn (Mac scrolltm: P1 1008 of 1011 pictures mid-drawing at
      * 40 ms, 3 of 658 at 100 ms); real scrolls keep going far longer than 100 ms. */
@@ -8981,6 +9034,7 @@ static bool cls_start(const char *path, const char *filename, const ClsInfo *ci)
     if (ok) ok = cls_crc32(s_cls_rom, ci->size) == ci->crc;
     game_flags_load(filename);                    /* (2026-12-28: this game's BUMP LIMIT, before the core starts) */
     cls_friends_unlimited(s_bump_free);           /* (Friends: before the core starts) */
+    cls_set_lcd(s_cls_gaps, s_cls_ghost);
     cls_pm_bios(NULL);
     if (ok && ci->kind == CLS_PMINI) {             /* Pokemon mini: its BIOS, else PokeMini's free BIOS */
         FILE *bf = s_pm_bios_path[0] ? fopen(s_pm_bios_path, "rb") : NULL;
@@ -11349,6 +11403,7 @@ static const struct { char code[3]; bool *b; int *i; } GFLAG[] = {
      * (Friends), GAME SPEED > REMEMBER */
     { "fm", (bool *)&s_fast_menus, NULL }, { "fx", (bool *)&mix_fast, NULL }, { "so", NULL, &s_cls_off_s }, { "bl", &s_bump_free, NULL },
     { "sr", &s_speed_remember, NULL }, { "pp", NULL, &s_pink_poop },
+    { "lg", &s_cls_gaps, NULL }, { "lh", &s_cls_ghost, NULL },          /* (classic LCD GAPS / GHOSTING, 2026-12-31) */
 };
 static int s_gflag_def[sizeof GFLAG / sizeof GFLAG[0]];
 static bool s_gflag_have_def;
@@ -15753,6 +15808,7 @@ static void shot_grab(void)                        /* call while nothing is pres
             uint16_t k = *q;
             if (k == CLS_KEY_BG) *q = s_skin_scr128[i];
             else if (k == CLS_KEY_GH) *q = blend565(cls_ink(), s_skin_scr128[i], 4);
+            else if (cls_ghost_key(k)) *q = blend565(cls_ink(), s_skin_scr128[i], 4 + (k - CLS_KEY_GHOST0) * 5);
             else if (k == CLS_KEY_ION || k == CLS_KEY_IOFF) {   /* icon cell: the icon's mask (16x16, V3/Uratama 20x20) */
                 const int x = i % GRAM_W, y = i / GRAM_W;
                 int16_t cells[10][4];
@@ -16607,8 +16663,11 @@ static void screen_menu(bool in_game)
         const bool cls = in_game && s_cls;
         if (cls) list_item(pl, sizeof pl, IC_PALETTE " PALETTE", cpal_name(s_cpal_sel));
         if (cls) list_item(pc, sizeof pc, IC_PALETTE " CUSTOM COLOURS", ">");
-        enum { S_SIZE, S_SAT, S_FILTER, S_INTENSITY, S_SHELLFX, S_PAL, S_PALCUST, S_LCDCOL };
-        const char *items[10]; int ids[10], n = 0;
+        char lg[24], lh[24];
+        list_item(lg, sizeof lg, IC_GRID " LCD GAPS", s_cls_gaps ? "ON" : "OFF");
+        list_item(lh, sizeof lh, IC_GRID " GHOSTING", s_cls_ghost ? "ON" : "OFF");
+        enum { S_SIZE, S_SAT, S_FILTER, S_INTENSITY, S_SHELLFX, S_PAL, S_PALCUST, S_LCDCOL, S_GAPS, S_GHOST };
+        const char *items[12]; int ids[12], n = 0;
         if (!in_game) {                               /* (2026-12-31) the default for games without their own SIZE */
             int di = 0; for (int i = 0; i < SIZE_N; i++) if (SIZE_Q[i] == s_def_size_q) di = i;
             list_item(sz, sizeof sz, IC_SIZE " SIZE", SIZE_NAME[di]);
@@ -16625,6 +16684,7 @@ static void screen_menu(bool in_game)
         items[n] = sa; ids[n++] = S_SAT;
         if (cls) { items[n] = pl; ids[n++] = S_PAL; }
         if (cls && s_cpal_sel == CPAL_CUSTOM) { items[n] = pc; ids[n++] = S_PALCUST; }
+        if (cls && !cls_is_pmini()) { items[n] = lg; ids[n++] = S_GAPS; items[n] = lh; ids[n++] = S_GHOST; }   /* (dot-matrix toys) */
         if (sel >= n) sel = n - 1;
         if (in_game) s_title_right = "THIS GAME";
         int r = run_list(IC_SCREEN " PICTURE", items, n, sel);
@@ -16639,6 +16699,8 @@ static void screen_menu(bool in_game)
         case S_INTENSITY: pixel_strength_step(); break;
         case S_SHELLFX: s_border_fx = !s_border_fx; pic_save("bordfx", s_border_fx); s_bars_redraw = s_clock_redraw = s_bat_redraw = true; break;
         case S_PAL: s_title_right = "THIS GAME"; palette_pick(); s_title_right = NULL; break;
+        case S_GAPS:  s_cls_gaps = !s_cls_gaps; game_flag_save("lg", s_cls_gaps); cls_set_lcd(s_cls_gaps, s_cls_ghost); s_show_all = true; break;
+        case S_GHOST: s_cls_ghost = !s_cls_ghost; game_flag_save("lh", s_cls_ghost); cls_set_lcd(s_cls_gaps, s_cls_ghost); break;
         default: palette_custom(); break;
         }
     }

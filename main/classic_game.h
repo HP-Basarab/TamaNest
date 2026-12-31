@@ -193,6 +193,10 @@ int cls_pet_age(void);              /* the pet's age from the last snapshot (cls
 #define CLS_KEY_GH 0x0002
 #define CLS_KEY_ION  0x0003   /* (keyed) the 16x16 cell of an icon that is on */
 #define CLS_KEY_IOFF 0x0004   /* (keyed) the 16x16 cell of an icon that is off */
+#define CLS_KEY_GHOST0 0x0004 /* (keyed, GHOSTING) 0x0005..0x000B: a dot fading out, level 1..7 (the caller mixes ink in) */
+void cls_set_lcd(bool gaps, bool ghost);                /* LCD GAPS / GHOSTING (2026-12-31) */
+bool cls_ghost_only(void);                              /* the last cls_picture only redrew fading dots */
+bool cls_dot_grid(int *x0, int *y0, int *pitch, int *w, int *h, int *gapa);   /* GAPS on: the dot cells (game px); gapa = background share of the line /64 */
 void cls_set_keyed(bool on);
 void cls_skin_icons_off(bool off);                      /* developer builds: built-in icons even with icons.png */
 bool cls_skin_icons_have(void);                         /* the skin has its own icons */

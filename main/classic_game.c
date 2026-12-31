@@ -1277,7 +1277,7 @@ void cls_set_palette(const uint16_t *p4)
     if (!p4) { s_pal[0] = PAPER0; s_pal[3] = INK0; s_ghost = GHOST0; s_pal4 = false; }
     else {
         for (int i = 0; i < 4; i++) s_pal[i] = p4[i];
-        if (s_pal[3] == CLS_KEY_BG || s_pal[3] == CLS_KEY_GH || s_pal[3] == CLS_KEY_ION || s_pal[3] == CLS_KEY_IOFF) s_pal[3] = 0;   /* (never a key) */
+        for (int i = 0; i < 4; i++) if (s_pal[i] >= CLS_KEY_BG && s_pal[i] <= CLS_KEY_GHOST0 + 7) s_pal[i] = 0;   /* (never a key) */
         if (s_pal[0] == s_pal[3]) s_pal[0] ^= 0x0841;                                           /* (ink must differ from paper) */
         s_ghost = mix565(s_pal[3], s_pal[0], 3, 64); s_pal4 = true;
     }
@@ -1297,6 +1297,64 @@ static uint16_t mix565(uint16_t a, uint16_t b, int wa, int wt)   /* (a * wa + b 
     int g = (((a >> 5) & 63) * wa + ((b >> 5) & 63) * (wt - wa)) / wt;
     int bl = ((a & 31) * wa + (b & 31) * (wt - wa)) / wt;
     return (uint16_t)(r << 11 | g << 5 | bl);
+}
+/* LCD GAPS / GHOSTING (2026-12-31, Discord: "a pixel grid and ghosting like the real LCDs"). GAPS: each dot fills its
+ * whole cell and main.c draws a 1-panel-pixel line between the cells (cls_dot_grid). GHOSTING: a dot that goes off
+ * fades out over ~0.2 s of game time (a real LCD's slow liquid crystal), up to 36% ink, half gone every ~50 ms. Both
+ * apply to the dot matrix only (not the icons). */
+static bool s_gaps, s_ghosting;
+static struct { int16_t x0, y0, pitch, w, h; uint8_t gapa; } s_grid;
+static uint8_t s_gh[48 * 32], s_ghon[48 * 32];          /* ghost level per dot, lit now */
+static uint64_t s_gh_ns, s_gh_drawn; static bool s_gh_any, s_gh_only;
+void cls_set_lcd(bool gaps, bool ghost)
+{
+    if (gaps == s_gaps && ghost == s_ghosting) return;
+    s_gaps = gaps; s_ghosting = ghost;
+    memset(s_gh, 0, sizeof s_gh); s_gh_any = false; s_force = true;
+}
+bool cls_ghost_only(void) { return s_gh_only; }
+bool cls_dot_grid(int *x0, int *y0, int *pitch, int *w, int *h, int *gapa)
+{
+    if (!s_gaps || !s_grid.pitch) return false;
+    *x0 = s_grid.x0; *y0 = s_grid.y0; *pitch = s_grid.pitch; *w = s_grid.w; *h = s_grid.h; *gapa = s_grid.gapa;
+    return true;
+}
+static void grid_set(int x0, int y0, int pitch, int w, int h, int gapa)
+{
+    s_grid.x0 = (int16_t)x0; s_grid.y0 = (int16_t)y0; s_grid.pitch = (int16_t)pitch; s_grid.w = (int16_t)w; s_grid.h = (int16_t)h; s_grid.gapa = (uint8_t)gapa;
+}
+static inline int dot_size(int dot, int pitch) { return s_gaps ? pitch : dot; }
+static void dot_cell(uint16_t *pic, int x, int y, int sz, int v, int idx, bool shades)   /* one dot: v 0 off, 1..3 lit */
+{
+    int g = 0;
+    if (v) { s_gh[idx] = shades ? (uint8_t)(v * 85) : 255; s_ghon[idx] = 1; }
+    else { s_ghon[idx] = 0; if (s_ghosting && s_gh[idx] >= 8) { g = s_gh[idx]; s_gh_any = true; } }
+    for (int j = 0; j < sz; j++)
+        for (int i = 0; i < sz; i++) {
+            uint16_t *q = &pic[(y + j) * 128 + x + i];
+            if (v) { *q = shades ? shade(v, *q) : INK; continue; }
+            if (s_keyed) { *q = g ? (uint16_t)(CLS_KEY_GHOST0 + 1 + (g * 7 >> 8)) : CLS_KEY_GH; continue; }
+            const uint16_t base = s_sk_bg ? mix565(INK, *q, 3, 64) : GHOST;
+            *q = g ? mix565(INK, base, g * 23 / 255, 64) : base;
+        }
+}
+static void ghost_tick(void)                           /* the off dots fade with game time (10 ms steps, x 7/8) */
+{
+    const uint64_t now = cls_time_ns();
+    if (now < s_gh_ns || now - s_gh_ns > 2000000000ULL) s_gh_ns = now;
+    uint32_t steps = (uint32_t)((now - s_gh_ns) / 10000000ULL);
+    if (!steps) return;
+    s_gh_ns += (uint64_t)steps * 10000000ULL;
+    if (!s_gh_any) return;
+    bool any = false;
+    for (int i = 0; i < (int)sizeof s_gh; i++) {
+        if (s_ghon[i] || !s_gh[i]) continue;
+        uint32_t g = s_gh[i];
+        for (uint32_t k = 0; k < steps && g >= 8; k++) g = g * 7 / 8;
+        s_gh[i] = g < 8 ? 0 : (uint8_t)g;
+        any |= g >= 8;
+    }
+    s_gh_any = any;
 }
 void cls_set_keyed(bool on) { s_keyed = on; s_force = true; }
 static bool s_sk_icons_off;                     /* (developer builds: show the built-in icons instead of the skin's) */
@@ -1440,15 +1498,10 @@ static bool gpl_picture(uint16_t *pic)
     if (s_keyed) for (int i = 0; i < 128 * 128; i++) pic[i] = CLS_KEY_BG;
     else if (s_sk_bg) memcpy(pic, s_sk_bg, 128 * 128 * 2);
     else for (int i = 0; i < 128 * 128; i++) pic[i] = PAPER;
+    grid_set(ox, oy, pitch, w, h, 64);
     for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            const bool on = px[y * w + x] != 0;
-            for (int j = 0; j < dot; j++)
-                for (int i = 0; i < dot; i++) {
-                    uint16_t *q = &pic[(oy + y * pitch + j) * 128 + ox + x * pitch + i];
-                    *q = on ? INK : s_keyed ? CLS_KEY_GH : s_sk_bg ? mix565(INK, *q, 3, 64) : GHOST;
-                }
-        }
+        for (int x = 0; x < w; x++)
+            dot_cell(pic, ox + x * pitch, oy + y * pitch, dot_size(dot, pitch), px[y * w + x] ? 3 : 0, y * w + x, false);
     if (dt && s_dt_glow)                         /* Wave: a soft red glow at the right edge (half an ellipse) */
         for (int y = 36; y < 92; y++)
             for (int x = 96; x < 128; x++) {
@@ -1503,15 +1556,10 @@ static bool v3_picture(uint16_t *pic)
     if (s_keyed) for (int i = 0; i < 128 * 128; i++) pic[i] = CLS_KEY_BG;
     else if (s_sk_bg) memcpy(pic, s_sk_bg, 128 * 128 * 2);
     else for (int i = 0; i < 128 * 128; i++) pic[i] = PAPER;
+    grid_set(16, 19, 3, 32, 30, 64);
     for (int y = 0; y < 30; y++)
-        for (int x = 0; x < 32; x++) {
-            const bool on = (bits[(y * 32 + x) >> 3] >> (x & 7)) & 1;
-            for (int j = 0; j < 2; j++)
-                for (int i = 0; i < 2; i++) {
-                    uint16_t *q = &pic[(19 + y * 3 + j) * 128 + 16 + x * 3 + i];
-                    *q = on ? INK : s_keyed ? CLS_KEY_GH : s_sk_bg ? mix565(INK, *q, 3, 64) : GHOST;
-                }
-        }
+        for (int x = 0; x < 32; x++)
+            dot_cell(pic, 16 + x * 3, 19 + y * 3, dot_size(2, 3), (bits[(y * 32 + x) >> 3] >> (x & 7)) & 1 ? 3 : 0, y * 32 + x, false);
     /* Uratama: mameise's V3 icons, except slots 5 and 7, which are its own (a bag, a treasure chest): our redrawings of
      * them in the same outline style (2026-12-15) */
     static const uint32_t URA_BAG[20] = { 0x00000,0x00000,0x00f00,0x01080,0x01080,0x1fff8,0x20004,0x20004,0x3fffc,0x20604,
@@ -1544,15 +1592,9 @@ static bool t7_picture(uint16_t *pic)
     if (s_keyed) for (int i = 0; i < 128 * 128; i++) pic[i] = CLS_KEY_BG;
     else if (s_sk_bg) memcpy(pic, s_sk_bg, 128 * 128 * 2);
     else for (int i = 0; i < 128 * 128; i++) pic[i] = PAPER;
+    grid_set(16, 33, 2, 48, 31, 35);               /* (the cells touch: the line shows 55% of the background) */
     for (int y = 0; y < 31; y++)
-        for (int x = 0; x < 48; x++) {
-            const int v = cur[y * 48 + x];
-            for (int j = 0; j < 2; j++)
-                for (int i = 0; i < 2; i++) {
-                    uint16_t *q = &pic[(33 + y * 2 + j) * 128 + 16 + x * 2 + i];
-                    *q = v ? shade(v, *q) : s_keyed ? CLS_KEY_GH : s_sk_bg ? mix565(INK, *q, 3, 64) : GHOST;
-                }
-        }
+        for (int x = 0; x < 48; x++) dot_cell(pic, 16 + x * 2, 33 + y * 2, 2, cur[y * 48 + x], y * 48 + x, true);
     const uint32_t (*art)[20] = s_ci->size == 786432 ? CLS_PX_FRIENDS : CLS_PX_TAMAGO;
     for (int k = 0; k < 10; k++) px_icon(pic, art[k], PX_IX(k), k < 5 ? 6 : 101, cur[48 * 31 + k]);
     return true;
@@ -1570,7 +1612,7 @@ static bool pm_picture(uint16_t *pic)
         }
         for (int i = 0; i < 128 * 128; i++) pic[i] = PAPER;
     }
-    s_force = false; s_pm_new = false;
+    s_force = false; s_pm_new = false; s_grid.pitch = 0;
     const int cx = (s_pm_n - 96) / 2, cy = (s_pm_n - 64) / 2;
     for (int y = 0; y < 64; y++) {
         uint16_t *q = &pic[(cy + y) * 128 + cx];
@@ -1666,18 +1708,29 @@ static bool pk_picture(uint16_t *pic)
     pp_frame(s_pk, px, dg);
     if (!s_force && !memcmp(px, s_pkpix, sizeof px) && !memcmp(dg, s_pkdig, sizeof dg)) return false;
     s_force = false; memcpy(s_pkpix, px, sizeof px); memcpy(s_pkdig, dg, sizeof dg);
-    const uint16_t off = s_keyed ? CLS_KEY_GH : GHOST;
     for (int i = 0; i < 128 * 128; i++) pic[i] = s_keyed ? CLS_KEY_BG : s_sk_bg ? s_sk_bg[i] : PAPER;
+    grid_set(10, 34, 3, 36, 30, 64);
     for (int y = 0; y < 30; y++)
-        for (int x = 0; x < 36; x++)
-            fill(pic, 10 + x * 3, 34 + y * 3, 2, 2, px[y * 36 + x] ? INK : off);
+        for (int x = 0; x < 36; x++) dot_cell(pic, 10 + x * 3, 34 + y * 3, dot_size(2, 3), px[y * 36 + x] ? 3 : 0, y * 36 + x, false);
     for (int i = 0; i < 5; i++) pk_digit(pic, 60 + i * 13, 8, dg[i]);
     pk_icon(pic, 9, 12, 0, dg[6]);                     /* (clock, gift, coins) */
     pk_icon(pic, 24, 12, 1, dg[7]);
     pk_icon(pic, 39, 12, 2, dg[5]);
     return true;
 }
+static bool picture_now(uint16_t *pic);
 bool cls_picture(uint16_t *pic)
+{
+    s_gh_only = false;
+    if (!s_ghosting) return picture_now(pic);
+    ghost_tick();
+    bool ch = picture_now(pic);
+    const uint64_t now = cls_time_ns();
+    if (!ch && s_gh_any && now - s_gh_drawn >= 25000000ULL) { s_force = true; ch = picture_now(pic); s_gh_only = ch; }   /* (fading: drawn again) */
+    if (ch) s_gh_drawn = now;
+    return ch;
+}
+static bool picture_now(uint16_t *pic)
 {
     if (s_pk) return pk_picture(pic);
     if (s_pm) return pm_picture(pic);
@@ -1697,26 +1750,13 @@ bool cls_picture(uint16_t *pic)
     else ep_frame(s_c, s_ci->kind == CLS_TAMA_ALT, rows, &icons);
     if (!s_force && icons == s_icons && !memcmp(rows, s_rows, sizeof rows)) return false;
     s_force = false; memcpy(s_rows, rows, sizeof rows); s_icons = icons;
-    if (s_keyed) {                              /* the caller fills in its full-resolution picture */
-        for (int i = 0; i < 128 * 128; i++) pic[i] = CLS_KEY_BG;
-        for (int y = 0; y < 16; y++)
-            for (int x = 0; x < 32; x++)
-                fill(pic, x * 4, 32 + y * 4, 3, 3, (rows[y] >> x) & 1 ? INK : CLS_KEY_GH);
-    } else if (s_sk_bg) {                       /* the player's picture: dots that are off darken it a little */
-        memcpy(pic, s_sk_bg, 128 * 128 * 2);
-        for (int y = 0; y < 16; y++)
-            for (int x = 0; x < 32; x++)
-                for (int j = 0; j < 3; j++)
-                    for (int i = 0; i < 3; i++) {
-                        uint16_t *q = &pic[(32 + y * 4 + j) * 128 + x * 4 + i];
-                        *q = (rows[y] >> x) & 1 ? INK : mix565(INK, *q, 3, 64);
-                    }
-    } else {
-        for (int i = 0; i < 128 * 128; i++) pic[i] = PAPER;
-        for (int y = 0; y < 16; y++)
-            for (int x = 0; x < 32; x++)
-                fill(pic, x * 4, 32 + y * 4, 3, 3, (rows[y] >> x) & 1 ? INK : GHOST);
-    }
+    /* keyed: the caller fills in its full-resolution picture; the player's picture: dots that are off darken it a little */
+    if (s_keyed) for (int i = 0; i < 128 * 128; i++) pic[i] = CLS_KEY_BG;
+    else if (s_sk_bg) memcpy(pic, s_sk_bg, 128 * 128 * 2);
+    else for (int i = 0; i < 128 * 128; i++) pic[i] = PAPER;
+    grid_set(0, 32, 4, 32, 16, 64);
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 32; x++) dot_cell(pic, x * 4, 32 + y * 4, dot_size(3, 4), (rows[y] >> x) & 1 ? 3 : 0, y * 32 + x, false);
     if (s_ci->kind == CLS_YAS) { s_lamps = icons; return true; }   /* (no LCD icons; the buttons are drawn by main.c) */
     if (s_dp) return true;
     const uint16_t (*art)[16] = cls_icon_art();
