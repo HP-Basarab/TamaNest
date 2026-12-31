@@ -52,7 +52,7 @@ bool dmc_set_mistakes(Dmc *d, unsigned v);
 int dmc_care(Dmc *d);
 /* PINK POOP: recolour the cartridge's poop pictures pink (on) or put them back (off). 1 = done, 0 = not for this cartridge
  * (unknown, patched, or its pictures are not held in memory). */
-int dmc_pink_poop(Dmc *d, bool on);
+int dmc_pink_poop(Dmc *d, int mode);   /* 0 normal, 1 pink, 2 rainbow (TamaNest 2026-12-31) */
 int dmc_poop_where(const Dmc *d, uint32_t *at);   /* (TamaNest) where the poop pictures were found, up to 4; returns how many */
 int32_t dmc_clock_seconds(const Dmc *d);
 const uint8_t *dmc_rom_block(const Dmc *d, unsigned i);   // TamaNest 2026-12-22: cartridge block i (64 KiB) if held in memory, else NULL   // TamaNest 2026-12-22: the game's time of day in seconds, -1 if not valid

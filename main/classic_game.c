@@ -154,6 +154,9 @@ static const char *mod_tag(const char *file)   /* "EN" for an English patch name
     n = strlen(low);
     if (strstr(low, "english") || (n >= 3 && (low[n - 3] == '_' || low[n - 3] == '-' || low[n - 3] == ' ') && low[n - 2] == 'e' && low[n - 1] == 'n'))
         return "EN";
+    for (size_t i = 0; i + 2 <= n; i++)            /* (2026-12-31: "..._JP_to_EN_Slots") an "en" word anywhere */
+        if (low[i] == 'e' && low[i + 1] == 'n' && (!i || strchr("_- .", low[i - 1])) && (!low[i + 2] || strchr("_- .", low[i + 2])))
+            return "EN";
     return "MOD";
 }
 #include "classic/cls_blocks.h"
@@ -166,14 +169,21 @@ int cls_like_known(const uint8_t *rom, uint32_t size)
     const unsigned n = size / 256;
     uint32_t h[64];
     for (unsigned i = 0; i < n; i++) h[i] = cls_fnv_add(0x811c9dc5u, rom + i * 256, 256);
+    /* (2026-12-31, Gunther's P1 patcher: "JP to EN Slots" kept 62% of the P1 and 52% of the P1 Japan - no 15-point lead)
+     * P1 and P1 Japan are one game on the same hardware: the lead only has to be over another toy */
+    #define CLS_TWIN(c) ((c) == 0x5c864cb1u || (c) == 0x15647a14u)
+    int sc[sizeof CLS_BLOCKS / sizeof CLS_BLOCKS[0]];
     int best = -1, bs = 0, next = 0;
     for (size_t k = 0; k < sizeof CLS_BLOCKS / sizeof CLS_BLOCKS[0]; k++) {
+        sc[k] = -1;
         if (CLS_BLOCKS[k].n != n) continue;
         int m = 0;
         for (unsigned i = 0; i < n; i++) m += CLS_BLOCKS[k].h[i] == h[i];
-        m = m * 100 / (int)n;
-        if (m > bs) { next = bs; bs = m; best = (int)k; } else if (m > next) next = m;
+        sc[k] = m * 100 / (int)n;
+        if (sc[k] > bs) { bs = sc[k]; best = (int)k; }
     }
+    for (size_t k = 0; best >= 0 && k < sizeof CLS_BLOCKS / sizeof CLS_BLOCKS[0]; k++)
+        if ((int)k != best && sc[k] > next && !(CLS_TWIN(CLS_BLOCKS[k].crc) && CLS_TWIN(CLS_BLOCKS[best].crc))) next = sc[k];
     if (best < 0 || bs < 25 || bs - next < 15) return -1;
     for (int i = 0; i < NKNOWN; i++) if (KNOWN[i].crc == CLS_BLOCKS[best].crc && KNOWN[i].size == size) return i;
     return -1;

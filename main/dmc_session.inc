@@ -1308,13 +1308,13 @@ static bool dc_menu(Dmc *d, const char *save)
         else if (r == D_PIC) dc_display_menu();
         else if (r == D_SHELL) border_menu();
         else if (r == D_GAME) {
-            const bool pink = s_pink_poop;
+            const int pink = s_pink_poop;
             const bool close = game_menu();
-            if (pink != s_pink_poop) {                 /* (2026-12-30: PINK POOP changed) */
+            if (pink != s_pink_poop) {                 /* (2026-12-30: POOP COLOUR changed) */
                 if (!dc_pause(false)) return true;
                 const int ok = dmc_pink_poop(d, s_pink_poop);
                 dc_set(DC_RUN);
-                if (!ok && s_pink_poop) tool_msg(IC_EXTRAS " PINK POOP", "THIS CARTRIDGE'S POOP PICTURES ARE NOT KNOWN TO TAMANEST (A PATCHED CARTRIDGE?), SO THEY STAY AS THEY ARE.", NULL);
+                if (!ok && s_pink_poop) tool_msg(IC_EXTRAS " POOP COLOUR", "THIS CARTRIDGE'S POOP PICTURES ARE NOT KNOWN TO TAMANEST (A PATCHED CARTRIDGE?), SO THEY STAY AS THEY ARE.", NULL);
             }
             if (close) return false;
         }
@@ -1427,7 +1427,7 @@ static void dmc_session(const char *filename)
     s_dc_cm=-1;
     s_shell_rom_col=pen?0x9e57:0x96bd;
     shell_load(filename);
-    if (s_pink_poop && dmc_pink_poop(d, true)) ESP_LOGI(TAG, "[DMC] pink poop");   /* (2026-12-30: before the worker runs) */
+    if (s_pink_poop && dmc_pink_poop(d, s_pink_poop)) ESP_LOGI(TAG, "[DMC] %s poop", s_pink_poop == 2 ? "rainbow" : "pink");   /* (2026-12-30: before the worker runs) */
     s_pet_ok=false; pet_frames_seed(filename);   /* (2026-12-22) walking frames for the loading screen */
     s_food.n=0;                                    /* (no food icons here: SHELL showed a dead FOOD ICONS item after a colour game) */
     ESP_LOGI(TAG,"[DMC] %s size=%dx fx=%d intensity=%dx",audio_name(s_audio_mode),dc_zoom,dc_effect,dc_strength);

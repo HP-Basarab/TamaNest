@@ -314,7 +314,8 @@ static volatile uint8_t s_audio_mode;
 static int s_def_size_q = 12;                     /* 8 SMALL, 12 PERFECT (1.54 NORMAL), 14 LARGE, 15 FULL, 16 1.54 SHARP */
 static int s_def_audio = 2;                       /* CL_AUDIO_ENHANCED */
 static volatile int s_dmc_zoom = 4;   /* (2026-12-28) the Digimon picture's zoom (dc_zoom), for the SIZE SMALL layout */
-static bool s_pink_poop;           /* (2026-12-30, Discord: "make the poop pink like the TV show") Digimon Color / Pendulum Color, per game */
+static int s_pink_poop;            /* (2026-12-30, Discord: "make the poop pink like the TV show") Digimon Color / Pendulum Color, per game:
+                                    * POOP COLOUR 0 normal, 1 pink, 2 rainbow (2026-12-31) */
 static volatile bool s_dmc_active;  /* (Rurounik R26) a Digimon Color / Pendulum Color game: GPCE4 owns its CPU, so s_emu stays NULL */
 /* (Rurounik DigiNOW2.4) the DMC/PenC worker is paused throughout the Quick Menu. These hooks
  * only read the last complete panel image and the Digimon colour profile. */
@@ -11278,7 +11279,7 @@ static const struct { char code[3]; bool *b; int *i; } GFLAG[] = {
     /* GAME options per game too (2026-12-28, owner): FAST MENUS (Meets/On, M!X), SCREEN OFF (classics), BUMP LIMIT
      * (Friends), GAME SPEED > REMEMBER */
     { "fm", (bool *)&s_fast_menus, NULL }, { "fx", (bool *)&mix_fast, NULL }, { "so", NULL, &s_cls_off_s }, { "bl", &s_bump_free, NULL },
-    { "sr", &s_speed_remember, NULL }, { "pp", &s_pink_poop, NULL },
+    { "sr", &s_speed_remember, NULL }, { "pp", NULL, &s_pink_poop },
 };
 static int s_gflag_def[sizeof GFLAG / sizeof GFLAG[0]];
 static bool s_gflag_have_def;
@@ -12571,7 +12572,7 @@ static void cls_idx_load(void)
     FILE *f = fopen(CLS_IDX_PATH, "rb");
     if (!f) return;
     uint32_t hd[2];
-    if (fread(hd, 4, 2, f) == 2 && hd[0] == 0x32584943u && hd[1] <= CLS_IDX_MAX && fread(s_cidx, sizeof s_cidx[0], hd[1], f) == hd[1])
+    if (fread(hd, 4, 2, f) == 2 && hd[0] == 0x33584943u && hd[1] <= CLS_IDX_MAX && fread(s_cidx, sizeof s_cidx[0], hd[1], f) == hd[1])
         s_cidx_n = (int)hd[1];
     fclose(f);
 }
@@ -12598,7 +12599,7 @@ static void cls_idx_save(void)
     s_cidx_dirty = false;
     FILE *f = fopen(CLS_IDX_PATH ".tmp", "wb");
     if (!f) return;
-    const uint32_t hd[2] = { 0x32584943u, (uint32_t)s_cidx_n };   /* "CIX2" (2026-12-22: + like) */
+    const uint32_t hd[2] = { 0x33584943u, (uint32_t)s_cidx_n };   /* "CIX3" (2026-12-22: + like; 2026-12-31: P1 / P1 Japan twins - read again) */
     bool ok = fwrite(hd, 4, 2, f) == 2 && fwrite(s_cidx, sizeof s_cidx[0], (size_t)s_cidx_n, f) == (size_t)s_cidx_n;
     if (fclose(f) != 0) ok = false;
     if (ok) { remove(CLS_IDX_PATH); rename(CLS_IDX_PATH ".tmp", CLS_IDX_PATH); } else remove(CLS_IDX_PATH ".tmp");
@@ -12757,6 +12758,48 @@ static void cls_sort(ClsRom *out, int n)
 static bool cls_is_digimon(const ClsInfo *ci) { return ci->kind == CLS_DIGI || ci->kind == CLS_DTECT || ci->kind == CLS_DPOW; }
 /* (owner 2026-12-22) CLASSIC OTHER: the toys that are neither Tamagotchi nor Digimon (Pokemon mini games, Pocket Pikachu).
  * A plain name: the owner did not want a Pokemon-branded category. 0 CLASSIC TMGC, 1 CLASSIC DIGIMON, 2 CLASSIC OTHER */
+/* (2026-12-31, Discord: "Gunther's P1/P2 patcher ROMs all show as P2 EN") the list name of a patched classic: its name plus
+ * the words of its file name that say more ("TMGC_P2_English_B_Card_Match.bin" -> "P2 EN B CARD MATCH"), so players can
+ * label their mods by naming the files. Exact dumps and homebrew (named after the file already) keep their names. */
+static void cls_label(const ClsRom *r, char *out, size_t n)
+{
+    const ClsInfo *ci = r->ci;
+    snprintf(out, n, "%s", ci->name);
+    if (!cls_is_mod(ci) || !ci->year[0]) return;
+    const char *fn = r->real ? r->real : r->file;
+    char w[96]; size_t k = 0;
+    for (const char *p = fn; *p && k < sizeof w - 1; p++) w[k++] = (char)toupper((unsigned char)*p);
+    w[k] = 0;
+    char *dot = strrchr(w, '.'); if (dot) *dot = 0;
+    static const char *const NOISE[] = { "TMGC", "TAMAGOTCHI", "ENGLISH", "EN", "JP", "JAPANESE", "JAPAN", "TO", "MOD", "PATCH",
+                                         "PATCHED", "ROM", "THE", "VER", "V" };
+    char extra[64] = ""; size_t el = 0;
+    char *tv = NULL;
+    char nm[24]; snprintf(nm, sizeof nm, "%s", ci->name);
+    const char *nw[6]; int nn = 0; char *sv = NULL;           /* the words of the name */
+    for (char *q = strtok_r(nm, " ", &sv); q && nn < 6; q = strtok_r(NULL, " ", &sv)) nw[nn++] = q;
+    for (char *t = strtok_r(w, " _-.()[]+", &tv); t; t = strtok_r(NULL, " _-.()[]+", &tv)) {
+        static const char *const PRE[] = { "TAMAGOTCHI", "TMGC", "DIGIMON" };   /* ("TamagotchiYasashii" -> "YASASHII") */
+        bool cut = false;
+        for (size_t i = 0; i < 3; i++) { const size_t L = strlen(PRE[i]); if (!strncmp(t, PRE[i], L) && t[L]) { t += L; cut = true; } }
+        for (int i = 0; i < nn; i++) {                            /* ("MOTHRAES" -> "ES"; "P1J" -> "J", dropped below) */
+            const size_t L = strlen(nw[i]);
+            if (L >= 2 && !strncmp(t, nw[i], L) && t[L]) { t += L; cut = true; }
+        }
+        bool skip = cut && strlen(t) < 2;
+        for (size_t i = 0; i < sizeof NOISE / sizeof NOISE[0]; i++) if (!strcmp(t, NOISE[i])) skip = true;
+        for (int i = 0; i < nn; i++) if (!strcmp(t, nw[i])) skip = true;
+        bool digits = true; for (const char *q = t; *q; q++) if (*q < '0' || *q > '9') digits = false;
+        if (digits) skip = true;                                  /* (download copies: "(1)") */
+        if (skip || el + strlen(t) + 2 >= sizeof extra) continue;
+        el += (size_t)snprintf(extra + el, sizeof extra - el, " %s", t);
+    }
+    if (!el) return;
+    char base[24]; snprintf(base, sizeof base, "%s", ci->name);
+    const size_t bl = strlen(base);
+    if (bl > 4 && !strcmp(base + bl - 4, " MOD")) base[bl - 4] = 0;   /* ("P1 MOD GRAPHIC UPDATE" -> "P1 GRAPHIC UPDATE") */
+    snprintf(out, n, "%s%s", base, extra);
+}
 static int cls_group(const ClsInfo *ci)
 {
     if (cls_is_digimon(ci)) return 1;
@@ -13026,7 +13069,8 @@ static void classic_menu(int grp)
                 lpic[m] = cpic[last]; years[m] = roms[i].ci->year; kind[m] = -i - 1;
             } else {
                 used[i] = true;
-                snprintf(ctwo[m], sizeof ctwo[m], "%s\n%s", roms[i].ci->name, csub[i]);
+                char lb[48]; cls_label(&roms[i], lb, sizeof lb);
+                snprintf(ctwo[m], sizeof ctwo[m], "%s\n%s", lb, csub[i]);
                 lpic[m] = cpic[i]; years[m] = roms[i].ci->year; kind[m] = i;   /* (year on the highlighted row) */
             }
             items[m] = ctwo[m]; m++;
@@ -13050,7 +13094,8 @@ static void classic_menu(int grp)
             if (sub_of != f + 1000 * grp) { sub_of = f + 1000 * grp; sub_sel = 0; }
             int sn = 0;
             for (int j = 0; j < n; j++) if (!strcmp(cbase[j], cbase[f])) {
-                snprintf(stwo[sn], sizeof stwo[sn], "%s\n%s", roms[j].ci->name, csub[j]);
+                char lb[48]; cls_label(&roms[j], lb, sizeof lb);
+                snprintf(stwo[sn], sizeof stwo[sn], "%s\n%s", lb, csub[j]);
                 si[sn] = stwo[sn]; sy[sn] = roms[j].ci->year; sp[sn] = cpic[j]; sk[sn++] = j;
             }
             if (sub_sel >= sn) sub_sel = 0;
@@ -16644,7 +16689,8 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         } else list_item(fm, sizeof fm, IC_FAST " FAST MENUS", (s_mix_audio?mix_fast:s_fast_menus) ? "ON" : "OFF");
         list_item(bl, sizeof bl, IC_HEART " BUMP LIMIT", s_bump_free ? "OFF" : "ON");
         list_item(ck, sizeof ck, IC_CLOCK " CLOCK SYNC", s_clock_sync ? "ON" : "OFF");
-        char pp[24]; list_item(pp, sizeof pp, IC_POOP " PINK POOP", s_pink_poop ? "ON" : "OFF");
+        static const char *const PC_[3] = { "NORMAL", "PINK", "RAINBOW" };
+        char pp[24]; list_item(pp, sizeof pp, IC_POOP " POOP COLOUR", PC_[s_pink_poop >= 0 && s_pink_poop <= 2 ? s_pink_poop : 0]);
         enum { G_AUDIO, G_SPEED, G_FAST, G_BUMP, G_CLOCK, G_BUTTONS, G_REMEMBER, G_POOP };
         const char *items[9]; int ids[9], n = 0;
         items[n] = gs; ids[n++] = G_SPEED;             /* (2026-12-21: BUMP moved to the quick menu's actions) */
@@ -16668,7 +16714,7 @@ static bool game_menu(void)      /* true: close the quick menu too (BUMP) */
         case G_CLOCK: clock_sync_toggle(); break;
         case G_BUTTONS: flip_toggle(); break;
         case G_REMEMBER: speed_remember_toggle(); break;
-        case G_POOP: s_pink_poop = !s_pink_poop; game_flag_save("pp", s_pink_poop); break;
+        case G_POOP: s_pink_poop = (s_pink_poop + 1) % 3; game_flag_save("pp", s_pink_poop); break;
         default: bump_limit_toggle(); break;
         }
     }

@@ -172,7 +172,7 @@ struct Dmc {
     // TamaNest 2026-12-30/31 (PINK POOP): where the poop pictures are, as the cartridge has them, and the pink copies
     uint32_t poop_at[4]{};
     uint8_t poop_n=0;
-    bool poop_looked=false, poop_pink=false;
+    bool poop_looked=false; int poop_pink=0;   /* (0 normal, 1 pink, 2 rainbow) */
     uint16_t poop_orig[4][576]{}, poop_new[4][576]{};
     uint16_t pet_species;
     bool pet_flip;
@@ -709,6 +709,24 @@ uint16_t pinkify(uint16_t c){
     auto mix=[&](int j){ int v=P[k][j]+(P[k+1][j]-P[k][j])*t/256; return v<0?0:v>255?255:v; };
     return uint16_t((mix(1)>>3)<<11 | (mix(2)>>2)<<5 | mix(3)>>3);
 }
+// (TamaNest 2026-12-31, Discord: rainbow poop) the colour by row: a rainbow from the top of the pile to its bottom, with the
+// picture's own shading kept (dark outline darker, highlights towards white)
+uint16_t rainbowify(uint16_t c,int y,int y0,int y1){
+    if(c==KEY) return c;
+    const int r=(c>>11)<<3, g=((c>>5)&63)<<2, b=(c&31)<<3, l=(r*299+g*587+b*114)/1000;
+    static const int H[7][3]={{255,40,60},{255,140,0},{255,225,0},{60,215,60},{40,140,255},{150,70,255},{230,60,220}};
+    const int span=y1>y0?y1-y0:1, pos=(y<y0?0:y>y1?span:y-y0)*6*256/span, k=pos>>8<6?pos>>8:5, t=pos&255;
+    int T[3]; for(int j=0;j<3;j++) T[j]=H[k][j]+(H[k+1][j]-H[k][j])*t/256;
+    // the same brightness steps as PINK: outline (~22) dark, the shared poop's dark body (~35) the full colour, light parts
+    // towards white (value = percent of the colour, then percent of white mixed in)
+    static const int P[6][3]={{0,15,0},{22,40,0},{35,100,0},{88,100,35},{212,100,85},{255,100,100}};
+    int q=0; while(q<4 && l>P[q+1][0]) q++;
+    const int u=P[q+1][0]-P[q][0] ? (l-P[q][0])*256/(P[q+1][0]-P[q][0]) : 0;
+    const int pc=P[q][1]+(P[q+1][1]-P[q][1])*u/256, pw=P[q][2]+(P[q+1][2]-P[q][2])*u/256;
+    int o[3];
+    for(int j=0;j<3;j++){ int v=T[j]*pc/100; v=v+(255-v)*pw/100; o[j]=v<0?0:v>255?255:v; }
+    return uint16_t((o[0]>>3)<<11 | (o[1]>>2)<<5 | o[2]>>3);
+}
 // put a picture's bytes in place: into the block in memory, or over the streamed sectors
 void poop_put(Dmc *d,uint32_t off,const uint16_t *px){
     const uint8_t *src=reinterpret_cast<const uint8_t*>(px);
@@ -721,24 +739,44 @@ void poop_put(Dmc *d,uint32_t off,const uint16_t *px){
     }
 }
 }
-int dmc_pink_poop(Dmc *d,bool on){
-    if(on==d->poop_pink) return 1;
+int dmc_pink_poop(Dmc *d,int mode){
+    const bool on=mode!=0;
+    if(mode==d->poop_pink) return 1;
     if(!on){
         for(int k=0;k<d->poop_n;k++) poop_put(d,d->poop_at[k],d->poop_orig[k]);
         d->rom.n_over=0; d->rom.drop_cache();
-        d->poop_pink=false;
+        d->poop_pink=0;
         return 1;
     }
     if(!d->poop_looked) poop_find(d);
     if(!d->poop_n) return 0;
+    if(d->poop_pink){                                  // (another colour already on: the originals back first)
+        for(int k=0;k<d->poop_n;k++) poop_put(d,d->poop_at[k],d->poop_orig[k]);
+        d->rom.drop_cache(); d->poop_pink=0;
+    }
     d->rom.n_over=0;
     for(int k=0;k<d->poop_n;k++){
         if(!rom_copy(d,d->poop_at[k],reinterpret_cast<uint8_t*>(d->poop_orig[k]),1152)) return 0;
-        for(int i=0;i<576;i++) d->poop_new[k][i]=pinkify(d->poop_orig[k][i]);
+        // (the rows the pile uses, for the rainbow: the biggest connected part - the stink lines above it are apart)
+        int y0=24,y1=-1;
+        {
+            uint8_t lab[576]={0}; int16_t st[576]; int best=0, bl=0;
+            for(int i=0,id=1;i<576;i++){
+                if(lab[i]||d->poop_orig[k][i]==KEY) continue;
+                int n=0,sp=0; st[sp++]=(int16_t)i; lab[i]=(uint8_t)id;
+                while(sp){ const int q=st[--sp]; n++; const int x=q%24, y=q/24;
+                    const int nb[4]={x>0?q-1:-1, x<23?q+1:-1, y>0?q-24:-1, y<23?q+24:-1};
+                    for(int j=0;j<4;j++) if(nb[j]>=0 && !lab[nb[j]] && d->poop_orig[k][nb[j]]!=KEY){ lab[nb[j]]=(uint8_t)id; st[sp++]=(int16_t)nb[j]; } }
+                if(n>best){ best=n; bl=id; }
+                if(++id>250) break;
+            }
+            for(int i=0;i<576;i++) if(bl && lab[i]==bl){ y0=std::min(y0,i/24); y1=std::max(y1,i/24); }
+        }
+        for(int i=0;i<576;i++) d->poop_new[k][i]=mode==2 ? rainbowify(d->poop_orig[k][i],i/24,y0,y1) : pinkify(d->poop_orig[k][i]);
     }
     for(int k=0;k<d->poop_n;k++) poop_put(d,d->poop_at[k],d->poop_new[k]);
     d->rom.drop_cache();
-    d->poop_pink=true;
+    d->poop_pink=mode;
     return 1;
 }
 int dmc_poop_where(const Dmc *d,uint32_t *at){ for(int k=0;k<d->poop_n;k++) at[k]=d->poop_at[k]; return d->poop_n; }
