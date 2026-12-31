@@ -155,9 +155,9 @@ static volatile bool s_autotest, s_autotest_noscreen;   /* (TL_AUTOTEST) */
 #ifndef TL_DEVLOG               /* developer builds: idf.py -DTAMANEST_DEV=1 (main/CMakeLists.txt) */
 #define TL_DEVLOG 0    /* 1 = developer logs: battery diary + power locks + games' flash saves on the SD card (printed at start-up), press traces */
 #endif
-#ifndef TL_DIGIVICE            /* 2026-12-31 (owner): Digivice games are listed only in developer builds until they are understood
-                                * (idf.py -DTAMANEST_DIGIVICE=1 / 0 overrides); release builds leave the files out of the lists */
-#define TL_DIGIVICE TL_DEVLOG
+#ifndef TL_DIGIVICE            /* 2026-12-31 (owner): Digivice games stay out of the lists until they are understood; only builds made
+                                * with idf.py -DTAMANEST_DIGIVICE=1 have the Digivice emulator (it takes ~180 KB of app space) */
+#define TL_DIGIVICE 0
 #endif
 #define PROF_REPORT_S 10
 #define BENCH_CYCLES 5000000ULL
@@ -19036,8 +19036,12 @@ static void settings_menu(void)
 
 #pragma GCC pop_options
 #include "dmc_session.inc"
+#if TL_DIGIVICE
 #include "digivice_host.h"
 #include "digivice_session.inc"   /* (Rurounik R71-R78) */
+#else
+static void digivice_session(const char *filename) { (void)filename; }   /* (2026-12-31) release builds: no Digivice emulator */
+#endif
 
 static void ui_task(void *arg)
 {
