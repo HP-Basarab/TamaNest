@@ -32,6 +32,7 @@
 #include "jpg_thumb.h"
 #include "t18_ble.h"
 #include "t18_nest_link.h"
+#include "t18_wifi.h"                      /* (Rurounik R98-R100) ON / Meets online */
 #include "mix_now.h"
 #include "tn4u_ble.h"                       /* (Rurounik: 4U/4U+ NFC over Bluetooth, BUMP) */
 #include "irlink.h"                         /* (2026-12-20: infrared between boards over ESP-NOW) */
@@ -63,6 +64,31 @@
 #include <sys/stat.h>
 #include "esp_codec_dev.h"
 #include "tc.h"
+/* ONLINE PLAY (Rurounik R86-R100): the Tamagotchis' own link data through the TamaNest relay (plus_online.inc and the files
+ * it includes; ON / Meets: t18_online.inc). The emulator task parks; the UI task runs the room and hands guest work to the
+ * parked emulator task (plus_dispatch / plus_service). */
+#include "plus_wire.h"
+#define TN_PLUS_TASK 1
+#define TN_MEETS_TASK 1
+#define TN_4U_TASK 1
+static char u4_offer;
+static bool u4_request;
+#include "u4_dress.h"
+#include "tn4u/tn4u_core.h"
+#define TN_PS_TASK 1
+#include "ps_peer.h"
+#define TN_ID_TASK 1
+static uint32_t id_rv,id_ctx;
+static uint8_t id_kind;
+static char id_offer;
+extern bool irl_id_idle(void);
+typedef struct { bool touch,down; int64_t a; } PlusInput;
+static void on_menu(void *arg);
+static bool plus_poll(PlusInput *input,int64_t now,bool allowed);
+static void plus_service(void);
+static void plus_dispatch(void (*fn)(void *),void *arg);
+static bool plus_reanchor,plus_offer;
+extern bool irl_plus_idle(bool armed);
 #include "food_icons.h"
 #include "food_rom.h"                             /* the food icons read from the player's own ROM (2026-12-21) */                           /* original food icons (replaced the game-cut ones, 2026-11-23) */
 #include "poop_paint.h"                           /* POOP COLOUR for the colour Tamagotchis (2026-12-31) */
@@ -7192,6 +7218,12 @@ static void emu_task(void *arg)
     int64_t  last = esp_timer_get_time();
     int64_t  owed = 0;                 /* real time (ns) the guest still has to catch up */
     int64_t  irl_defer = 0;            /* (infrared link) lag put aside during an exchange, skipped after it */
+    uint64_t plus_since=0;             /* (Rurounik R86-R99: online play) the game waits at its link screen since */
+    id_offer=0;
+    U4Window contact={0};
+    u4_request=false;u4_forget();
+    __atomic_store_n(&u4_offer,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&plus_offer,false,__ATOMIC_RELEASE);
     uint64_t gns = 0;                  /* guest time (ns) */
     uint64_t next_ms = 1000000;        /* guest time of the next clock millisecond */
     int64_t  st_t0 = last, st_busy = 0;
@@ -7255,7 +7287,15 @@ static void emu_task(void *arg)
                          (unsigned long)(tc_hle.mix_direct-mix_direct_begin),(unsigned long)mix_peak_lag);
             }
         }
-        if (s_emu->dev.nfc_pn512) tn4u_ble_service(s_emu, now);   /* (4U NFC: Bluetooth link, BUMP) */
+        if (s_emu->dev.nfc_pn512) {                   /* (4U NFC: Bluetooth link, BUMP; Rurounik R96-R99: online contacts) */
+            tn4u_ble_service(s_emu,now);
+            char mode=s_time_warp==1?tn4u_online_offer(s_emu):0;
+            if(u4_wait(&contact,mode,now,(s_btn_mask&4)!=0)){
+                last=now;owed=0;
+            }else if(mode!='r')mode=0;
+            __atomic_store_n(&u4_offer,mode,__ATOMIC_RELEASE);
+            __atomic_store_n(&plus_offer,mode!=0,__ATOMIC_RELEASE);
+        }
         owed += (now - last) * 1000 * (mix_guard ? 1 : s_time_warp);
         if (s_tr_t0 && owed / 1000 > s_tr_behind_max) { s_tr_behind_max = (int32_t)(owed / 1000); s_tr_behind_at = (int32_t)((now - s_tr_t0) / 1000); }
 #if TL_DEVLOG
@@ -7416,6 +7456,31 @@ static void emu_task(void *arg)
                 else owed -= (int64_t)ns;
                 irl_after_chunk(ns, s_emu->ioram[0xB15] != 0 || (s_emu->ioram[0x277] & 0x08) ||
                                 (s_emu->dev.ir_gpio && (s_emu->ioram[0x274] & 0x80)));   /* (Plus Color: its IR tick timer on = STAND BY / CONNECT) */   /* receiver armed, or (STAND BY) the "another toy is beaming" interrupt on */   /* (infrared link: frames out/in; 0x300B15 = receiver armed) */
+                if(s_date_plus){              /* (Rurounik R86) online play offered while the game waits at STAND BY */
+                    bool armed=pc_armed(s_emu);
+                    if(!armed)plus_since=0;
+                    else if(!plus_since)plus_since=s_emu->cycles;
+                    uint64_t elapsed=s_emu->cycles-plus_since;
+                    bool offer=irl_plus_idle(armed) && s_time_warp==1 &&
+                        elapsed>=2000000 && elapsed<138000000 && !(s_btn_mask&2);
+                    __atomic_store_n(&plus_offer,offer,__ATOMIC_RELEASE);
+                }else if(id_kind){            /* (Rurounik R88-R94) iD / iD L / P's */
+                    // An interrupt may temporarily leave the native wait PC.
+                    // Latch only within this STAND BY, until local IR starts.
+                    bool ps=id_kind==M_PS;
+                    if(!(ps?ps_online_armed(s_emu):id_armed(s_emu)) || !irl_id_idle()){
+                        plus_since=0;
+                        id_offer=0;
+                    }else{
+                        char match=ps?ps_online_mode(s_emu):id_wait_mode(s_emu,id_rv);
+                        if(match)id_offer=match;
+                        if(!plus_since)plus_since=s_emu->cycles;
+                    }
+                    uint64_t elapsed=s_emu->cycles-plus_since;
+                    bool offer=id_offer && s_time_warp==1 && !(s_btn_mask&2) &&
+                        elapsed>=1843200 && elapsed<127180800;
+                    __atomic_store_n(&plus_offer,offer,__ATOMIC_RELEASE);
+                }
                 /* The watch crystal: seconds and clock interrupts come from guest milliseconds, independent of
                  * the CPU clock the game happens to run at (it switches between 20 MHz, 10 MHz and 32 kHz). */
                 while (gns >= next_ms) { periph_rtc_ms(s_emu); next_ms += 1000000; }
@@ -7438,6 +7503,8 @@ static void emu_task(void *arg)
 
                 if (mix && ((tc_mix_ir_enabled(s_emu) && !mix_guard) ||
                             (mix_guard && esp_timer_get_time()>=mix_poll))) break;
+                // (Rurounik R96) stop at the first ATR even during a frame catch-up.
+                if (s_emu->dev.nfc_pn512 && !contact.mode && tc_dep_role())break;
                 if (esp_timer_get_time() - now > 20000) break;   /* yield at least every 20 ms */
             }
             st_busy += esp_timer_get_time() - now;
@@ -7489,7 +7556,16 @@ static void emu_task(void *arg)
             }   }
             /* pet picture (2026-12-14): a look every second until there is a good picture, then every 30 s (the newest one is
              * saved; growing up shows); none while the screen is off or the pet is out */
-        if (s_emu_job) { s_emu_job(s_emu_job_arg); s_emu_job = NULL; s_emu_job_done = true; }   /* DLC: flash work between chunks */
+        if (s_emu_job) {                              /* DLC: flash work between chunks; online play (the parked task) */
+            s_emu_job(s_emu_job_arg);
+            if(plus_reanchor){
+                // (Rurounik) the online exchange already serviced RTC ticks during the link.
+                // Do not replay time spent waiting for Wi-Fi or the other user.
+                last=esp_timer_get_time();owed=0;irl_defer=0;plus_reanchor=false;
+                memset(&r02_gate,0,sizeof r02_gate);r02_colour_area=0;
+            }
+            s_emu_job=NULL;s_emu_job_done=true;
+        }
 
         if (s_emu->stopped) {                        /* the guest CPU hit something it cannot execute: report once */
             static uint64_t reported_at = UINT64_MAX;
@@ -8071,6 +8147,7 @@ static void t18_emu_task(void *arg)
     int r02_mode=-1, r02_rate=0;
     int64_t held_us = 0;                         /* R65, time to settle while the toy is powered down */
     bool peer_lock = false;                       /* (Rurounik R26) a nest-to-nest link holds the native CPU ratio */
+    int64_t offer_due=0;                         /* (Rurounik R98) next online offer check */
     while (s_emu_running) {
         int64_t now = esp_timer_get_time();
         owed += (now - last) * 1000 * (t18link_peer_active() ? 1 : s_time_warp);
@@ -8098,6 +8175,14 @@ static void t18_emu_task(void *arg)
                 int64_t s0_ = esp_timer_get_time();
                 if (dg_last && s0_ - dg_last > dg_gap) dg_gap = s0_ - dg_last;   /* (2026-12-03 diagnostics) */
                 t18link_service();                          /* phone BLE or automatic native UART bridge */
+                /* (Rurounik R98) ON / Meets online: only the touch hint is sampled here; the ROM is checked again at entry */
+                if(!t18link_on()){
+                    if(offer_due)__atomic_store_n(&plus_offer,false,__ATOMIC_RELEASE);
+                    offer_due=0;
+                }else if(s0_>=offer_due){
+                    __atomic_store_n(&plus_offer,t18link_wifi_ready(),__ATOMIC_RELEASE);
+                    offer_due=s0_+16000;
+                }
                 if (peer_strip_request && !t18link_on()) t18_peer_strip(false);
                 if (peer_lock != t18link_peer_active()) {
                     peer_lock=t18link_peer_active();
@@ -8317,7 +8402,20 @@ static void t18_emu_task(void *arg)
             }   }
             /* pet picture (2026-12-14): a look every second until there is a good picture, then every 30 s (the newest one is
              * saved; growing up shows); none while the screen is off or the pet is out */
-        if (s_emu_job) { s_emu_job(s_emu_job_arg); s_emu_job = NULL; s_emu_job_done = true; }
+        if (s_emu_job) {
+            s_emu_job(s_emu_job_arg);
+            if(plus_reanchor){                      /* (Rurounik R98) a room can take minutes: start a fresh pacing window */
+                last=adapt_t=esp_timer_get_time();owed=0;ad_busy=0;
+                key_hold=false;gmask=0;gm_until=0;
+                t18_note=(StableNote){0};
+                behind_t0=owed_prev=boost_t0=offer_due=0;
+                cpu_ok=0;cpu_k=k_min=k_max=4;t18g_set_cpu_k(cpu_k);
+                sv_prev=t18_fp_calls;sv_on=false;
+                st_g0=gns;st_busy=0;st_t0=last;
+                plus_reanchor=false;
+            }
+            s_emu_job=NULL;s_emu_job_done=true;
+        }
         now = esp_timer_get_time();
         if (now - st_t0 >= 3000000) {
             double wall = (double)(now - st_t0) / 1e6;
@@ -8420,102 +8518,7 @@ static void t18_emu_task(void *arg)
     s_emu_task_alive = false;
     emu_task_end();
 }
-/* 2026-12-03: extra internal RAM pieces for the T18 translator's code (the owner's session runs ~113 KB of translated
- * code, the colour core's block holds ~57 KB). A reserve stays free for the sound driver and the SD card (saves). */
-#define XJX_RESERVE (20 * 1024)   /* (2026-12-03: 24 -> 20 KB; the game had 53 KB free, largest 23.5 KB, and got nothing) */
-#define XJX_KEEP_BLOCK (8 * 1024)
-static void *s_xjx[6]; static int s_xjx_n; static uint32_t s_xjx_bytes; static void *s_xjp[2];
-#define XJP_USE 0   /* 2026-12-03: PSRAM pieces made the owner's session slower (108.7 vs 93 s): off */
-#define XJP_BYTES (124 * 1024 + 64)   /* the translator's PSRAM pieces (2) */
-static uint32_t s_xjx_reserve = XJX_RESERVE;   /* (the bench lowers it to test the pieces) */
-static void t18_extra_cache(void)
-{
-    void t18_xjit_add_cache(void *, uint32_t), t18_xjit_add_cache_ext(void *, uint32_t);
-    for (int i = 0; i < 2 && XJP_USE; i++) { if (!s_xjp[i]) s_xjp[i] = heap_caps_aligned_alloc(64, XJP_BYTES, MALLOC_CAP_SPIRAM); if (s_xjp[i]) t18_xjit_add_cache_ext(s_xjp[i], XJP_BYTES); }
-    if (!s_xjx_n) {
-        s_xjx_bytes = 0;
-        while (s_xjx_n < 6) {
-            size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            size_t lb = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            if (fr < s_xjx_reserve + 8192) break;
-            size_t take = lb; if (fr - take < s_xjx_reserve) take = fr - s_xjx_reserve;
-            if (take < 8192) break;
-            void *p = heap_caps_malloc(take, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            ESP_LOGI(TAG, "  translator piece: free %u, largest %u -> take %u: %s", (unsigned)fr, (unsigned)lb, (unsigned)take, p ? "ok" : "failed");
-            if (!p) break;
-            if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < XJX_KEEP_BLOCK) {
-                /* (taking the whole block left no XJX_KEEP_BLOCK piece: take less of it, the rest stays free) */
-                heap_caps_free(p);
-                if (take < XJX_KEEP_BLOCK + 512 + 8192) break;
-                take -= XJX_KEEP_BLOCK + 512;
-                p = heap_caps_malloc(take, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-                if (!p) break;
-                if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < XJX_KEEP_BLOCK) { heap_caps_free(p); break; }
-            }
-            s_xjx[s_xjx_n++] = p; s_xjx_bytes += (uint32_t)take;
-        }
-    }
-    for (int i = 0; i < s_xjx_n; i++) t18_xjit_add_cache(s_xjx[i], (uint32_t)heap_caps_get_allocated_size(s_xjx[i]));
-    ESP_LOGI(TAG, "T18 translator extra pieces: %d internal, %u bytes, PSRAM %s | internal free now %u, largest %u",
-             s_xjx_n, (unsigned)s_xjx_bytes, s_xjp[1] ? "2 x 124 KB" : s_xjp[0] ? "124 KB" : "none", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-}
-/* 2026-12-03 MyMeets (t18_ble.c): when Bluetooth does not start for lack of fast memory, the translator pauses and lends
- * its code block (the colour core's s_emu_buf); given back when Bluetooth is off. Emulator task only. */
-static bool s_bt_lent, s_bt_shrunk;
-static void t18_extra_cache_free(void);
-bool t18_bt_lend_memory(void)
-{
-    extern int t18_xjit_on; void t18_xjit_free(void);
-    if (!t18_xjit_on || !s_emu_buf || s_emu_lent || s_bt_lent) return false;   /* (without the translator the core's state may be in it) */
-    t18_xjit_on = 0; t18_xjit_free(); t18_extra_cache_free();
-    heap_caps_free(s_emu_buf); s_emu_buf = NULL; s_bt_lent = true;
-    return true;
-}
-void t18_bt_unlend_memory(void)
-{
-    extern int t18_xjit_on; void t18_xjit_set_cache(void *, uint32_t), t18_xjit_free(void);
-    if (!s_bt_lent) return;
-    s_bt_shrunk = false;                           /* (its extra pieces come back with it below) */
-    s_emu_buf = heap_caps_calloc(1, sizeof(Emu), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    t18_peer_strip(false);   /* reserve the strip before refilling optional caches */
-    if (s_emu_buf) {
-        extern int t18_xjit_cache_ready(void);
-        s_bt_lent=false; t18_xjit_set_cache(s_emu_buf,sizeof(Emu));
-        if (t18_xjit_cache_ready()) { t18_extra_cache(); t18_xjit_on=1; }
-        else { t18_xjit_free(); t18_xjit_on=0; }
-    }
-    ESP_LOGI(TAG, "MyMeets: translator memory back: %s", s_emu_buf ? "yes" : "NO (the game runs without it; TamaNest restarts after the game)");
-}
-/* (2026-12-16) before lending: the translator gives back its EXTRA pieces and keeps running in its main block (the
- * pieces had grown to take the internal RAM freed for Bluetooth). Emulator task only. t18_bt_unshrink_memory puts
- * them back after Bluetooth. */
-bool t18_bt_shrink_memory(size_t peer_need)
-{
-    if (peer_need) {
-        t18_peer_strip(true);
-        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= peer_need)
-            return false;  /* enough now, keep all translated code */
-    }
-    extern int t18_xjit_on; void t18_xjit_set_cache(void *, uint32_t), t18_xjit_free(void); extern int t18_xjit_cache_ready(void);
-    if (!t18_xjit_on || !s_emu_buf || s_emu_lent || s_bt_lent || s_bt_shrunk || !s_xjx_n) return false;
-    t18_xjit_on = 0; t18_xjit_free(); t18_extra_cache_free();
-    t18_xjit_set_cache(s_emu_buf, sizeof(Emu));
-    if (t18_xjit_cache_ready()) t18_xjit_on = 1; else t18_xjit_free();
-    s_bt_shrunk = true;
-    return true;
-}
-void t18_bt_unshrink_memory(void)
-{
-    extern int t18_xjit_on; void t18_xjit_set_cache(void *, uint32_t), t18_xjit_free(void); extern int t18_xjit_cache_ready(void);
-    if (!s_bt_shrunk) return;
-    t18_peer_strip(false);
-    s_bt_shrunk = false;
-    if (!s_emu_buf || s_bt_lent) return;
-    t18_xjit_on = 0; t18_xjit_free();
-    t18_xjit_set_cache(s_emu_buf, sizeof(Emu));
-    if (t18_xjit_cache_ready()) { t18_extra_cache(); t18_xjit_on = 1; } else t18_xjit_free();
-}
-static void t18_extra_cache_free(void) { for (int i = 0; i < s_xjx_n; i++) heap_caps_free(s_xjx[i]); s_xjx_n = 0; s_xjx_bytes = 0; for (int i = 0; i < 2; i++) { heap_caps_free(s_xjp[i]); s_xjp[i] = NULL; } }
+#include "t18_cache.inc"   /* (Rurounik R100) the translator's memory: extra pieces, MyMeets lending, a 24 KB arena kept during Wi-Fi */
 static void game_stop(void);
 static void r02_t18_worker(void *arg)
 {
@@ -8553,17 +8556,8 @@ static bool t18_start(const char *filename)
         blk[b] = s_rom_ram[b] ? s_rom_ram[b] : s_rom_map[b] < s_rs_nblk ? s_rs_base + (size_t)s_rom_map[b] * RS_BLK : NULL;
     /* 2026-12-02: the translator (game code -> ESP32 code) gets the colour core's fast internal block (unused while a T18
      * game runs) as its code cache, the core's state goes to PSRAM. Without that block: no translator, the state there. */
-    extern int t18_xjit_on; void t18_xjit_free(void), t18_xjit_set_cache(void *, uint32_t), t18_xjit_reset(void);
-    extern int t18_xjit_cache_ready(void);
-    t18_xjit_free();
-    bool xjit=s_emu_buf && !s_emu_lent && esp_ptr_in_diram_dram(s_emu_buf);
-    if (xjit) {
-        t18_xjit_set_cache(s_emu_buf,sizeof(Emu));
-        xjit=t18_xjit_cache_ready()!=0;
-        if (!xjit) t18_xjit_free();
-    }
+    bool xjit=t18_cache_start();                   /* (Rurounik R100: t18_cache.inc) */
     void *mem=NULL;
-    t18_xjit_on=xjit;
     ESP_LOGI(TAG,"[R02] ON start: JIT %s | PSRAM free %u largest %u | internal free %u largest %u",
         xjit?"permission verified":"safe interpreter fallback",
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
@@ -8577,13 +8571,14 @@ static bool t18_start(const char *filename)
     loading_step(40, 62);                          /* (finds the game's routines: ~3 s) */
     t18g_char_name_reset();                        /* (another ROM: look for its name table again) */
     if (!t18g_open(blk, mem)) {
-        t18_xjit_on = 0; t18_xjit_free();
+        t18_cache_detach(); t18_cache_finish();
         s_rom_in_store = false; rom_ram_free();
         show_error("OUT OF MEMORY", s_loading_name);
         return false;
     }
     s_wg_hybrid=t18g_wonder();
     if (s_wg_hybrid) ESP_LOGI(TAG,"WG R22 | ARM + M!X | prepared rows + internal DMA");
+    __atomic_store_n(&plus_offer,false,__ATOMIC_RELEASE);
     s_t18 = true;
     snprintf(s_game_file, sizeof s_game_file, "%s", filename);
     {   /* (2026-12-21) which model this really is, from the pet data address (the same in all versions of each model) */
@@ -9380,6 +9375,7 @@ static bool game_start(const char *filename)
     g_tc_bat_adc = 0x350;                          /* healthy battery for the game (BATTERY TEST resets) */
     s_bar_hunger = s_bar_happy = s_bar_loc = s_bar_hmax = s_bar_cm = -1; s_bars_wait_frame = false; s_bars_shown_loc = 0; s_pet_ok = false; s_name_tab = -1; pet_frames_seed(filename);
     mix_pet = mix_identify(s_emu);
+    id_kind=0;id_ctx=id_rv=0;                    /* (Rurounik R88: online play for iD / iD L / P's) */
     s_date_plus = rom_is_plus(filename);
     s_pet_shift = rom_info(filename)->m == M_HEXA ? 4 : 0;
     s_hexa = rom_info(filename)->m == M_HEXA;
@@ -9456,6 +9452,9 @@ static bool game_start(const char *filename)
         else if (rv == 0x024BD18Au || rv == 0x024C14F6u) cx = 0x84314u;   /* iD L 15th Anniversary, Princess Spacy */
         else if (rom_info(filename)->m == M_ID) cx = 0x842BCu;
         else if (rom_info(filename)->m == M_IDM) cx = 0x842B8u;
+        if((cx && (b==M_ID || b==M_IDL)) || (b==M_PS && rv==0x024fdfe6u)){   /* (Rurounik R88-R93) online play */
+            id_kind=(uint8_t)b;id_ctx=cx;id_rv=rv;
+        }
         irl_game_start(mf, cx, (uint8_t)b, NULL);
     }
     s_btn_mask = 0;
@@ -9481,7 +9480,7 @@ static void game_stop(void)
     s_emu_running = false;
     while (s_emu_task_alive) vTaskDelay(pdMS_TO_TICKS(5));
     if (s_mix_audio) mix_now_shutdown();
-    if (s_emu && !s_t18 && !s_cls && s_emu->dev.nfc_pn512) tn4u_ble_end();
+    if (s_emu && !s_t18 && !s_cls && s_emu->dev.nfc_pn512) {u4_forget();tn4u_ble_end();}
     irl_game_end();                               /* (infrared link: radio off) */
     s_game_hz = 0;
     s_mix_audio = false;
@@ -9500,7 +9499,7 @@ static void game_stop(void)
         t18rec_write();
         heap_caps_free(s_t18rec); s_t18rec = NULL; heap_caps_free(s_t18recb); s_t18recb = NULL;   /* (PSRAM back in one piece) */
         t18g_close();
-        { extern int t18_xjit_on; void t18_xjit_release(void), t18_memo_release(void); t18_xjit_on = 0; t18_xjit_release(); t18_extra_cache_free(); t18_memo_release(); }   /* s_emu_buf is the colour core's again */
+        { extern int t18_xjit_on; void t18_xjit_release(void), t18_memo_release(void); t18_xjit_on = 0; t18_xjit_release(); t18_cache_finish(); t18_memo_release(); }   /* s_emu_buf is the colour core's again */
         t18ble_release();
         ESP_LOGI(TAG, "Meets/On ended: internal RAM free %u, largest %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -9508,11 +9507,7 @@ static void game_stop(void)
                  (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
         s_t18 = false; s_t18_scr_on = false; s_wg_hybrid=false;
         if (s_rom_in_store) { s_rom_in_store = false; rom_ram_free(); }
-        if (s_bt_lent) {                           /* (MyMeets: the colour core's block was not given back during the game) */
-            s_emu_buf = heap_caps_calloc(1, sizeof(Emu), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            if (!s_emu_buf) { ESP_LOGW(TAG, "MyMeets: emulator memory not back after the game: restarting"); vTaskDelay(pdMS_TO_TICKS(300)); esp_restart(); }
-            s_bt_lent = false;
-        }
+        /* (Rurounik R100) MyMeets / online lending keeps a whole Emu in s_emu_buf (PSRAM if need be): no restart here */
     }
     skin_shell_free();
     skin_classic_free();
@@ -9982,6 +9977,7 @@ static void game_loop_run(void)
     bool wake_check = s_game_restored;
     uint8_t wake_keys = 0;                          /* keys pressed while the game's screen was off: they only wake it */
     uint8_t qm_hold = 0;                            /* keys held when the quick menu closed */
+    PlusInput online_plus={0};                      /* (Rurounik R86-R100) online play: tap / A held at the game's link screen */
     int64_t wake_press_t = 0;
     while (1) {
         keys_poll();
@@ -10004,6 +10000,11 @@ static void game_loop_run(void)
             static uint8_t tn4u_last_keys;
             if ((s_keys & 4) && !(tn4u_last_keys & 4) && tn4u_ble_busy()) tn4u_ble_cancel();
             tn4u_last_keys = s_keys;
+        }
+        if((s_t18 || (s_emu && !s_cls && (s_emu->dev.nfc_pn512 || s_date_plus || (id_kind && (s_bar_game==3 || s_bar_game==2))))) &&
+           plus_poll(&online_plus,now,!scr_off && !qm_hold && !c_block)){   /* (Rurounik R86-R100) */
+            qm_hold=s_keys;
+            continue;
         }
         uint8_t keys_game = mix_pet ? nest_input(now) : s_keys;
         qm_hold &= s_keys;                                /* keys still held from the quick menu: not for the game */
@@ -14141,7 +14142,7 @@ static void game_restart(void)
     while (s_emu_task_alive) vTaskDelay(pdMS_TO_TICKS(5));
     Emu *e = s_emu;
     if (s_mix_audio) mix_now_shutdown();
-    if (e->dev.nfc_pn512) tn4u_ble_end();
+    if (e->dev.nfc_pn512) {u4_forget();tn4u_ble_end();}
     Overlay ovl = e->ovl;
     uint32_t ovl_blk[4], pg_blk[4];
     static EXT_RAM_BSS_ATTR uint8_t pg_map[1024];
@@ -14432,7 +14433,7 @@ static bool emu_call(void (*fn)(void *), void *arg)     /* run fn in the emulato
  * for work that needs more stack than an emulator task has (reading skin pictures: the classic task has 4 KB and
  * overflowed when SKIN SHELL was switched off). */
 static volatile bool s_emu_parked, s_emu_unpark;
-static void emu_park_job(void *a) { (void)a; s_emu_parked = true; while (!s_emu_unpark) vTaskDelay(1); }
+static void emu_park_job(void *a) { (void)a; s_emu_parked = true; while (!s_emu_unpark) { plus_service(); vTaskDelay(1); } }   /* (Rurounik: online play hands guest work to the parked task) */
 static bool emu_call_here(void (*fn)(void *), void *arg)
 {
     if (!s_emu_task_alive) { fn(arg); return true; }
@@ -16333,7 +16334,7 @@ static void quick_menu_body(void)
         const char *xp = export_armed ? IC_EXPORT " EXPORT: B AGAIN" : IC_EXPORT " EXPORT SAVE";
         /* item list built per pass: ids, so optional items (points, test items) can come and go */
         enum { Q_POWEROFF = 100 };
-        enum { Q_BRIGHT, Q_SOUND, Q_SCREEN, Q_BORDER, Q_EXTRAS, Q_POINTS, Q_DLC, Q_BUMP, Q_GMENU, Q_SHOT, Q_GIF, Q_HEART, Q_SNAP5, Q_SNAP10, Q_DMCHILD, Q_QUIT, Q_RESTART, Q_EXPORT, Q_INFO };
+        enum { Q_BRIGHT, Q_SOUND, Q_SCREEN, Q_BORDER, Q_EXTRAS, Q_POINTS, Q_DLC, Q_BUMP, Q_4U_RECEIVE, Q_GMENU, Q_SHOT, Q_GIF, Q_HEART, Q_SNAP5, Q_SNAP10, Q_DMCHILD, Q_QUIT, Q_RESTART, Q_EXPORT, Q_INFO };
         const char *items[22]; int ids[22], n = 0;
         items[n] = b;  ids[n++] = Q_BRIGHT;
         items[n] = so; ids[n++] = Q_SOUND;
@@ -16344,7 +16345,10 @@ static void quick_menu_body(void)
         if (care) { items[n] = gp; ids[n++] = Q_POINTS; }
         if (pet_known()) { items[n] = IC_ABOUT " GAME INFO"; ids[n++] = Q_INFO; }
         if (s_cls ? cls_has_figures() : s_t18 ? dlc_game_dir() != NULL : dlc_device(s_emu) != NULL) { items[n] = dl; ids[n++] = Q_DLC; }
-        if (s_emu && !s_t18 && !s_cls && s_emu->dev.nfc_pn512) { items[n] = IC_NFC " BUMP"; ids[n++] = Q_BUMP; }   /* (4U / 4U+) */
+        if (s_emu && !s_t18 && !s_cls && s_emu->dev.nfc_pn512) {   /* (4U / 4U+) */
+            items[n] = IC_WIFI " 4U ONLINE"; ids[n++] = Q_4U_RECEIVE;   /* (Rurounik R99: receive an online contact at home) */
+            items[n] = IC_NFC " BUMP"; ids[n++] = Q_BUMP;
+        }
         if (s_cls && s_cls_info && s_cls_info->kind == CLS_DEVIL) { items[n] = IC_PLAY " GAME MENU"; ids[n++] = Q_GMENU; }   /* (the phone game's menu key) */
         items[n] = shotbar_possible() ? IC_CAMERA " SCREENSHOT" : IC_CAMERA " SCREENSHOT IN 3S"; ids[n++] = Q_SHOT;
         static char gl[24]; list_item(gl, sizeof gl, IC_CHILD " GIF LENGTH", s_gif_sec == 3 ? "3S" : s_gif_sec == 10 ? "10S" : "5S");
@@ -16381,6 +16385,14 @@ static void quick_menu_body(void)
         else if (id == Q_POINTS) { if (pet_tools_menu()) break; }
         else if (id == Q_INFO) game_info_screen();
         else if (id == Q_DLC) { if (s_cls) figures_menu(); else dlc_menu(); }
+        else if(id==Q_4U_RECEIVE){                 /* (Rurounik R99) */
+            if(__atomic_load_n(&u4_offer,__ATOMIC_ACQUIRE)!='r'){
+                tool_msg(IC_WIFI " 4U ONLINE","RECEIVE AT HOME WITH YOUR PET AWAKE. TO SEND, CHOOSE A 4U ACTIVITY IN THE GAME.",NULL);
+                continue;
+            }
+            u4_request=true;
+            break;
+        }
         else if (id == Q_BUMP) {
             /* 4U / 4U+ BUMP (Rurounik's native BUMP; from the menu since 2026-12-19, was a 2 s touch hold): the game
              * must be on its home room with the pet awake; the request waits up to 4 s for that after the menu closes */
@@ -19140,6 +19152,8 @@ static void settings_menu(void)
 
 #pragma GCC pop_options
 #include "dmc_session.inc"
+#include "plus_online.inc"   /* (Rurounik R86-R100) online play for the Tamagotchis */
+#include "t18_online.inc"    /* (Rurounik R98-R100) ON / Meets online */
 #if TL_DIGIVICE
 #include "digivice_host.h"
 #include "digivice_session.inc"   /* (Rurounik R71-R78) */
