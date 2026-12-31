@@ -158,6 +158,8 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *data, int le
 }
 void irl_strip_release(bool off);                 /* main.c: the screen's second strip (12 KB) gives way to the radio */
 static volatile int64_t s_fail_t;                 /* when the radio last failed to start (tried again 5 s later) */
+/* (2026-12-31) something went wrong with the link: main.c's ui task writes SD:/logs/last_log.txt (report_problem) */
+volatile const char *irl_problem;
 static void radio_task(void *arg)
 {
     const int on = (int)(intptr_t)arg;
@@ -176,7 +178,7 @@ static void radio_task(void *arg)
                  (unsigned)f0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)l0,
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
-        if (e != ESP_OK) { esp_now_deinit(); wifi_off(); irl_strip_release(false); s_fail_t = esp_timer_get_time(); atomic_store(&s_radio, 4); }
+        if (e != ESP_OK) { esp_now_deinit(); wifi_off(); irl_strip_release(false); s_fail_t = esp_timer_get_time(); atomic_store(&s_radio, 4); irl_problem = "infrared link: the radio could not start"; }
         else atomic_store(&s_radio, 2);
     } else {
         esp_now_deinit();
@@ -365,6 +367,7 @@ void irl_log(void)
 {
     if (!s_game || atomic_load(&s_radio) != 2) return;
     if (!n_txf && !n_rxf && !n_txb) return;
+    if (n_gap != n_gap0 || n_qfull != n_qfull0) irl_problem = "infrared link: frames lost";
     if (n_gap != n_gap0 || n_qfull != n_qfull0) ESP_LOGW(TAG, "Infrared link: FRAMES LOST: %lu never came (gave up %lu times), %lu dropped because the queue was full",
                                                       (unsigned long)(n_gap - n_gap0), (unsigned long)n_giveup, (unsigned long)(n_qfull - n_qfull0));
     if (n_resent || n_dup) ESP_LOGI(TAG, "Infrared link: frames sent again %lu, duplicates ignored %lu", (unsigned long)n_resent, (unsigned long)n_dup);

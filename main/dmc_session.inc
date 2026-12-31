@@ -421,7 +421,8 @@ static inline uint16_t dc_tint(uint16_t p)
 }
 static void dc_display_load(void)
 {
-    int32_t zoom=4, effect=s_lcd_fx, strength=s_filter_strength;   /* (2026-12-28: without its own SIZE, PERFECT 4X) */
+    /* (2026-12-28: without its own SIZE, PERFECT 4X; 2026-12-31: SETTINGS > PICTURE > SIZE - SMALL 3X, FULL 5X) */
+    int32_t zoom=s_def_size_q==8 ? 3 : s_def_size_q>=15 ? 5 : 4, effect=s_lcd_fx, strength=s_filter_strength;
     int32_t sat=-1,lcd=-1;
     nvs_handle_t prefs;
     if(nvs_open("settings",NVS_READONLY,&prefs)==ESP_OK){

@@ -286,6 +286,8 @@ static void shell_load(const char *filename);     /* (2026-12-06, issue #12) per
 static void pic_save(const char *key, int v);     /* (2026-12-28) PICTURE settings per game */
 static void pic_game_end(void);
 static void pic_game_load(const char *filename);
+static void pic_forget(const char *key);
+static uint32_t shell_picture_need(const char *filename);
 static void mem_watch_begin(const char *rom);
 static void mem_watch_end(void);
 #ifndef TL_TOUR_QUICK
@@ -306,6 +308,11 @@ static PencFeedback s_penc_fx;
  * CL_AUDIO_FILTERED, CL_AUDIO_ENHANCED (classic_audio.h). Per game in NVS settings "au<fnv of file name>", default
  * PIEZO on ON/Meets and M!X, ENHANCED on other games. Menus return to ORIGINAL. */
 static volatile uint8_t s_audio_mode;
+/* Defaults for games without their own choice (2026-12-31, Discord: "a global default" for SIZE and TONE): SETTINGS >
+ * PICTURE > SIZE and SETTINGS > TONE (NVS settings/gsize, settings/audef). A game's own choice equal to the default is
+ * not stored, so changing the default later reaches it too (like BUTTONS). */
+static int s_def_size_q = 12;                     /* 8 SMALL, 12 PERFECT (1.54 NORMAL), 14 LARGE, 15 FULL, 16 1.54 SHARP */
+static int s_def_audio = 2;                       /* CL_AUDIO_ENHANCED */
 static volatile int s_dmc_zoom = 4;   /* (2026-12-28) the Digimon picture's zoom (dc_zoom), for the SIZE SMALL layout */
 static bool s_pink_poop;           /* (2026-12-30, Discord: "make the poop pink like the TV show") Digimon Color / Pendulum Color, per game */
 static volatile bool s_dmc_active;  /* (Rurounik R26) a Digimon Color / Pendulum Color game: GPCE4 owns its CPU, so s_emu stays NULL */
@@ -2569,7 +2576,11 @@ static uint16_t *game_second_strip(void)
         free(p);
     }
     /* (look first: the strip is optional, so no room is not a failed request in the memory report) */
+    /* (2026-12-31, memory tour: Yasashii / Tama-Go / P1 took it and were left with a 3 KB largest block - the SD card then
+     * wrote screenshots a row at a time) classic toys send small pictures: the extra strip only if a 12 KB block stays */
+    if (s_cls && heap_caps_get_largest_free_block(caps) < STRIP_BYTES + 12288u) return NULL;
     uint16_t *p = heap_caps_get_largest_free_block(caps) >= STRIP_BYTES ? heap_caps_malloc(STRIP_BYTES,caps) : NULL;
+    if (p && s_cls && heap_caps_get_largest_free_block(caps) < 12288u) { heap_caps_free(p); p = NULL; }
     if (p) s_strip2_retry = 0;
     return p;
 }
@@ -3918,6 +3929,7 @@ static void mem_watch_sample(void)                 /* the quick menu opens / the
 }
 static void mem_watch_tick(void)                   /* from keys_poll: only a counter compare unless a request failed */
 {
+    if (irl_problem) { const char *w = (const char *)irl_problem; irl_problem = NULL; report_problem(w); }   /* (2026-12-31) */
     const uint32_t n = s_af_n;
     if (n == s_af_shown) return;
     if (n - s_af_shown > 8) s_af_shown = n - 8;
@@ -8350,7 +8362,7 @@ static bool t18_start(const char *filename)
     {
         char spn[160]; save_path(spn, sizeof spn, filename, ".sav");
         int sb = t18g_save_blocks(spn);           /* (no save: a first start writes ~41 blocks) */
-        s_rs_need = (uint32_t)((sb < 0 ? 44 : sb + 10) * 65536) + 1200u * 1024u;
+        s_rs_need = (uint32_t)((sb < 0 ? 44 : sb + 10) * 65536) + 1200u * 1024u + shell_picture_need(filename);
     }
     bool rs_ok = !s_load_err && rom_store_load(path, filename, (size_t)st.st_size);
     s_rs_need = 0;
@@ -8729,6 +8741,7 @@ static void cls_emu_task(void *arg)
     int64_t last = esp_timer_get_time(), owed = 0, st_t0 = last, st_busy = 0;
     uint64_t st_g0 = 0, ck_next = 0;
     int64_t ck_t0 = 0; uint32_t ck_b0 = 0; bool ck_ok = false;
+    bool pm_fwd = false;                           /* (Pokemon mini: its clock moved forward once this session) */
     int64_t mot_next = 0, mot_idle = 0; uint8_t mot_keys = 0;
     s_cpic_pend = false; s_cpic_shown = 0; s_cpic_fluid = false;
     while (s_emu_running) {
@@ -8749,7 +8762,7 @@ static void cls_emu_task(void *arg)
             st_busy += esp_timer_get_time() - now;
             pm_hold(s_pm_emu, false);
         }
-        if (s_clk_resync) { s_clk_resync = false; cls_clock_follow_reset(); ck_next = 0; }   /* CLOCK SYNC back ON */
+        if (s_clk_resync) { s_clk_resync = false; cls_clock_follow_reset(); ck_next = 0; pm_fwd = false; }   /* CLOCK SYNC back ON */
         if (s_dvez_fix_ns && cls_time_ns() >= s_dvez_fix_ns) {   /* (Devilgotchi EZGROW: the clock's seconds back) */
             int c; if (cls_clock_get(&c)) cls_clock_set(c - s_dvez_jump);
             s_dvez_fix_ns = 0; ck_next = cls_time_ns() + 1000000000ULL;
@@ -8767,6 +8780,12 @@ static void cls_emu_task(void *arg)
                 struct tm bt; time_t tt = (time_t)bnow; gmtime_r(&tt, &bt);
                 cls_clock_date(bt.tm_mon + 1, bt.tm_mday, bt.tm_year + 1900);
             } else cls_clock_date(0, 0, 0);
+            if (ck_ok && !pm_fwd && cls_is_pmini()) {     /* (2026-12-31) the time it was closed passes for it too */
+                pm_fwd = true;
+                const long a = cls_pm_clock_forward((long)bnow);
+                ESP_LOGI(TAG, "Pokemon mini clock: %s", a > 0 ? "moved forward to the board time" : a == 0 ? "already right" : "not set yet (or out of range)");
+                if (a > 0) ESP_LOGI(TAG, "Pokemon mini clock: %ld s added", a);
+            }
             int was = 0;
             if (cls_clock_follow(board, &was))
                 ESP_LOGI(TAG, "Classic clock set to the board time %02d:%02d:%02d (the game had %02d:%02d:%02d)",
@@ -9066,6 +9085,8 @@ static bool game_start(const char *filename)
         const RomModel bm = rom_base(filename);
         const uint32_t floor_need = bm == M_PS ? 3072u * 1024u : (bm == M_IDL || bm == M_4U || bm == M_4UP) ? 1536u * 1024u : 0u;
         if (s_rs_need < floor_need) s_rs_need = floor_need;
+        const uint32_t shn = shell_picture_need(filename);
+        if (shn) s_rs_need = (s_rs_need ? s_rs_need : 640u * 1024u) + shn;
     }
     uint8_t *rom_ptr = load_rom_storage(path, filename, s_emu->dev.rom_size, &s_rom_is_mmap);
     s_rs_need = 0;
@@ -9593,6 +9614,7 @@ static bool rom_optimised(const char *file)
     static const uint32_t OK[] = { 0x00C2F0ECu, 0x00C4215Eu, 0x024CAA72u, 0x024CA8FEu, 0x024FDFE6u, 0x024F6256u,
                                    0x024BD18Au, 0x024C14F6u, 0x00C907FAu, 0x00C939EAu, 0x024C680Au };   /* + iD L 15th/Spacy, iD, iD Melody, 4U (2026-11-23) */
     if (rom_info(file)->m == M_ON) return true;   /* Tamagotchi On (Magic, Fairy, Wondergarden tested; the Meets is not yet) - 2026-12-05 */
+    if (rom_info(file)->m == M_MEETS || rom_info(file)->m == M_SOME) return true;   /* (2026-12-31) played a lot since; same speed-ups as the On */
     if (rom_info(file)->m == M_MIX) return true;  /* (owner 2026-12-22) M!X has its own speed-ups (native drawing): no "not tested" notice */
     uint32_t rv = rom_info(file)->rv;
     for (size_t i = 0; i < sizeof OK / sizeof OK[0]; i++) if (OK[i] == rv) return true;
@@ -11198,6 +11220,8 @@ static void brightness_load_apply(void)
         if (nvs_get_i32(nvs, "gifsec", &v) == ESP_OK && (v == 3 || v == 5 || v == 10)) s_gif_sec = (int)v;
         if (nvs_get_i32(nvs, "clock24", &v) == ESP_OK) s_clock24 = v != 0;
         if (nvs_get_i32(nvs, "speedmem", &v) == ESP_OK) s_speed_remember = v != 0;
+        if (nvs_get_i32(nvs, "gsize", &v) == ESP_OK && (v == 8 || v == 12 || v == 14 || v == 15 || v == 16)) s_def_size_q = (int)v;
+        if (nvs_get_i32(nvs, "audef", &v) == ESP_OK && v >= 0 && v < CL_AUDIO_COUNT) s_def_audio = (int)v;
         if (nvs_get_i32(nvs, "gclock_sk", &v) == ESP_OK) s_gclock_sk = v != 0;
         if (nvs_get_i32(nvs, "bat_sk", &v) == ESP_OK) s_bat_sk = v != 0;
         if (nvs_get_i32(nvs, "bars", &v) == ESP_OK) s_bars_on = v != 0;
@@ -11459,6 +11483,19 @@ static void skin_shell_prepare(const char *filename, int mode)
     }
     s_shell_raw = img; s_shell_raw_a = a;
     ESP_LOGI(TAG, "Skin: shell picture %s (%dx%d) read in %lld ms", fn + 8, sw, sh, (esp_timer_get_time() - t0) / 1000);
+}
+/* (2026-12-31, memory tour: M!X Melody / Spacy running from memory with a custom shell dropped to 321 KB of PSRAM, under
+ * the page store's reserve) PSRAM a game's shell picture takes while it is read (picture + transparency + decoding),
+ * counted in the "from memory or into the ROM store" choice (s_rs_need). 0 = no shell picture for this game. */
+static uint32_t shell_picture_need(const char *filename)
+{
+    char k[16], f[112], fn[200], dir[96]; shell_file_key(k, sizeof k, filename);
+    nvs_handle_t nvs; size_t len = sizeof f; bool have = false;
+    if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) { have = nvs_get_str(nvs, k, f, &len) == ESP_OK && f[0]; nvs_close(nvs); }
+    struct stat st;
+    if (have) { snprintf(fn, sizeof fn, SHELLS_ROOT "/%s%s", strchr(f, '/') ? "" : "COLOUR TMGC/", f); have = stat(fn, &st) == 0; }
+    if (!have) have = skin_dir(filename, dir, sizeof dir) && skin_file(dir, "shell", fn, sizeof fn);
+    return have ? (uint32_t)SCR_W * SCR_H * 3u + 32u * 1024u : 0;
 }
 static void skin_shell_load(const char *filename)    /* in shell_load: finish the picture over the game's shell colour */
 {
@@ -11754,7 +11791,7 @@ static void audio_mode_load(const char *filename)
     nvs_handle_t nvs;
     /* ON/Meets exposes its original buzzer as PIEZO at index 0. (2026-12-22, owner: every game starts on ENHANCED -
      * Rurounik's R26 had Meets/On on ORIGINAL and M!X / Digimon Color on PIEZO) */
-    const int32_t fallback = CL_AUDIO_ENHANCED;
+    const int32_t fallback = s_def_audio;            /* (2026-12-31: SETTINGS > TONE, ENHANCED unless changed) */
     int32_t v = fallback;
     if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) { nvs_get_i32(nvs, k, &v); nvs_close(nvs); }
     s_audio_mode = v >= 0 && v <= AU_PIEZO ? (uint8_t)v : (uint8_t)fallback;
@@ -13201,8 +13238,22 @@ static void size_pick(void)
         }
 #endif
         size_tables(); lcd_fx_derive(); colour_lut_build(); s_show_all = true;
-        pic_save("size", q);
+        if (q == s_def_size_q) pic_forget("size");  /* (2026-12-31) the default: not stored for this game */
+        else pic_save("size", q);
     }
+}
+/* SETTINGS > PICTURE > SIZE (2026-12-31): the size every game opens at until it is given its own in its quick menu */
+static void size_default_pick(void)
+{
+    int cur = 0;
+    for (int i = 0; i < SIZE_N; i++) if (SIZE_Q[i] == s_def_size_q) cur = i;
+    s_title_right = "GAMES";
+    int r = option_pick(IC_SIZE " SIZE", SIZE_NAME, SIZE_N, cur, size_info);
+    s_title_right = NULL;
+    if (r < 0 || SIZE_Q[r] == s_def_size_q) return;
+    s_def_size_q = SIZE_Q[r];
+    save_flag("gsize", s_def_size_q);
+    ESP_LOGI(TAG, "Default SIZE for games: %s", SIZE_NAME[r]);
 }
 /* AUDIO (2026-12-08, Rurounik's sound modes): per game, chosen in the quick menu; the picker explains each mode, B puts
  * it on at once (the game's next sound uses it). ENHANCED (the default since 2026-12-11) is not stored (the key is erased). */
@@ -13232,12 +13283,26 @@ static void audio_pick(void)
     char k[16]; audio_key(k, sizeof k, s_audio_file);
     nvs_handle_t nvs;
     if (nvs_open("settings", NVS_READWRITE, &nvs) == ESP_OK) {
-        /* ENHANCED is every game's default (no key); other choices are kept */
-        if (r == CL_AUDIO_ENHANCED) nvs_erase_key(nvs, k);
+        /* the SETTINGS > TONE default is not stored (no key); other choices are kept */
+        if (r == s_def_audio) nvs_erase_key(nvs, k);
         else nvs_set_i32(nvs, k, r);
         nvs_commit(nvs); nvs_close(nvs);
     }
     ESP_LOGI(TAG, "AUDIO for %s: %s", s_audio_file, audio_name(r));
+}
+/* SETTINGS > TONE (2026-12-31): the sound every game starts with until it is given its own (PIEZO is a colour-game
+ * choice only, so not offered as everyone's default) */
+static void audio_default_pick(void)
+{
+    const char *names[CL_AUDIO_COUNT];
+    for (int i = 0; i < CL_AUDIO_COUNT; i++) names[i] = AUDIO_NAME[i];
+    s_title_right = "GAMES";
+    int r = option_pick(IC_AUDIO " TONE", names, CL_AUDIO_COUNT, s_def_audio, audio_info);
+    s_title_right = NULL;
+    if (r < 0 || r == s_def_audio) return;
+    s_def_audio = r;
+    save_flag("audef", r);
+    ESP_LOGI(TAG, "Default TONE for games: %s", AUDIO_NAME[r]);
 }
 
 
@@ -13331,6 +13396,14 @@ static void pic_save(const char *key, int v)       /* in a game: that game's cho
     char k[16]; pic_key(k, sizeof k, code, s_pic_game ? s_pic_fnv : rs_fnv((const uint8_t *)s_game_file, strlen(s_game_file)));
     save_flag(k, v);
 }
+static void pic_forget(const char *key)            /* (2026-12-31) a game's own choice removed: it follows the default */
+{
+    const char *code = pic_code(key);
+    if (!s_pic_game || !code) return;
+    char k[16]; pic_key(k, sizeof k, code, s_pic_fnv);
+    nvs_handle_t nvs;
+    if (nvs_open("settings", NVS_READWRITE, &nvs) == ESP_OK) { nvs_erase_key(nvs, k); nvs_commit(nvs); nvs_close(nvs); }
+}
 static bool pic_get(nvs_handle_t nvs, const char *key, uint32_t fnv, int32_t *v)
 {
     char k[16]; pic_key(k, sizeof k, pic_code(key), fnv);
@@ -13351,6 +13424,13 @@ static void pic_game_load(const char *filename)    /* at every game start (shell
     /* (owner 2026-12-28) a game without its own SIZE opens at PERFECT (1.54: NORMAL) - never at a size picked for
      * another game or before sizes were kept per game */
     s_size_q = 12; s_sharp = false;
+    if (s_def_size_q == 16) { s_size_q = 15; s_sharp = true; }   /* (2026-12-31: SETTINGS > PICTURE > SIZE, the default) */
+    else s_size_q = s_def_size_q;
+#if CONFIG_TAMANEST_BOARD_LCD154
+    if (s_size_q == 8) s_size_q = 12;
+#else
+    if (s_def_size_q == 16) { s_size_q = 15; s_sharp = false; }
+#endif
     nvs_handle_t nvs; int32_t v;
     if (nvs_open("settings", NVS_READONLY, &nvs) == ESP_OK) {
         if (pic_get(nvs, "size", s_pic_fnv, &v)) {
@@ -16414,7 +16494,11 @@ static void screen_menu(bool in_game)
         if (cls) list_item(pc, sizeof pc, IC_PALETTE " CUSTOM COLOURS", ">");
         enum { S_SIZE, S_SAT, S_FILTER, S_INTENSITY, S_SHELLFX, S_PAL, S_PALCUST, S_LCDCOL };
         const char *items[10]; int ids[10], n = 0;
-        if (in_game) { items[n] = sz; ids[n++] = S_SIZE; }   /* (per game only: a game without its own opens at PERFECT) */
+        if (!in_game) {                               /* (2026-12-31) the default for games without their own SIZE */
+            int di = 0; for (int i = 0; i < SIZE_N; i++) if (SIZE_Q[i] == s_def_size_q) di = i;
+            list_item(sz, sizeof sz, IC_SIZE " SIZE", SIZE_NAME[di]);
+        }
+        items[n] = sz; ids[n++] = S_SIZE;
         items[n] = lc; ids[n++] = S_LCDCOL;           /* (everything: games, classics, menus) */
         if (!cls) {                                   /* (classic toys draw their own LCD dots: no LCD EFFECT there) */
             items[n] = pf; ids[n++] = S_FILTER;
@@ -16433,7 +16517,7 @@ static void screen_menu(bool in_game)
         if (r < 0) return;
         sel = r;
         switch (ids[r]) {
-        case S_SIZE: size_pick(); break;
+        case S_SIZE: if (in_game) size_pick(); else size_default_pick(); break;
         case S_SAT:  saturation_edit(in_game); break;
         case S_FILTER: lcd_fx_pick(); break;
         case S_LCDCOL: lcd_colours_toggle(); break;
@@ -18697,25 +18781,27 @@ static void settings_menu(void)
         if (s_sound) snprintf(v, sizeof v, "%d%%", s_sound); else snprintf(v, sizeof v, "OFF");
         list_item(so, sizeof so, IC_SOUND " SOUND", v);
         list_item(sc, sizeof sc, IC_SCREEN " PICTURE", ">");
-        (void)ex; (void)ro;
+        list_item(ex, sizeof ex, IC_AUDIO " TONE", AUDIO_NAME[s_def_audio]);   /* (2026-12-31: every game's default) */
+        (void)ro;
         list_item(dt, sizeof dt, IC_CLOCK " DATE/TIME", ">");
         char mn[24], bu[24], gl[24];
         list_item(mn, sizeof mn, IC_MENUBAR " MENUS", ">");
         list_item(bu, sizeof bu, IC_ORIENT " BUTTONS", ORIENT_NAME[s_flip]);
         list_item(gl, sizeof gl, IC_FOLDER " ROMS", ">");
         /* regrouped 2026-12-21 (owner): game picture, TamaNest's menus, buttons, time, the game lists, updates */
-        const char *const items[] = { b, so, sc, mn, bu, dt, gl, IC_UPDATE " UPDATE" };
+        const char *const items[] = { b, so, ex, sc, mn, bu, dt, gl, IC_UPDATE " UPDATE" };
         int r = run_list("\x01 SETTINGS",items,sizeof items/sizeof items[0],sel);
         if (r < 0) return;
         sel = r;
         if (r == 0) brightness_edit();               /* level editor: A lower, B higher */
         else if (r == 1) sound_edit();
-        else if (r == 2) screen_menu(false);
-        else if (r == 3) menus_menu();
-        else if (r == 4) flip_toggle();
-        else if (r == 5) datetime_menu();
-        else if (r == 6) game_list_menu();
-        else if (r == 7) update_menu();
+        else if (r == 2) audio_default_pick();
+        else if (r == 3) screen_menu(false);
+        else if (r == 4) menus_menu();
+        else if (r == 5) flip_toggle();
+        else if (r == 6) datetime_menu();
+        else if (r == 7) game_list_menu();
+        else if (r == 8) update_menu();
     }
 }
 

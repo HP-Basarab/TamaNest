@@ -9,6 +9,7 @@ bool irl_radio_on(void);                          /* the link radio is (being) s
 void irl_set_gpio(bool on);                       /* Plus Color / Hexagontchi: marks instead of bytes */
 void irl_chunk_begin(uint64_t c0, uint32_t hz);   /* before each tc_run (cycle <-> link time) */
 void irl_set_emu_task(TaskHandle_t emu);
+extern volatile const char *irl_problem;   /* (2026-12-31) set when the link failed: main.c reports it */
 void irl_game_end(void);                  /* radio off, core link off (any game) */
 bool irl_busy(void);                      /* bytes are flowing: 1 ms chunks, no naps */
 bool irl_hold(void);                      /* this board is ahead: wait before running */

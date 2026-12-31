@@ -386,11 +386,16 @@ document.addEventListener('keydown',function(e){if(!$('view').classList.contains
  if(e.key=='ArrowLeft')view(SV>0?SV-1:SH.length-1);if(e.key=='ArrowRight')view(SV<SH.length-1?SV+1:0)});
 
 /* ---- SHELLS (skins/CUSTOM SHELLS/<list>/, 480x480 PNG or BMP) ---- */
-var SR='/skins/CUSTOM SHELLS',SL={};
-function tShells(){Promise.all(LISTS.map(function(L){return list(SR+'/'+L)})).then(function(r){
+var SR='/skins/CUSTOM SHELLS',SL={},SLISTS=LISTS.slice();
+/* (2026-12-31, Discord: "any folder name") the lists = the menus' folders, then any folder the player made in CUSTOM SHELLS
+ * (the device's CUSTOM SHELLS picker shows those too) */
+function tShells(){list(SR).then(function(t){var own=t.items.filter(function(x){return x.d&&ok(x.n)&&x.n.charAt(0)!="_"&&x.n.length<48&&!LISTS.some(function(L){return L.toLowerCase()==x.n.toLowerCase()})})
+  .map(function(x){return x.n}).sort(function(a,b){return a.toLowerCase()<b.toLowerCase()?-1:1});SLISTS=LISTS.concat(own);
+ return Promise.all(SLISTS.map(function(L){return list(SR+'/'+L)}))}).then(function(r){
  var h='<p class=hint>Pictures for the border round the game (quick menu > SHELL > CUSTOM SHELLS). Each list is for one menu\'s games. '
-  +'Uploads are turned into 480 x 480 PNG pictures here, so any picture works (PNG, JPG, WebP...). You can also drop pictures on a list.</p>';
- LISTS.forEach(function(L,k){var it=r[k].items.filter(function(x){return!x.d&&/\.(png|bmp)$/i.test(x.n)}).sort(function(a,b){return a.n.toLowerCase()<b.n.toLowerCase()?-1:1});
+  +'Uploads are turned into 480 x 480 PNG pictures here, so any picture works (PNG, JPG, WebP...). You can also drop pictures on a list. '
+  +'Your own lists show in every game\'s CUSTOM SHELLS menu.</p><p><button class=lite data-h=newl>NEW LIST</button></p>';
+ SLISTS.forEach(function(L,k){var it=r[k].items.filter(function(x){return!x.d&&/\.(png|bmp)$/i.test(x.n)}).sort(function(a,b){return a.n.toLowerCase()<b.n.toLowerCase()?-1:1});
   SL[L]=it;h+='<div data-dl='+k+'><div class=band>'+E(L)+'<span class=r><button class=lite data-h=up data-l='+k+'>UPLOAD</button></span></div><div class=box>';
   if(!it.length)h+='<p class=empty>No shells in this list yet.</p>';
   else{h+='<div class=grid>';it.forEach(function(x,i){h+='<div class=tile style="cursor:default"><div class=im><img id=sh'+k+'_'+i+' alt=""></div>'
@@ -398,26 +403,29 @@ function tShells(){Promise.all(LISTS.map(function(L){return list(SR+'/'+L)})).th
    +'<button class=lite data-h=ren data-l='+k+' data-i='+i+'>RENAME</button><button class=del data-h=del data-l='+k+' data-i='+i+'>DELETE</button></div></div>'});h+='</div>'}
   h+='</div></div>'});
  $('tab').innerHTML='<div class=sel id=shsel hidden></div><div id=shprog class=prog></div>'+h;
- LISTS.forEach(function(L,k){SL[L].forEach(function(x,i){qimg($('sh'+k+'_'+i),P('/api/get',{f:SR+'/'+L+'/'+x.n,inline:1}))})});
+ SLISTS.forEach(function(L,k){SL[L].forEach(function(x,i){qimg($('sh'+k+'_'+i),P('/api/get',{f:SR+'/'+L+'/'+x.n,inline:1}))})});
  $('tab').onclick=shellClick}).catch(fail)}
-function shellChecked(){return Array.prototype.slice.call(document.querySelectorAll('input[data-sc]:checked')).map(function(c){var p=c.dataset.sc.split('_'),L=LISTS[+p[0]];return{L:L,x:SL[L][+p[1]]}})}
+function shellChecked(){return Array.prototype.slice.call(document.querySelectorAll('input[data-sc]:checked')).map(function(c){var p=c.dataset.sc.split('_'),L=SLISTS[+p[0]];return{L:L,x:SL[L][+p[1]]}})}
 function shellSel(){var s=shellChecked(),b=$('shsel');b.hidden=!s.length;
  document.querySelectorAll('input[data-sc]').forEach(function(c){c.closest('.tile').classList.toggle('on',c.checked)});
  b.innerHTML='<span>'+s.length+' SELECTED</span><button data-h=smv>MOVE</button><button class=del data-h=sdel>DELETE</button><button class=lite data-h=sclr>CLEAR</button>'}
-function shellClick(e){if(e.target.matches('input[data-sc]'))return shellSel();var t=e.target.closest('[data-h]');if(!t)return;var L=LISTS[+t.dataset.l],x=SL[L]&&SL[L][+t.dataset.i],a=t.dataset.h,f=x?SR+'/'+L+'/'+x.n:'';
+function shellClick(e){if(e.target.matches('input[data-sc]'))return shellSel();var t=e.target.closest('[data-h]');if(!t)return;var L=SLISTS[+t.dataset.l],x=SL[L]&&SL[L][+t.dataset.i],a=t.dataset.h,f=x?SR+'/'+L+'/'+x.n:'';
  var NOTE='\n\nGames that use this shell will need it chosen again.';
+ if(a=='newl')return askName('A new list of shells, for example CHRISTMAS or CUTE. It shows in every game\'s CUSTOM SHELLS menu.','','NEW LIST').then(function(m){if(!m)return;
+  if(SLISTS.some(function(l){return l.toLowerCase()==m.toLowerCase()}))return tell('There is already a list called '+m+'.','NAME IN USE');
+  return mkdir(SR+'/'+m).then(tShells)}).catch(fail);
  if(a=='sclr'){document.querySelectorAll('input[data-sc]').forEach(function(c){c.checked=false});return shellSel()}
  if(a=='sdel'){var s=shellChecked();return ask('Delete '+s.length+' shell'+(s.length==1?'':'s')+'? This cannot be undone.\n\nGames that use them will need a shell chosen again.','DELETE','DELETE SHELLS',1).then(function(y){if(!y)return;
   return s.reduce(function(p,o){return p.then(function(){return del(SR+'/'+o.L+'/'+o.x.n)})},Promise.resolve()).then(tShells)}).catch(fail)}
  if(a=='smv'){var s=shellChecked();return choose('MOVE SHELLS','Move '+s.length+' shell'+(s.length==1?'':'s')+' to another list. Games that use them will need them chosen again.',
-  LISTS.map(function(l){var all=s.every(function(o){return o.L==l});return{t:l,s:all?'all here now':(SL[l]||[]).length+' shell'+((SL[l]||[]).length==1?'':'s'),off:all}})).then(function(k){if(k<0)return;
-  var to=LISTS[k],clash=[];s.reduce(function(p,o){if(o.L==to)return p;return p.then(function(){return move(SR+'/'+o.L+'/'+o.x.n,SR+'/'+to+'/'+o.x.n).then(function(j){if(j._st==409)clash.push(stem(o.x.n))})})},Promise.resolve())
+  SLISTS.map(function(l){var all=s.every(function(o){return o.L==l});return{t:l,s:all?'all here now':(SL[l]||[]).length+' shell'+((SL[l]||[]).length==1?'':'s'),off:all}})).then(function(k){if(k<0)return;
+  var to=SLISTS[k],clash=[];s.reduce(function(p,o){if(o.L==to)return p;return p.then(function(){return move(SR+'/'+o.L+'/'+o.x.n,SR+'/'+to+'/'+o.x.n).then(function(j){if(j._st==409)clash.push(stem(o.x.n))})})},Promise.resolve())
   .then(function(){if(clash.length)return tell(to+' already has shells called '+clash.join(', ')+', so those stayed where they were.','SOME NOT MOVED')}).then(tShells).catch(fail)})}
  if(a=='del')ask('Delete the shell '+stem(x.n)+'? This cannot be undone.'+NOTE,'DELETE','DELETE SHELL',1).then(function(y){if(y)return del(f).then(tShells)}).catch(fail);
  if(a=='ren')askName('Games that use this shell will need it chosen again.',stem(x.n),'RENAME SHELL').then(function(m){if(!m)return;
   return move(f,SR+'/'+L+'/'+m+x.n.slice(x.n.lastIndexOf('.'))).then(function(j){if(j._st==409)return tell('That name is already used.','NAME IN USE');tShells()})}).catch(fail);
  if(a=='mv')choose('MOVE SHELL','Move '+stem(x.n)+' to another list. Games that use it will need it chosen again.',
-  LISTS.map(function(l){return{t:l,s:l==L?'here now':(SL[l]||[]).length+' shell'+((SL[l]||[]).length==1?'':'s'),off:l==L}})).then(function(k){if(k<0)return;var to=LISTS[k];
+  SLISTS.map(function(l){return{t:l,s:l==L?'here now':(SL[l]||[]).length+' shell'+((SL[l]||[]).length==1?'':'s'),off:l==L}})).then(function(k){if(k<0)return;var to=SLISTS[k];
   return move(f,SR+'/'+to+'/'+x.n).then(function(j){if(j._st==409)return tell(to+' already has a shell with that name.','NAME IN USE');tShells()})}).catch(fail);
  if(a=='up')pickFiles('image/*',1).then(function(fs){shellUpload(L,fs)})}
 function shellUpload(L,fs){fs=fs.filter(function(f){return/^image\//.test(f.type)||/\.(png|jpe?g|webp|bmp|gif)$/i.test(f.name)});
@@ -517,9 +525,9 @@ B.addEventListener('dragover',function(e){if(TAB=='shells'){e.preventDefault();d
 B.addEventListener('dragleave',function(e){B.classList.remove('drop');if(TAB=='shells'&&!e.relatedTarget)document.querySelectorAll('[data-dl]').forEach(function(x){x.classList.remove('drop')})});
 B.addEventListener('drop',function(e){if(TAB=='shells'){e.preventDefault();var b=dropList(e),fs=Array.prototype.slice.call(e.dataTransfer.files);
   document.querySelectorAll('[data-dl]').forEach(function(x){x.classList.remove('drop')});if(!fs.length)return;
-  if(b)return shellUpload(LISTS[+b.dataset.dl],fs);
-  return choose('UPLOAD SHELLS','Which list should '+(fs.length==1?fs[0].name:fs.length+' pictures')+' go into?',LISTS.map(function(l){return{t:l,s:(SL[l]||[]).length+' shell'+((SL[l]||[]).length==1?'':'s')}}))
-   .then(function(k){if(k>=0)shellUpload(LISTS[k],fs)})}
+  if(b)return shellUpload(SLISTS[+b.dataset.dl],fs);
+  return choose('UPLOAD SHELLS','Which list should '+(fs.length==1?fs[0].name:fs.length+' pictures')+' go into?',SLISTS.map(function(l){return{t:l,s:(SL[l]||[]).length+' shell'+((SL[l]||[]).length==1?'':'s')}}))
+   .then(function(k){if(k>=0)shellUpload(SLISTS[k],fs)})}
  if(TAB!='files')return;e.preventDefault();B.classList.remove('drop');var dt=e.dataTransfer,ens=[];
  if(dt.items)for(var k=0;k<dt.items.length;k++){var g=dt.items[k].webkitGetAsEntry&&dt.items[k].webkitGetAsEntry();if(g)ens.push(g)}
  if(!ens.length){if(dt.files.length)up(Array.prototype.map.call(dt.files,function(f){return{f:f,p:f.name}}));return}

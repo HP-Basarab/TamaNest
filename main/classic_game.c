@@ -924,9 +924,18 @@ void cls_pm_bios(const uint8_t *bios) { s_pm_bios = bios; }
 void cls_pm_touch(uint8_t bits) { s_pm_touch = bits & (CLS_PM_UP | CLS_PM_DOWN | CLS_PM_LEFT | CLS_PM_RIGHT | CLS_PM_SELECT); }
 void cls_pm_layout(int n) { if (n >= 96 && n <= 128 && n != s_pm_n) { s_pm_n = n; s_force = true; } }
 bool cls_is_pmini(void) { return s_pm; }
+/* (2026-12-31, a player: "times out to a blank screen and will not work again unless RESTART ROM") the game switches its
+ * LCD off in its own sleep, and only the Pokemon mini's POWER button wakes it - which TamaNest never pressed. Once the
+ * game's screen has been off for 2 s of game time, a press of any key reaches it as POWER (held while the key is). */
+static uint64_t s_pm_off_us; static bool s_pm_wake;
+long cls_pm_clock_forward(long now) { return s_pm ? pmm_core_clock_forward(now) : -1; }
 static void pm_run_us(uint32_t us, uint8_t keys)
 {
-    const uint8_t k = (uint8_t)((keys & 7) | (s_pm_touch & ~CLS_PM_SELECT));
+    uint8_t k = (uint8_t)((keys & 7) | (s_pm_touch & ~CLS_PM_SELECT));
+    if (pmm_core_display_on()) s_pm_off_us = 0; else if (s_pm_off_us < 4000000u) s_pm_off_us += us;
+    if (!k) s_pm_wake = false;
+    else if (!s_pm_wake && s_pm_keys == 0 && s_pm_off_us >= 2000000u) s_pm_wake = true;
+    if (s_pm_wake) k = 0x80;                      /* (bit 7 = MINX_KEY_POWER in pmm_core_keys) */
     if (k != s_pm_keys) { s_pm_keys = k; pmm_core_keys(k); }
     s_us += us;
     const uint64_t due = s_us * 72u / 1000000u;
@@ -1230,7 +1239,7 @@ bool cls_clock_follow(int board, int *was)
     return true;
 }
 static bool v3_screen_on(void) { int m; s_vc->vram(&m); return m != 0; }
-bool cls_screen_on(void) { return s_pk ? (s_pk->s.io[0x39] & 8) != 0 : s_dv ? true : s_pm ? true : s_dp ? dp_lcd_on() : s_t7 ? true : s_v3 ? v3_screen_on() : s_g ? dt_lcd_on() : s_c && !(s_c->s.io[0x71] & 8); }
+bool cls_screen_on(void) { return s_pk ? (s_pk->s.io[0x39] & 8) != 0 : s_dv ? true : s_pm ? pmm_core_display_on() : s_dp ? dp_lcd_on() : s_t7 ? true : s_v3 ? v3_screen_on() : s_g ? dt_lcd_on() : s_c && !(s_c->s.io[0x71] & 8); }
 
 /* ---- The picture: the toy's LCD drawn on the 128x128 game screen. 32x16 dots at a 4 px pitch (3x3 dot,
  * 1 px gap) in the middle (y 32..95), four icons above and four below (16x16, our own art). Dots and icons

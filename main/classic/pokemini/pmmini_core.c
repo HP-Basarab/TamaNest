@@ -218,3 +218,28 @@ bool pmm_core_load(uint8_t *in){
     CommandLine.updatertc=0;
     return PokeMini_LoadSSStream(in,PMM_STATE_SIZE)!=0;
 }
+
+/* ---- TamaNest 2026-12-31 additions (not part of Rurounik's wrapper) ---- */
+#include "MinxLCD.h"
+#include "MinxIO.h"
+#include "MinxTimers.h"
+bool pmm_core_display_on(void){return core_live&&MinxLCD.DisplayOn;}
+/* The Pokemon mini's clock: the BIOS keeps the date and time the clock was set (EEPROM 0x1FF9..0x1FFE: year % 100,
+ * month, day, hour, minute, second; 0x1FFF their sum) and the seconds counter counts from then. Restoring a save put
+ * back the counter as it was when the game was left, so the time the game was closed never passed (a player's pet slept
+ * all day: its clock was still in the evening). Forward only: the counter never goes back (games measure time with it). */
+static long days_from_civil(long y,unsigned m,unsigned d){y-=m<=2;const long era=(y>=0?y:y-399)/400;const unsigned yoe=(unsigned)(y-era*400);
+    const unsigned doy=(153*(m+(m>2?-3:9))+2)/5+d-1;const unsigned doe=yoe*365+yoe/4-yoe/100+doy;return era*146097+(long)doe-719468;}
+long pmm_core_clock_forward(long now){
+    if(!core_live||!EEPROM)return -1;
+    const uint8_t *t=&EEPROM[0x1FF9];
+    if((uint8_t)(t[0]+t[1]+t[2]+t[3]+t[4]+t[5])!=EEPROM[0x1FFF]||t[1]<1||t[1]>12||t[2]<1||t[2]>31||t[3]>23||t[4]>59||t[5]>59)return -1;
+    if(!(PMR_SEC_CTRL&1))return -1;               /* (the counter is not running: the clock was never set) */
+    const long set=days_from_civil(2000+t[0],t[1],t[2])*86400L+t[3]*3600L+t[4]*60L+t[5];
+    const long game=set+(long)(MinxTimers.SecTimerCnt&0xFFFFFFu);
+    long add=now-game;
+    if(add<60)return 0;                           /* (behind by less than a minute, or ahead: left alone) */
+    if((long)(MinxTimers.SecTimerCnt&0xFFFFFFu)+add>0xFFFFFFL)return -1;   /* (the 24-bit counter would overflow) */
+    MinxTimers.SecTimerCnt+=(uint32_t)add;
+    return add;
+}

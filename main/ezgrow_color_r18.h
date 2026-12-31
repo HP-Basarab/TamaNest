@@ -64,6 +64,9 @@ static const R18GrowProfile R18_GROW_PROFILES[] = {
     { 0x24ca942u, 0x31e12763u, 0x84234u, 0x840e2u, 0x84252u, 0x24ca9fcu, 0x4fd4u, 0x2408934u, 0x4cu, 0x5ddc2004u, { 0, 60, 1500, 2940 }, 4 },
     /* R40: fw_tg14_jp_iDL_(Princess_Spacey_ver.).BIN */
     { 0x24c14f6u, 0xc642d1bcu, 0x84210u, 0x840e2u, 0x84232u, 0x24c15b0u, 0x4fd4u, 0x2408b7au, 0x4cu, 0x73e511cfu, { 0, 60, 1500, 2940 }, 4 },
+    /* TamaNest 2026-12-31: Rurounik's English Princess Spacy: only text addresses in ext/ld pairs changed (blocks 0x40 and
+     * 0x4c), code, return addresses and RAM places as the Japanese original */
+    { 0x24c14f6u, 0xcf415398u, 0x84210u, 0x840e2u, 0x84232u, 0x24c15b0u, 0x4fd4u, 0x2408b7au, 0x4cu, 0x7c4087d0u, { 0, 60, 1500, 2940 }, 4 },
 };
 static inline const R18GrowProfile *r18_grow_profile(uint32_t rv, uint32_t fp)
 {

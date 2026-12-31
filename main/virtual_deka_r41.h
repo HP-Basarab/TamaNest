@@ -20,6 +20,7 @@ static const R41DekaProfile R41_DEKA_PROFILES[] = {
     {0x024bd18au,0xcb52f0b2u,0x84214u,0x8428fu,0x01u}, /* 15th JP */
     {0x024bd18au,0xe3b1de16u,0x84214u,0x8428fu,0x01u}, /* 15th EN */
     {0x024c14f6u,0xc642d1bcu,0x84214u,0x8428fu,0x01u}, /* Princess Spacy */
+    {0x024c14f6u,0xcf415398u,0x84214u,0x8428fu,0x01u}, /* Princess Spacy English (Rurounik's; TamaNest 2026-12-31) */
 };
 typedef enum { DEKA_UNSUPPORTED, DEKA_NOT_HOME, DEKA_BAD_STATE, DEKA_OWNED,
                DEKA_NO_FUNDS, DEKA_READY, DEKA_DONE } R41DekaResult;

@@ -20,6 +20,11 @@ int pmm_core_frame(uint8_t *out);
 void pmm_core_video(uint8_t *out);
 bool pmm_core_save(uint8_t *out);
 bool pmm_core_load(uint8_t *in);
+/* (TamaNest 2026-12-31) whether the game has its LCD switched on (it switches it off in its own sleep / auto power-off) */
+bool pmm_core_display_on(void);
+/* (TamaNest 2026-12-31) the game's clock (the EEPROM time stamp + the seconds counter) moved forward to the board time
+ * `now` (seconds since 1970, local time); never backwards. Returns the seconds added, 0 if none, -1 if no time is set. */
+long pmm_core_clock_forward(long now);
 void pmm_audio_enable(bool on);
 /* Modes 0..2: native PCM, Filtered and Enhanced (timer-driven synthesis).
  * UI sets mode; the native audio callback owns synthesis state. */
