@@ -21,6 +21,13 @@
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "tc.h"
+#include "plus_wire.h"
+#include "id_wire.h"
+#include "ps_wire.h"
+PsLink *irl_ps;
+IdLink *irl_id;
+PcLink *irl_plus;  /* Set only with the emulator parked and ESP-NOW stopped. */
+static bool plus_sent;
 #include "wifi_update.h"
 #include "irlink.h"
 
@@ -48,7 +55,7 @@ typedef struct __attribute__((packed)) { uint32_t magic; uint32_t run; uint16_t 
 typedef struct { uint8_t mac[6]; uint16_t len; irl_frame_t f; } irl_item_t;
 
 static bool s_game;                    /* the running game uses the link */
-static uint8_t s_kind;                 /* game kind sent in frames (log only) */
+static uint8_t s_kind, s_peer_kind;    /* models in the existing ESP-NOW header */
 static TaskHandle_t s_emu;
 static atomic_int s_radio;             /* 0 off, 1 starting, 2 on, 3 stopping, 4 failed this game */
 static irl_item_t *s_q;                /* PSRAM ring, written by the Wi-Fi task, read by the emulator task */
@@ -93,6 +100,8 @@ static void head_calc(void);
 void irl_chunk_begin(uint64_t c0, uint32_t hz) { s_c0 = c0; s_hz = hz ? hz : 20000000; s_us0 = (int64_t)s_run * 1000 + (int64_t)(s_run_ns / 1000); if (s_gpio) head_calc(); }
 void tc_irg_tx(int on, uint64_t c)
 {
+    if(irl_plus){pc_mark(irl_plus,on,c);return;}
+    plus_sent=true;
     const int64_t us = link_us(c);
     if (s_tx_n + 5 <= sizeof s_tx) { s_tx[s_tx_n] = (uint8_t)(0xE0 | (on & 1)); uint32_t u = (uint32_t)us; memcpy(s_tx + s_tx_n + 1, &u, 4); s_tx_n += 5; }
     n_mk_out++;
@@ -112,11 +121,13 @@ static void head_calc(void)
 static inline void mk_drop(uint64_t c) { while (s_h_ok && c >= s_he_c) { s_mh++; head_calc(); } }
 int tc_irg_rx_low(uint64_t c)
 {
+    if(irl_plus)return pc_low(irl_plus,c);
     mk_drop(c);
     return s_h_ok && c >= s_hs_c;
 }
 uint64_t tc_irg_rx_next(uint64_t c)
 {
+    if(irl_plus)return pc_next(irl_plus,c);
     mk_drop(c);
     if (!s_h_ok) return 0;
     if (c < s_hs_c) return s_hs_c - c;
@@ -136,10 +147,12 @@ static void mk_take(const uint8_t *d, unsigned n, int32_t off)   /* events from 
 
 /* ---- core side (emulator task) ---- */
 static inline bool rx_due(void) { return s_rx_h != s_rx_t && (int32_t)(s_run - s_rx_st[s_rx_h % sizeof s_rx]) >= 0; }
-int tc_ir_avail(void) { return rx_due(); }
-int tc_ir_in(void) { if (!rx_due()) return -1; n_rxb++; return s_rx[s_rx_h++ % sizeof s_rx]; }
+int tc_ir_avail(void) { return irl_ps ? ps_avail(irl_ps) : irl_id ? id_avail(irl_id) : rx_due(); }
+int tc_ir_in(void) { if(irl_ps)return ps_get(irl_ps); if(irl_id)return id_get(irl_id); if (!rx_due()) return -1; n_rxb++; return s_rx[s_rx_h++ % sizeof s_rx]; }
 void tc_ir_out(uint8_t b)
 {
+    if(irl_ps){ps_tx(irl_ps,b);return;}
+    if(irl_id){id_tx(irl_id,b);return;}
     if (s_tx_n < sizeof s_tx) s_tx[s_tx_n++] = b;
     n_txb++;
     s_use_t = s_act_t = esp_timer_get_time();
@@ -199,7 +212,7 @@ static void radio(bool on)
 }
 static void peer_set(const uint8_t *mac)
 {
-    memcpy(s_peer, mac, 6); s_have_peer = true; s_peer_seq_ok = false; s_nak = false; s_nak_t = 0;
+    memcpy(s_peer, mac, 6); s_have_peer = true; s_peer_kind = 0; s_peer_seq_ok = false; s_nak = false; s_nak_t = 0;
     esp_now_peer_info_t p = { .channel = IRL_CH, .ifidx = WIFI_IF_STA }; memcpy(p.peer_addr, mac, 6);
     esp_now_add_peer(&p);
     esp_now_rate_config_t rc = { .phymode = WIFI_PHY_MODE_11G, .rate = WIFI_PHY_RATE_24M };
@@ -215,7 +228,8 @@ void irl_game_start(uint32_t mode_flag, uint32_t ctx_ptr, uint8_t kind, TaskHand
     if (!s_hist) s_hist = heap_caps_calloc(IRL_HIST, sizeof(irl_frame_t), MALLOC_CAP_SPIRAM);
     if (!s_q || !s_hist) return;
     tc_ir_setup(mode_flag, ctx_ptr);
-    s_game = true; s_kind = kind; s_emu = emu;
+    plus_sent=false;
+    s_game = true; s_kind = kind; s_peer_kind = 0; s_emu = emu;
     atomic_store(&s_qh, 0); atomic_store(&s_qt, 0);
     s_tx_n = 0; s_rx_h = s_rx_t = 0; s_run = 0; s_run_ns = 0;
     s_use_t = s_act_t = s_last_rx_t = 0; s_lk_on = false; s_have_peer = false; s_seq = 0; n_resync = 0; s_peer_seq_ok = false;
@@ -236,6 +250,7 @@ void irl_game_end(void)
     if (atomic_load(&s_radio) == 2) { radio(false); for (int i = 0; i < 400 && atomic_load(&s_radio) == 3; i++) vTaskDelay(pdMS_TO_TICKS(10)); }
 }
 bool irl_radio_on(void) { int st = atomic_load(&s_radio); return s_game && (st == 1 || st == 2); }
+uint8_t irl_peer_kind(void) { return s_game && s_have_peer ? s_peer_kind : 0; }
 bool irl_busy(void) { return s_game && atomic_load(&s_radio) == 2 && s_lk_on; }
 static void take_frames(int64_t now);
 static int64_t s_ctl_t;
@@ -327,8 +342,8 @@ static void take_frames(int64_t now)
                 if (n_resync++ < 3) ESP_LOGI(TAG, "Infrared link: clock difference %ld -> %ld ms (the other board keeps time)", (long)s_off, (long)-it->f.off);
                 s_off = -it->f.off;
             }
-            if (it->f.n) s_act_t = s_use_t = now;
-            if (s_gpio) { mk_take(it->f.d, it->f.n, s_off); atomic_store(&s_qh, h + 1); continue; }
+            if (it->f.n) { s_act_t = s_use_t = now; s_peer_kind = it->f.kind; }
+            if (s_gpio) { if(it->f.n)plus_sent=true; mk_take(it->f.d, it->f.n, s_off); atomic_store(&s_qh, h + 1); continue; }
             const uint32_t due = it->f.run - (uint32_t)s_off + (uint32_t)s_delay;   /* the sender's ms in our time + the fixed delay */
             for (unsigned i = 0; i < it->f.n; i++) if (s_rx_t - s_rx_h < sizeof s_rx) { s_rx_st[s_rx_t % sizeof s_rx] = due; s_rx[s_rx_t++ % sizeof s_rx] = it->f.d[i]; }
         }
@@ -336,6 +351,24 @@ static void take_frames(int64_t now)
     }
 }
 /* after each emulator chunk: ns of game time it ran; trig = the game's IR receiver is armed */
+// Sample on the emulator task or while it is parked. Never take a local
+// exchange away from the radio after a mark has been sent or received.
+bool irl_plus_idle(bool armed)
+{
+    if(!armed)plus_sent=false;
+    return armed && s_gpio && s_game && !s_lk_on && !plus_sent && !s_tx_n &&
+        s_mh==s_mt && atomic_load(&s_qh)==atomic_load(&s_qt);
+}
+bool irl_id_idle(void)
+{
+    return s_game && !s_gpio && !s_lk_on && !s_tx_n && s_rx_h==s_rx_t &&
+        atomic_load(&s_qh)==atomic_load(&s_qt);
+}
+bool irl_plus_stopped(void)
+{
+    int r=atomic_load(&s_radio);
+    return !s_game && (r==0 || r==4);
+}
 void irl_after_chunk(uint64_t ns, bool trig)
 {
     if (!s_game) return;
