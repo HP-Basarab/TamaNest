@@ -11,8 +11,11 @@
 - **LCD GAPS and GHOSTING** for the classic toys (quick menu > PICTURE), kept for each game:
   - **LCD GAPS:** thin lines between the dots, like the real LCD.
   - **GHOSTING:** dots fade out slowly instead of vanishing at once, like a real LCD.
-- **Defaults for your games:** SETTINGS > PICTURE > SIZE and SETTINGS > TONE set the size and tone for every game
-  that has no setting of its own. With PIEZO as the default, games without a PIEZO tone play ORIGINAL.
+- **Global defaults for SIZE and TONE**, set in the main menu's SETTINGS (not the in-game quick menu):
+  - **SETTINGS > PICTURE > SIZE:** the size every game starts at, unless you have chosen a size for that game in
+    its quick menu.
+  - **SETTINGS > TONE:** the tone every game uses, unless you have chosen a tone for that game in its quick menu.
+    TONE now offers PIEZO too; with PIEZO as the default, games that have no PIEZO tone play ORIGINAL.
 - **Patched classic ROMs** are named after their files (for example P2 EN B CARD MATCH) and sit in their toy's family
   in the list, so you can tell your mods apart.
 - **English Princess Spacy:** EZGROW and Virtual Deka now work with it.
