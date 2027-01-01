@@ -195,6 +195,9 @@ static void plus_menu(void *arg)
         else
 #endif
             error=plus_connect(mode,pin);
+#if TL_AUTOTEST == 21
+        s_net_auto_b=false;   /* (the self-test's held B ends with the room) */
+#endif
         irl_strip_release(false);
 #ifdef TN_4U_TASK
         // Single use, including cancellation or a failed return. The TLS
@@ -237,6 +240,10 @@ static void plus_menu(void *arg)
     s_present_on=true;
     xSemaphoreGive(s_present_req);
     pm_hold(s_pm_ui,false);
+#if TL_AUTOTEST == 21
+    s_net_auto_b=false;s_net_auto_done=true;
+    ESP_LOGW(TAG,"ONLINETEST: room result: %s",error?error:"OK");
+#endif
 }
 static bool plus_poll(PlusInput *input,int64_t now,bool allowed)
 {
@@ -277,6 +284,9 @@ static bool plus_poll(PlusInput *input,int64_t now,bool allowed)
         // The only shortcut is the explicit 4U WI-FI quick menu item.
         hold=mode=='r' && request;
     }
+#endif
+#if TL_AUTOTEST == 21
+    if(offer && s_net_auto_open){s_net_auto_open=false;tap=true;}
 #endif
     if(!hold && !tap)return false;
     input->a=0;

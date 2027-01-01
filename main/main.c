@@ -169,6 +169,11 @@ static const char *TAG = "TamaNest";
 #define TL_MENUSHOT 0   /* -DTAMANEST_MENUSHOT=1: README screenshots of the menus (see menushot_poll) */
 #endif
 static volatile bool s_autotest, s_autotest_noscreen;   /* (TL_AUTOTEST) */
+#if TL_AUTOTEST == 21
+/* (2027-01-01) ONLINE self-test: the game's link offer is opened by itself, HOST is chosen, B is held while the room runs */
+static volatile char s_net_auto;
+static volatile bool s_net_auto_open, s_net_auto_b, s_net_auto_done;
+#endif
 #ifndef TL_T18BENCH             /* T18 (Meets/On) speed test at start-up: idf.py -DTAMANEST_T18BENCH=1 (ROM in SD:/t18/) */
 #define TL_T18BENCH 0
 #endif
@@ -4171,6 +4176,9 @@ static uint8_t keys_poll(void)
 #ifndef CONFIG_TAMANEST_BOARD_LCD154
     /* (2026-12-22, owner) quick menu SAVE & POWER OFF: the game has left (saved as usual), now switch off */
     if (s_power_req && !s_emu_running && !s_usb_drive) power_off_now();
+#endif
+#if TL_AUTOTEST == 21
+    if (s_net_auto_b) raw |= 2;                    /* (self-test: B held like a real key, so letting go works too) */
 #endif
     s_raw_hist = (s_raw_hist << 3) | raw;          /* last readings, 3 bits each (developer diagnostics) */
     s_keys_prev = s_keys;
@@ -10111,6 +10119,22 @@ static void game_loop_run(void)
                 for (unsigned i = 0; i < sizeof K / sizeof K[0]; i++) if (ms >= K[i].t && ms < K[i].t + 200) m = K[i].m;
                 s_btn_mask = m;
                 if (ms > 60000) { at0 = 0; break; }
+            }
+#elif TL_AUTOTEST == 21
+            {   /* (2027-01-01) ONLINE: Plus Color export from power-on: CONTINUE, icon 5 (connection), TMGC+COLOR = STAND BY;
+                 * once the game offers ONLINE for 1.5 s the menu opens by itself (HOST); 20 s after the room, out */
+                static const struct { int t; uint8_t m; } K[] = { {7000,2},{10000,1},{11000,1},{12000,1},{13000,1},{14000,1},
+                                                                  {15000,2},{16500,2} };
+                static int64_t offer_t, done_t; static bool opened;
+                if (ms < 1000) { offer_t = done_t = 0; opened = false; s_net_auto_done = false; }
+                uint8_t m = 0;
+                for (unsigned i = 0; i < sizeof K / sizeof K[0]; i++) if (ms >= K[i].t && ms < K[i].t + 200) m = K[i].m;
+                if (!opened && ms < 17000) s_btn_mask = m;   /* (after the script, real key presses reach the game) */
+                const bool offer = __atomic_load_n(&plus_offer, __ATOMIC_ACQUIRE);
+                if (offer && !offer_t) { offer_t = ms; ESP_LOGW(TAG, "ONLINETEST: the game offers ONLINE at %lld ms", (long long)ms); }
+                if (offer && !opened && ms - offer_t >= 1500) { opened = true; s_net_auto = 'H'; s_net_auto_open = true; }
+                if (s_net_auto_done && !done_t) { done_t = ms; ESP_LOGW(TAG, "ONLINETEST: room over, the game carries on"); }
+                if ((done_t && ms - done_t > 20000) || ms > 400000) { at0 = 0; break; }
             }
 #elif TL_AUTOTEST == 7
             s_btn_mask = 0;                                  /* (M!X nap test: no keys, runs until reflashed) */
@@ -19198,6 +19222,32 @@ static void ui_task(void *arg)
     {   /* (2026-12-23) Digimon Color timed naps (Rurounik PIX13) on the test copy, naps allowed on USB power */
         ESP_LOGW(TAG, "AUTOTEST 5: Digimon Color naps");
         dmc_session("dmc_v1_played.bin");
+    }
+#elif TL_AUTOTEST == 21
+    {   /* (2027-01-01) ONLINE self-test: a Plus Color (export, started fresh: no TamaNest save loaded, none written) hosts
+         * a room on the relay; the room code is logged for a Mac stand-in to join */
+        static const char *const G = "color_en_export.bin";
+        {   /* the board clock behind the build time (Mac's clock) -> set it to the build time, so the pet is awake */
+            static const char M[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+            rtc_time_t b = {0}, n = {0}; bool lost = true;
+            char mon[4] = { __DATE__[0], __DATE__[1], __DATE__[2], 0 };
+            b.month = (int)((strstr(M, mon) - M) / 3) + 1; b.day = atoi(__DATE__ + 4); b.year = atoi(__DATE__ + 7);
+            b.hour = atoi(__TIME__); b.minute = atoi(__TIME__ + 3); b.second = atoi(__TIME__ + 6);
+            long long kb = ((((long long)b.year * 13 + b.month) * 32 + b.day) * 24 + b.hour) * 60 + b.minute;
+            long long kn = -1;
+            if (rtc_read(&n, &lost)) kn = ((((long long)n.year * 13 + n.month) * 32 + n.day) * 24 + n.hour) * 60 + n.minute;
+            if (kn < kb) { rtc_write(&b); sys_time_from_rtc();
+                ESP_LOGW(TAG, "ONLINETEST: board clock set to the build time %04d-%02d-%02d %02d:%02d", b.year, b.month, b.day, b.hour, b.minute); }
+        }
+        ESP_LOGW(TAG, "ONLINETEST start %s | PSRAM free %u | internal free %u largest %u", G,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        s_load_alt = "/sdcard/saves/__onlinetest_none__.sav"; s_autotest = true;
+        if (game_start(G)) game_loop(); else ESP_LOGE(TAG, "ONLINETEST: %s did not start: %s", G, s_load_err ? s_load_err : "?");
+        s_autotest = false; s_load_alt = NULL; s_net_auto = 0;
+        ESP_LOGW(TAG, "ONLINETEST end | PSRAM free %u | internal free %u largest %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
     }
 #elif TL_AUTOTEST == 7
     {   /* (2026-12-23) M!X timed naps (Rurounik PIX13), naps allowed on USB power */

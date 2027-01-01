@@ -41,7 +41,10 @@ static void dc_net_card(const char *title,const char *big,const char *bottom)
     snprintf(tmp,sizeof tmp,"%s",title);
     char *sp=strstr(tmp,"   ");
     if(sp){*sp=0;dc_net_hint(hint,sizeof hint,sp+3);}
-    snprintf(t,sizeof t,IC_WIFI " %s",tmp);
+    if(strlen(tmp)<=17)snprintf(t,sizeof t,IC_WIFI " %s",tmp); else snprintf(t,sizeof t,"%.19s",tmp);   /* (TamaNest: long titles without the icon) */
+#if TL_DEVLOG
+    ESP_LOGI(TAG,"ONLINE screen: %s | %s | %s",title,big?big:"",bottom?bottom:"");
+#endif
     snprintf(tmp,sizeof tmp,"%s",bottom?bottom:"");
     sp=strstr(tmp,"   ");
     if(sp){*sp=0;dc_net_hint(hint,sizeof hint,sp+3);snprintf(status,sizeof status,"%s",tmp);}
@@ -126,25 +129,28 @@ static bool dc_net_choose(char pin[7],uint8_t mode)
     // P's assigns roles and the room size in its own PLAY menu.
     if(mode>='2' && mode<='4')return true;
     pin[0]=0;
+#if TL_AUTOTEST == 21
+    if(s_net_auto){if(s_net_auto=='H'){s_net_auto_b=true;return true;}}
+#endif
     const char *title=mode=='Z'?"MEETS / ON ONLINE":
                     mode==DMC_PORT_PEN?"PENDULUM ONLINE":
                     mode==DMC_PORT_COLOR?"DIGIMON ONLINE":
                     mode>='a' && mode<='z'?u4_title(mode):
                     mode=='U'?"P'S + iD L PLAY":
-                    mode=='B'?"P'S + iD L PROPOSE":
+                    mode=='B'?"P'S+iD L PROPOSE":
                     mode=='X'?"iD / iD L + COLOR":
                     mode=='Y'?"iD + HEXAGONTCHI":
-                    mode=='S'?"P'S EXCHANGE GIVE":
-                    mode=='N'?"P'S EXCHANGE RECEIVE":
+                    mode=='S'?"P'S ITEM: GIVE":
+                    mode=='N'?"P'S ITEM: RECEIVE":
                     mode=='A'?"P'S PROPOSE":
-                    mode=='O'?"VISIT - HOST IS HOME":
+                    mode=='O'?"VISIT: WELCOME":
                     mode=='Q'?"P'S GOODBYE":
-                    mode=='H'?"HEXAGONTCHI ONLINE":
+                    mode=='H'?"HEXAGONTCHI":
                     mode=='I'||mode=='V'?"iD ONLINE":
                     mode=='L'?"iD L PLAY ONLINE":
                     mode=='F'?"iD L PHOTO ONLINE":
                     mode=='G'||mode=='R'?"iD L ITEM ONLINE":
-                    mode=='M'?"iD L PROPOSE ONLINE":"PLUS COLOR ONLINE";
+                    mode=='M'?"iD L PROPOSE":"PLUS COLOR ONLINE";
     char t[32];
     if(strlen(title)<=17)snprintf(t,sizeof t,IC_WIFI " %s",title); else snprintf(t,sizeof t,"%s",title);
     static const char *const items[2]={IC_PLUS " HOST: MAKE A ROOM",IC_KEYB " JOIN: TYPE A CODE"};

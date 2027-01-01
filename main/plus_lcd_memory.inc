@@ -14,6 +14,8 @@ static bool colour_move(uint32_t caps)
 #endif
     if(!old || old!=s_emu_buf || !s_emu_parked || s_present_on ||
        s_emu_lent || s_bt_lent || s_snap_req || s_save_hold || irl_plus)return false;
+    // (TamaNest 2027-01-01) look first: a request that cannot be met is logged as a memory problem
+    if(heap_caps_get_largest_free_block(caps|MALLOC_CAP_8BIT)<sizeof(Emu))return false;
     Emu *next=heap_caps_malloc(sizeof(*next),caps|MALLOC_CAP_8BIT);
     if(!next)return false;
     memcpy(next,old,sizeof(*next));
@@ -26,11 +28,21 @@ static bool colour_move(uint32_t caps)
     if(delta<sizeof(*old))s_date=(uint8_t *)next+delta;
     s_emu_buf=next;
     s_emu=next;
+    if(caps&MALLOC_CAP_SPIRAM)s_lent_base=(uintptr_t)old;   /* (TamaNest: for lent_space_log) */
     heap_caps_free(old);
     return true;
 }
+static void colour_net_prepare(void *arg)   /* (TamaNest 2027-01-01) runs on the colour task */
+{
+    (void)arg;
+    wifi_task_prepare();
+}
 static void colour_reserve(void)
 {
+    // (TamaNest 2027-01-01) TLS runs on the colour task (plus_dispatch). lwIP makes that task's socket semaphore
+    // (84 + 2 x 12 bytes) on its first socket call and keeps it until the task ends: make it now, while the guest
+    // still fills the internal block, or it lands in the space the guest leaves and the guest cannot move back.
+    if(esp_ptr_internal(s_emu)){plus_dispatch(colour_net_prepare,NULL);plus_sync();}
     if(esp_ptr_internal(s_emu))
         colour_external=colour_move(MALLOC_CAP_SPIRAM);
     ESP_LOGW(TAG,"[R91] before Wi-Fi: moved=%d internal=%u largest=%u external=%u",
@@ -50,4 +62,7 @@ static void colour_restore(void)
     }
     // A fragmented heap cannot cost the user the current game.
     ESP_LOGW(TAG,"[R91] keeping the running guest in PSRAM");
+#if TL_DEVLOG
+    lent_space_log();   /* (TamaNest 2027-01-01) what stops the block coming back */
+#endif
 }
