@@ -66,8 +66,8 @@ static const char *id_exchange(esp_transport_handle_t ws,void *context,const cha
             }else if(!dc_net_send(ws,p->msg,n))return "LINK FAILED";
             if(io->serial>=progress+4 && !p->closed){
                 char label[18];
-                snprintf(label,sizeof label,"PACKETS %u",4+io->serial);
-                dc_net_card(label,"LINKING","C  CANCEL");
+                snprintf(label,sizeof label,"SENT %u",4+io->serial);
+                dc_net_card(label,"LINKING..","C:CANCEL");
                 progress=io->serial;
             }
             continue;
@@ -80,7 +80,7 @@ static const char *id_exchange(esp_transport_handle_t ws,void *context,const cha
             char b='B';
             if(!dc_net_send(ws,&b,1))return "LINK FAILED";
             asked=true;
-            if(pair)dc_net_card("CONFIRMED","WAIT PEER","C  CANCEL");
+            if(pair)dc_net_card("CONFIRMED","WAITING..","FOR YOUR FRIEND");
         }
         char *in=(char *)io->buf;
         bool binary=false;
@@ -91,7 +91,7 @@ static const char *id_exchange(esp_transport_handle_t ws,void *context,const cha
         if(binary && (!p->started || p->turn<4))return id_problem(room,"EARLY");
         if(n==7 && *in=='C' && !pin[0] && !code && !paired){
             for(int i=1;i<=6;i++)if(in[i]<'0'||in[i]>'9')return "BAD CODE";
-            code=true;dc_net_card("ROOM CODE",in+1,"WAITING   C BACK");
+            code=true;dc_net_card("ROOM CODE",in+1,"SHARE IT   C:BACK");
             until=esp_timer_get_time()+93000000;
         }else if(n==1 && (*in=='R' || *in=='P') && !paired && (code||pin[0])){
             if(*in=='P'){
@@ -103,8 +103,8 @@ static const char *id_exchange(esp_transport_handle_t ws,void *context,const cha
                 const char *label=pair=='S'?"EXCHANGE - GIVE":pair=='N'?"EXCHANGE - RECEIVE":
                     pair=='U'?"P'S + iD L PLAY":pair=='B'?"P'S + iD L PROPOSE":
                     pair=='A'?"PROPOSE":pair=='Q'?"GOODBYE":pin[0]?"VISIT - GO":"VISIT - WELCOME";
-                dc_net_card(label,(pair=='A' || pair=='B')?"B MARRY?":"B START","C  CANCEL");
-            }else dc_net_card("CONNECTED","B START","C  CANCEL");
+                dc_net_card(label,(pair=='A' || pair=='B')?"B:MARRY?":"B:START","C:CANCEL");
+            }else dc_net_card("CONNECTED","B:START","C:CANCEL");
             until=esp_timer_get_time()+34000000;
         }else{
             if(n==1 && *in=='E')return id_problem(room,"SERVER");
@@ -123,7 +123,7 @@ static const char *id_exchange(esp_transport_handle_t ws,void *context,const cha
 #ifdef ESP_PLATFORM
                 if(!began)began=esp_timer_get_time();
 #endif
-                dc_net_card("ONLINE","LINKING","C  CANCEL");
+                dc_net_card("ONLINE","LINKING..","C:CANCEL");
                 until=esp_timer_get_time()+152000000;
             }
             room->result=is_begin(io,p,in,n);

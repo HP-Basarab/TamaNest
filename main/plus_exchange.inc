@@ -31,11 +31,11 @@ static const char *plus_exchange(esp_transport_handle_t ws,void *context,const c
         if(n==7 && *in=='C' && !pin[0] && !code && !paired){
             for(int i=1;i<=6;i++)if(in[i]<'0'||in[i]>'9')return "BAD CODE";
             code=true;
-            dc_net_card("ROOM CODE",in+1,"WAITING   C BACK");
+            dc_net_card("ROOM CODE",in+1,"SHARE IT   C:BACK");
             until=esp_timer_get_time()+93000000;
         }else if(n==1 && *in=='R' && !paired && (code||pin[0])){
             paired=true;released=!(s_keys&2);
-            dc_net_card("CONNECTED","B START","C  CANCEL");
+            dc_net_card("CONNECTED","B:START","C:CANCEL");
             until=esp_timer_get_time()+34000000;
         }else{
             if(n==1 && *in=='E')return "SYNC ERROR";
@@ -43,7 +43,7 @@ static const char *plus_exchange(esp_transport_handle_t ws,void *context,const c
             if(!paired)return "LINK FAILED";
             if(n==1 && *in=='K')return p->closed?NULL:"SYNC ERROR";
             if(!p->started){
-                dc_net_card("ONLINE","LINKING","C  CANCEL");
+                dc_net_card("ONLINE","LINKING..","C:CANCEL");
                 until=esp_timer_get_time()+32000000;
             }
             if(pc_begin(p,in,n)==-1)return "SYNC ERROR";

@@ -56,7 +56,7 @@ static bool net_choose(NetJob *j,char pin[7],bool resume)
     // W on /ps is the native group guest. W on /battle is Xros Wars.
     bool go=resume || dc_net_choose(pin,!j->dmc && j->mode=='W'?'?':j->mode);
     if(go && __atomic_load_n(&plus_fn,__ATOMIC_ACQUIRE)){
-        dc_net_card("ONLINE",resume?"REJOIN":pin[0]?"JOIN":"HOST","WI-FI   C CANCEL");
+        dc_net_card(resume?"REJOIN":pin[0]?"JOIN A ROOM":"HOST A ROOM","WI-FI..","C:CANCEL");
         while(__atomic_load_n(&plus_fn,__ATOMIC_ACQUIRE)){
             if(dc_net_cancel()){go=false;break;}
             vTaskDelay(pdMS_TO_TICKS(4)?pdMS_TO_TICKS(4):1);

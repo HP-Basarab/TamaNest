@@ -42,7 +42,7 @@ static const char *u4_exchange(esp_transport_handle_t ws,void *context,const cha
     if(resume){
         r->activity=4;
         until=u4_dress.until;
-        dc_net_card(u4_title(r->mode),"WAIT PEER","C  CANCEL");
+        dc_net_card(u4_title(r->mode),"WAITING..","FOR YOUR FRIEND");
     }
     unsigned got=0,size=0;
     char *in=r->input;
@@ -76,7 +76,7 @@ static const char *u4_exchange(esp_transport_handle_t ws,void *context,const cha
             char b='B';
             if(!dc_net_send(ws,&b,1))return "LINK FAILED";
             confirm=true;
-            dc_net_card("CONFIRMED","WAIT PEER","C  CANCEL");
+            dc_net_card("CONFIRMED","WAITING..","FOR YOUR FRIEND");
         }
         bool binary=false;
         int n=dc_net_frame(ws,in,U4_CHUNK,&binary);
@@ -97,14 +97,14 @@ static const char *u4_exchange(esp_transport_handle_t ws,void *context,const cha
         }else if(n==7 && *in=='C' && !pin[0] && !code && !joined){
             for(int i=1;i<7;i++)if(in[i]<'0'||in[i]>'9')return "BAD CODE";
             memcpy(issued,in+1,7);
-            code=true;dc_net_card("ROOM CODE",in+1,"WAITING   C BACK");
+            code=true;dc_net_card("ROOM CODE",in+1,"SHARE IT   C:BACK");
             until=esp_timer_get_time()+183000000;
         }else if(n==1 && *in=='P' && !joined && (pin[0] || code)){
             char offer[2]={'P',r->mode};
             if(!dc_net_send(ws,offer,2))return "LINK FAILED";
             joined=true;
             until=esp_timer_get_time()+33000000;
-            dc_net_card("4U ONLINE","PAIRED","CHECKING ACTIVITY");
+            dc_net_card("4U ONLINE","PAIRED","CHECKING..");
         }else if(n==3 && *in=='R' && !paired && joined){
             char a=in[1],b=in[2];
             if(pin[0] && a==r->mode && b=='r' && strchr("gdxp",a)){
@@ -118,8 +118,8 @@ static const char *u4_exchange(esp_transport_handle_t ws,void *context,const cha
             if(!kind || b!="rrlrmr"[kind-kinds])return "BAD PAIR";
             r->activity=2+(kind-kinds);
             paired=true;released=!(s_keys&2);
-            dc_net_card(u4_title(a),a=='a'?"B MARRY?":a=='x'?
-                (r->mode=='r'?"B RECEIVE?":"B SEND?"):"B START","C  CANCEL");
+            dc_net_card(u4_title(a),a=='a'?"B:MARRY?":a=='x'?
+                (r->mode=='r'?"B:RECEIVE?":"B:SEND?"):"B:START","C:CANCEL");
             until=esp_timer_get_time()+62000000;
         }else if((n==1 || n==33) && *in=='K'){
             if(!u->closed || r->result!=U4_DONE || !id_pages_ok(s_emu))return "EARLY END";
@@ -132,7 +132,7 @@ static const char *u4_exchange(esp_transport_handle_t ws,void *context,const cha
         else if(n==1 && *in=='X')return "ROOM CLOSED";
         else if(n==1 && *in=='E')return "SERVER ERROR";
         else if(n==1 && confirm && !u->started && *in==(u4_role(r->mode)>0?'S':'W')){
-            dc_net_card("4U ONLINE",r->switch_to_rx?"RECEIVING":"LINKING","C  CANCEL");
+            dc_net_card("4U ONLINE",r->switch_to_rx?"RECEIVING":"LINKING..","C:CANCEL");
             until=esp_timer_get_time()+145000000;
             r->result=U4_MORE;
         }else return "NOT CONFIRMED";

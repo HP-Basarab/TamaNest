@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "esp_wifi.h"
+#include "esp_now.h"
 #include "esp_timer.h"
 #include "esp_netif.h"
 #include "esp_event.h"
@@ -679,7 +680,18 @@ void wifi_warmup(void)
     const int64_t t0 = esp_timer_get_time();
     portal_prepare();
     esp_err_t e = wifi_on();
-    if (e == ESP_OK) wifi_off();
+    if (e == ESP_OK) {
+        /* (2027-01-01) ESP-NOW (the local infrared link) makes an 84-byte lock on its first use and keeps it: made during a
+         * game it landed in the space the emulator left for the radio, and the emulator could not move back */
+        if (esp_now_init() == ESP_OK) {
+            static const uint8_t bc[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+            esp_now_peer_info_t p = { .channel = 0, .ifidx = WIFI_IF_STA }; memcpy(p.peer_addr, bc, 6);
+            if (esp_now_add_peer(&p) == ESP_OK) { uint8_t z[4] = { 0 }; esp_now_send(bc, z, 0); }
+            vTaskDelay(pdMS_TO_TICKS(20));
+            esp_now_deinit();
+        }
+        wifi_off();
+    }
     ESP_LOGI(TAG, "Wi-Fi warm-up at power-on: %s (%u ms) | internal free %u -> %u, largest %u -> %u", e == ESP_OK ? "done" : esp_err_to_name(e),
              (unsigned)((esp_timer_get_time() - t0) / 1000), f0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              b0, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));

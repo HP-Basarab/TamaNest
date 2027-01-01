@@ -41,15 +41,15 @@ static const char *ps_exchange(esp_transport_handle_t ws,void *context,const cha
             if(n>0){
                 if(n==1){
                     if(!dc_net_send(ws,(char *)p->msg,1))return "LINK FAILED";
-                    dc_net_card("P'S ONLINE","SYNC","C  CANCEL");
+                    dc_net_card("P'S ONLINE","SAVING..","C:CANCEL");
                 }else if(esp_transport_ws_send_raw(ws,WS_TRANSPORT_OPCODES_FIN|DC_BINARY,
                                 (char *)p->msg,n,3000)!=n)return "LINK FAILED";
                 room->result=PS_RUN;
             }
             if(!p->closed && p->requests>=progress+5){
                 char label[20];
-                snprintf(label,sizeof label,"PACKETS %u",p->requests%1000);
-                dc_net_card(label,"LINKING","C  CANCEL");
+                snprintf(label,sizeof label,"SENT %u",p->requests%1000);
+                dc_net_card(label,"LINKING..","C:CANCEL");
                 progress=p->requests;
             }
             continue;
@@ -84,16 +84,16 @@ static const char *ps_exchange(esp_transport_handle_t ws,void *context,const cha
             snprintf(label,sizeof label,"P'S ONLINE  %c/%c",'0'+(int)count,'0'+(int)cap);
             if(count==cap){
                 released=!(s_keys&2);
-                dc_net_card(label,guest?"WAIT HOST":"B START","C  CANCEL");
+                dc_net_card(label,guest?"WAITING..":"B:START",guest?"HOST PRESSES B":"C:CANCEL");
                 until=esp_timer_get_time()+48000000;
             }else{
-                dc_net_card(label,guest?"WAITING":code,guest?"C  CANCEL":"ROOM CODE   C BACK");
+                dc_net_card(label,guest?"WAITING..":code,guest?"C:CANCEL":"SHARE IT   C:BACK");
                 until=esp_timer_get_time()+123000000;
             }
         }else if(n==3 && *b=='S' && !p->started && total && joined==total &&
                  b[1]=='0'+(int)seat && b[2]=='0'+(int)total){
             room->result=ps_start(p,seat,total);
-            dc_net_card("P'S ONLINE","LINKING","C  CANCEL");
+            dc_net_card("P'S ONLINE","LINKING..","C:CANCEL");
             until=esp_timer_get_time()+183000000;
         }else if(n==1 && *b=='K' && p->closed && p->stage==PS_CLOSED && id_pages_ok(p->e)){
             return NULL;

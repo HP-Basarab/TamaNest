@@ -38,6 +38,7 @@
 #include "tn4u_ble.h"                       /* (Rurounik: 4U/4U+ NFC over Bluetooth, BUMP) */
 #include "irlink.h"                         /* (2026-12-20: infrared between boards over ESP-NOW) */
 #include <strings.h>
+#include "esp_mac.h"
 #include <unistd.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -74,6 +75,7 @@
 #define TN_4U_TASK 1
 static char u4_offer;
 static bool u4_request;
+static volatile int64_t u4_r_seen, u4_req_until;   /* (2027-01-01) last time the 4U was ready to receive at home; a quick-menu request waits until then */
 #include "u4_dress.h"
 #include "tn4u/tn4u_core.h"
 #define TN_PS_TASK 1
@@ -170,10 +172,99 @@ static const char *TAG = "TamaNest";
 #define TL_MENUSHOT 0   /* -DTAMANEST_MENUSHOT=1: README screenshots of the menus (see menushot_poll) */
 #endif
 static volatile bool s_autotest, s_autotest_noscreen;   /* (TL_AUTOTEST) */
-#if TL_AUTOTEST == 21
-/* (2027-01-01) ONLINE self-test: the game's link offer is opened by itself, HOST is chosen, B is held while the room runs */
+#define TL_NETTEST (TL_AUTOTEST == 21 || TL_AUTOTEST == 22)
+#if TL_NETTEST
+/* (2027-01-01) ONLINE self-tests: the game's link offer is opened by itself, HOST (or JOIN, test 22) is chosen, B is pressed
+ * now and then while the room runs. Test 22 takes its game, keys and role from the Mac (TAMANEST_TESTHOST, tools/nettest) */
 static volatile char s_net_auto;
 static volatile bool s_net_auto_open, s_net_auto_b, s_net_auto_done;
+static const char *s_net_auto_result;
+#endif
+#if TL_AUTOTEST == 22
+#ifndef TL_TESTHOST
+#error "two-board test: build with -DTAMANEST_TESTHOST=<address:port of the test server>"
+#endif
+typedef struct { int t; uint8_t m; } NtKey;
+static NtKey s_ntk[48], s_ntr[48];                  /* the route to the game's link screen, and the retry route */
+static int s_ntk_n, s_ntr_n, s_nt_max = 300, s_nt_wait = 2000, s_nt_tries = 3, s_nt_hold = 200;
+static char s_nt_role = 'N';                        /* H host, J join, N just walk the route and report offers */
+static int s_nt_snap[16], s_nt_snap_n;              /* when to print the game picture to the log (tools/nettest/snap.py) */
+static uint16_t (*s_shown)[GRAM_W];               /* (defined below: the picture last sent to the panel) */
+static int nt_bgr(void), nt_inv(void); static const uint8_t *nt_a0ram(void);              /* (below: the game's colour order / inversion) */
+static uint16_t *s_nt_pic[16]; static uint8_t *s_nt_ram[16]; static int s_nt_ramn; static QueueHandle_t s_nt_q;
+static void nt_print_task(void *arg)                 /* prints snapshots in the background (printing took ~3 s and held up the keys) */
+{
+    int k;
+    for (;;) {
+        if (xQueueReceive(s_nt_q, &k, portMAX_DELAY) != pdTRUE || !s_nt_pic[k]) continue;
+        const uint16_t *p = s_nt_pic[k];
+        printf("NTSNAP %d %d %d\n", k, nt_bgr(), nt_inv());
+        static char line[GRAM_W * 10 + 16];
+        for (int y = 0; y < GRAM_H; y++) {
+            int o = snprintf(line, sizeof line, "NTR %d %d", k, y);
+            for (int x = 0; x < GRAM_W;) {
+                const uint16_t c = p[y * GRAM_W + x]; int n = 1;
+                while (x + n < GRAM_W && p[y * GRAM_W + x + n] == c) n++;
+                o += snprintf(line + o, sizeof line - o, " %04x.%d", c, n); x += n;
+            }
+            printf("%s\n", line);
+            if ((y & 15) == 15) vTaskDelay(1);
+        }
+        if (s_nt_ram[k]) {                          /* (cfg ram=N: the game's first N bytes of A0RAM too) */
+            for (int o = 0; o < s_nt_ramn; o += 64) {
+                int q = snprintf(line, sizeof line, "NTM %d %04x ", k, o);
+                for (int i = 0; i < 64 && o + i < s_nt_ramn; i++) q += snprintf(line + q, sizeof line - q, "%02x", s_nt_ram[k][o + i]);
+                printf("%s\n", line);
+                if ((o & 1023) == 960) vTaskDelay(1);
+            }
+            heap_caps_free(s_nt_ram[k]); s_nt_ram[k] = NULL;
+        }
+        printf("NTEND %d\n", k);
+        heap_caps_free(s_nt_pic[k]); s_nt_pic[k] = NULL;
+    }
+}
+static void nt_snap(int k)                          /* the shown game picture, as rows of colour runs (hex RGB565 . count) */
+{
+    const uint16_t (*p)[GRAM_W] = (const uint16_t (*)[GRAM_W])s_shown;
+    if (!p || k < 0 || k >= 16 || s_nt_pic[k]) return;
+    if (!s_nt_q) {
+        s_nt_q = xQueueCreate(16, sizeof(int));
+        if (!s_nt_q || xTaskCreatePinnedToCoreWithCaps(nt_print_task, "ntprint", 4096, NULL, 1, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) return;
+    }
+    uint16_t *c = heap_caps_malloc(GRAM_W * GRAM_H * 2, MALLOC_CAP_SPIRAM);
+    if (!c) return;
+    memcpy(c, p, GRAM_W * GRAM_H * 2); s_nt_pic[k] = c;
+    const uint8_t *ra = nt_a0ram();
+    if (s_nt_ramn > 0 && ra && (s_nt_ram[k] = heap_caps_malloc(s_nt_ramn, MALLOC_CAP_SPIRAM)))
+        memcpy(s_nt_ram[k], ra, s_nt_ramn);
+    xQueueSend(s_nt_q, &k, 0);
+}
+static int nt_keys(const char *v, NtKey *k, int max)   /* "7000:2,10000:1" (ms:mask, A 1 B 2 C 4) */
+{
+    int n = 0;
+    while (*v && n < max) {
+        char *e; long t = strtol(v, &e, 10); if (*e != ':') break;
+        long m = strtol(e + 1, &e, 10); k[n].t = (int)t; k[n].m = (uint8_t)m; n++;
+        v = e; while (*v == ',' || *v == ' ') v++;
+    }
+    return n;
+}
+static bool nettest_code(char pin[7])              /* JOIN: the host's room code from the Mac (once Wi-Fi is up) */
+{
+    char ip[20], url[64], buf[24];
+    const int64_t end = esp_timer_get_time() + 180000000;
+    while (!wifi_ip(ip, sizeof ip) && esp_timer_get_time() < end) vTaskDelay(pdMS_TO_TICKS(200));
+    snprintf(url, sizeof url, "http://%s/code", TL_TESTHOST);
+    while (esp_timer_get_time() < end) {
+        if (net_get_text_quick(url, buf, sizeof buf) == ESP_OK) {
+            int n = 0; while (n < 6 && buf[n] >= '0' && buf[n] <= '9') n++;
+            if (n == 6) { memcpy(pin, buf, 6); pin[6] = 0; ESP_LOGW(TAG, "NETTEST: joining room %s", pin); return true; }
+        }
+        vTaskDelay(pdMS_TO_TICKS(1500));
+    }
+    ESP_LOGW(TAG, "NETTEST: no room code from the Mac");
+    return false;
+}
 #endif
 #ifndef TL_T18BENCH             /* T18 (Meets/On) speed test at start-up: idf.py -DTAMANEST_T18BENCH=1 (ROM in SD:/t18/) */
 #define TL_T18BENCH 0
@@ -435,6 +526,10 @@ static volatile int s_shotbar_state;               /* 0 idle, 1 camera pressed, 
 /* (2027-01-01, owner) the ONLINE button: while the game waits at its own connection screen, a button in the screenshot
  * bar's place opens the online menu (a tap on it; holding A still works) - so players see the option */
 static volatile bool s_ob_on, s_ob_pressed;
+/* (2027-01-01, owner) Digimon Color / Pendulum Color: a LOCAL button beside ONLINE gives the game the B press that starts
+ * a board-to-board battle (no on-screen hint tells players to press B) */
+static volatile bool s_ob_local, s_lb_pressed;
+static volatile int64_t s_lb_until;                /* the worker holds B for the game until then */
 static inline bool sb_shown(void) { return s_shotbar_on || s_ob_on; }   /* (something sits in the bar's place) */
 static void shotbar_draw(void);
 static bool shotbar_possible(void);
@@ -2951,7 +3046,8 @@ static int pad_hit(int px, int py)                 /* the button under a touch a
  * s_sb_buf (panel pixels, swapped; s_sb_a 0 = see-through). PERFECT size: sent into the border under the game; bigger
  * sizes: laid over the bottom of the game picture by game_present (owner 2026-12-22). */
 /* (2026-12-27, owner) a third box between them: GIF (records a clip of the GIF LENGTH, see RECORD GIF) */
-enum { SB_H = 14, SB_CW = 40, SB_GW = 40, SB_XW = 16, SB_GAP = 6, SB_W = (SB_CW + SB_GAP + SB_GW + SB_GAP + SB_XW) * 3, SB_OW = 60 };
+enum { SB_H = 14, SB_CW = 40, SB_GW = 40, SB_XW = 16, SB_GAP = 6, SB_W = (SB_CW + SB_GAP + SB_GW + SB_GAP + SB_XW) * 3, SB_OW = 60,
+       SB_LW = 50, SB_LX = (SB_W / 3 - (SB_LW * 2 + SB_GAP)) / 2 };   /* (LOCAL + ONLINE boxes) */
 #define SB_X0 (((SCR_W - SB_W) / 2) & ~1)          /* (even panel coordinates: the AMOLED wants them) */
 #define SB_XG (SB_X0 + (SB_CW + SB_GAP) * 3)       /* GIF box */
 #define SB_X1 (SB_XG + (SB_GW + SB_GAP) * 3)       /* X box */
@@ -3008,7 +3104,10 @@ static bool shotbar_render_bar(bool shot)          /* shot: the screenshot bar, 
     }
     memset(s_sb_a, 0, SB_W * SB_H * 3);
     if (!shot) {                                   /* the ONLINE button alone, in the middle */
-        shotbar_box(((SB_W / 3 - SB_OW) / 2) * 3, SB_OW, s_ob_pressed, IC_WIFI, "ONLINE");
+        if (s_ob_local) {                          /* (Digimon: LOCAL and ONLINE side by side) */
+            shotbar_box(SB_LX * 3, SB_LW, s_lb_pressed, IC_NFC, "LOCAL");
+            shotbar_box((SB_LX + SB_LW + SB_GAP) * 3, SB_LW, s_ob_pressed, IC_WIFI, "ONLINE");
+        } else shotbar_box(((SB_W / 3 - SB_OW) / 2) * 3, SB_OW, s_ob_pressed, IC_WIFI, "ONLINE");
         return true;
     }
     const int st = s_shotbar_state;
@@ -3023,10 +3122,16 @@ static bool shotbar_render_bar(bool shot)          /* shot: the screenshot bar, 
     shotbar_box(SB_X1 - SB_X0, SB_XW, st == 2, IC_CANCEL, NULL);
     return true;
 }
-static bool ob_hit(int x, int y, int y0)            /* (ONLINE button, a little margin round it) */
+static int ob_hit(int x, int y, int y0)             /* (ONLINE button, a little margin round it): 1 ONLINE, 2 LOCAL, 0 none */
 {
+    if (y < y0 - 24 || y >= y0 + SB_H * 3 + 24) return 0;
+    if (s_ob_local) {                              /* (the gap between the two boxes splits them) */
+        const int l0 = SB_X0 + SB_LX * 3, mid = l0 + (SB_LW * 3) + SB_GAP * 3 / 2, r1 = l0 + (SB_LW * 2 + SB_GAP) * 3;
+        if (x < l0 - 24 || x >= r1 + 24) return 0;
+        return x < mid ? 2 : 1;
+    }
     const int bx = SB_X0 + ((SB_W / 3 - SB_OW) / 2) * 3;
-    return x >= bx - 24 && x < bx + SB_OW * 3 + 24 && y >= y0 - 24 && y < y0 + SB_H * 3 + 24;
+    return x >= bx - 24 && x < bx + SB_OW * 3 + 24 ? 1 : 0;
 }
 static void shotbar_free(void) { heap_caps_free(s_sb_buf); heap_caps_free(s_sb_a); s_sb_buf = NULL; s_sb_a = NULL; s_sb_over = false; }
 static void shotbar_overlay(int X0, int X1, int Y, int Ye, uint16_t *sb)   /* game_present: the bar over a strip */
@@ -3097,10 +3202,13 @@ static void game_display_begin(void)
 }
 
 /* (2026-12-20) the infrared link (irlink.c) frees the second screen strip while its radio is on */
+static bool s_irl_ext;                             /* (defined below: the emulator block is in PSRAM for the link's radio) */
 void irl_strip_release(bool off)
 {
 #if !CONFIG_TAMANEST_BOARD_LCD154                  /* (the 1.54 has no second strip: its board code draws the picture) */
-    s_strip2_off = off;
+    /* (2027-01-01) while the emulator block is out, the strip stays away: taken again at once it landed in the space
+     * the block left, and the block could not come back */
+    s_strip2_off = off || s_irl_ext;
     if (!off) return;                              /* (taken again at the next picture) */
     for (int i = 0; i < 60 && s_strip2; i++) { xSemaphoreGive(s_present_req); vTaskDelay(pdMS_TO_TICKS(5)); }
 #else
@@ -4024,8 +4132,10 @@ typedef struct { uint32_t size, caps; const char *fn; char task[12]; uint32_t bt
 static AllocFail s_af[8];
 static volatile uint32_t s_af_n;                   /* failures so far (the ring keeps the last 8) */
 static uint32_t s_af_shown;
+static TaskHandle_t s_af_quiet;                   /* (2027-01-01) a task making an expected, tried-and-dropped request */
 static void alloc_failed_hook(size_t size, uint32_t caps, const char *fn)
 {
+    if (s_af_quiet && !xPortInIsrContext() && xTaskGetCurrentTaskHandle() == s_af_quiet) return;
     /* (2026-12-28 tour) internal requests bigger than any internal block can ever be are "internal first, then
      * PSRAM" tries (e.g. a 1 MB file read): not a problem, so not counted */
     if (!(caps & MALLOC_CAP_SPIRAM) && size > 64 * 1024) return;
@@ -4206,8 +4316,8 @@ static uint8_t keys_poll(void)
     /* (2026-12-22, owner) quick menu SAVE & POWER OFF: the game has left (saved as usual), now switch off */
     if (s_power_req && !s_emu_running && !s_usb_drive) power_off_now();
 #endif
-#if TL_AUTOTEST == 21
-    if (s_net_auto_b) raw |= 2;                    /* (self-test: B held like a real key, so letting go works too) */
+#if TL_NETTEST
+    if (s_net_auto_b && (esp_timer_get_time() / 300000) % 2 == 0) raw |= 2;   /* (self-test: B pressed now and then, like a real key) */
 #endif
     s_raw_hist = (s_raw_hist << 3) | raw;          /* last readings, 3 bits each (developer diagnostics) */
     s_keys_prev = s_keys;
@@ -4732,16 +4842,20 @@ static char s_loading_name[24];
 /* Rolling egg (owner's idea, 2026-11-22) at the end of a loading bar whose top is at y `by`: the frame follows the
  * distance travelled, so it really rolls (one 1/8 turn per 5 px; the egg's outline is ~40 px round). */
 static void egg_draw(int which, int fill, int xc, int by);
-/* the online egg: SPIN egg, centred under the status line (menu rows NEG_Y0..NEG_Y1) */
-#define NEG_Y0 105                                 /* (between Rurounik's box, rows 52..99, and the bottom line at 130) */
-#define NEG_Y1 126
+/* the online egg: SPIN egg, top left, its middle level with the title's (title rows 19..26; the egg is 16 rows tall,
+ * its bottom 3 rows above 'by'), columns NEG_X0..NEG_X1, rows NEG_Y0..NEG_Y1 (owner's pick F, 2027-01-01) */
+#define NEG_Y0 13
+#define NEG_Y1 32
+#define NEG_X0 6
+#define NEG_X1 27
+#define NEG_BY 33                                  /* (egg rows 15..30) */
 static volatile bool s_neg_done;
 static SemaphoreHandle_t s_neg_mtx;                /* the online screen and the egg task take turns on the menu picture */
 static int s_neg_frame;
 static void netegg_paint(void)
 {
-    vlcd_rect(VL / 2 - 13, NEG_Y0, 26, NEG_Y1 - NEG_Y0 + 1, 0);
-    egg_draw(1, s_neg_frame * 5, VL / 2, NEG_Y1 + 1);
+    vlcd_rect(NEG_X0, NEG_Y0, NEG_X1 - NEG_X0 + 1, NEG_Y1 - NEG_Y0 + 1, 0);
+    egg_draw(1, s_neg_frame * 5, (NEG_X0 + NEG_X1) / 2 + 1, NEG_BY);
 }
 /* The task and its lock are made once at start-up (netegg_init): made during an online room they landed in the space the
  * game leaves for Wi-Fi, and the game could not move back. The task sleeps until an online screen wakes it. */
@@ -4773,6 +4887,13 @@ static void netegg_stop(void)                      /* any task but the egg's: th
     if (!s_neg_on) return;
     s_neg_on = false;
     if (s_neg_mtx) { xSemaphoreTake(s_neg_mtx, portMAX_DELAY); xSemaphoreGive(s_neg_mtx); }   /* (its frame in progress ends) */
+}
+/* (TamaNest 2027-01-01) an online room is over: the egg stops and the menu picture forgets the last online card, so a
+ * later menu redraw (leaving the game) never shows it again */
+static void net_screens_done(void)
+{
+    netegg_stop();
+    vlcd_clear(0);
 }
 static void netegg_begin(bool busy)                /* the online screen was just drawn (its caller holds s_neg_mtx) */
 {
@@ -5112,6 +5233,7 @@ static uint32_t rs_fnv(const uint8_t *p, size_t n)
     return h ? h : 1;
 }
 
+static void rs_tidy(bool force);
 static bool rs_open(void)
 {
     if (s_rs_base) return true;
@@ -5148,6 +5270,7 @@ static bool rs_open(void)
         if (nvs_get_blob(nvs, "roms", s_rs_roms, &len) != ESP_OK) memset(s_rs_roms, 0, sizeof s_rs_roms);
         nvs_close(nvs);
     }
+    rs_tidy(false);
     ESP_LOGI(TAG, "ROM store: %lu blocks of 64 KB (%.1f MB)", (unsigned long)s_rs_nblk, s_rs_nblk / 16.0);
     return true;
 }
@@ -5160,15 +5283,59 @@ static bool rs_get_map(uint32_t id, uint8_t *map)
     return ok;
 }
 
+static bool rs_pinned(uint32_t id);
+/* (2027-01-01) the settings store (NVS, 24 KB) filled up on a board that had loaded many ROMs: every ROM leaves a
+ * size/date record "f<id>" and an empty-block list "x<id>" (3 entries each) that were never removed. With the store
+ * full, the ROM store's list could not be saved and the same game was copied again (~35 s) at every start.
+ * Records of ROMs that are not in the ROM store (and not pinned) are removed when space runs low; they are made again
+ * the next time such a ROM loads. */
+static void rs_tidy(bool force)
+{
+    nvs_stats_t st = { 0 };
+    if (nvs_get_stats(NULL, &st) != ESP_OK) return;
+    if (!force && st.free_entries >= 126 + 96) return;   /* (one 126-entry page stays free for the store's own clean-up) */
+    EXT_RAM_BSS_ATTR static char keys[96][NVS_KEY_NAME_MAX_SIZE]; int n = 0;
+    nvs_iterator_t it = NULL;
+    for (esp_err_t r = nvs_entry_find(NVS_DEFAULT_PART_NAME, "romstore", NVS_TYPE_ANY, &it); r == ESP_OK && n < 96; r = nvs_entry_next(&it)) {
+        nvs_entry_info_t in; nvs_entry_info(it, &in);
+        const char *k = in.key;
+        if ((k[0] != 'f' && k[0] != 'x' && k[0] != 'm') || strlen(k) != 9) continue;
+        char *e; uint32_t id = (uint32_t)strtoul(k + 1, &e, 16); if (*e || !id) continue;
+        bool keep = rs_pinned(id);
+        for (int j = 0; j < RS_MAX_ROMS && !keep; j++) if (s_rs_roms[j].id == id) keep = true;
+        if (!keep) snprintf(keys[n++], sizeof keys[0], "%s", k);
+    }
+    nvs_release_iterator(it);
+    if (!n) return;
+    nvs_handle_t nvs;
+    if (nvs_open("romstore", NVS_READWRITE, &nvs) != ESP_OK) return;
+    for (int i = 0; i < n; i++) nvs_erase_key(nvs, keys[i]);
+    nvs_commit(nvs); nvs_close(nvs);
+    nvs_stats_t st2 = { 0 }; nvs_get_stats(NULL, &st2);
+    ESP_LOGW(TAG, "Settings store nearly full: removed %d records of ROMs no longer in the ROM store (free entries %u -> %u of %u)",
+             n, (unsigned)st.free_entries, (unsigned)st2.free_entries, (unsigned)st2.total_entries);
+}
 static void rs_save(uint32_t id, const uint8_t *map)   /* map NULL: just hash + list */
 {
     nvs_handle_t nvs;
     if (nvs_open("romstore", NVS_READWRITE, &nvs) != ESP_OK) return;
-    nvs_set_blob(nvs, "hash", s_rs_hash, s_rs_nblk * 4);
-    nvs_set_blob(nvs, "roms", s_rs_roms, sizeof s_rs_roms);
-    if (map) { char key[12]; snprintf(key, sizeof key, "m%08lx", (unsigned long)id); nvs_set_blob(nvs, key, map, 128); }
-    nvs_commit(nvs);
+    esp_err_t e1, e2, e3, e4;
+    for (int t = 0; ; t++) {
+        e1 = nvs_set_blob(nvs, "hash", s_rs_hash, s_rs_nblk * 4);
+        e2 = nvs_set_blob(nvs, "roms", s_rs_roms, sizeof s_rs_roms); e3 = ESP_OK;
+        if (map) { char key[12]; snprintf(key, sizeof key, "m%08lx", (unsigned long)id); e3 = nvs_set_blob(nvs, key, map, 128); }
+        e4 = nvs_commit(nvs);
+        if (t || !(e1 == ESP_ERR_NVS_NOT_ENOUGH_SPACE || e2 == ESP_ERR_NVS_NOT_ENOUGH_SPACE || e3 == ESP_ERR_NVS_NOT_ENOUGH_SPACE)) break;
+        nvs_close(nvs); rs_tidy(true);             /* (full: make room, then once more) */
+        if (nvs_open("romstore", NVS_READWRITE, &nvs) != ESP_OK) return;
+    }
     nvs_close(nvs);
+    if (e1 || e2 || e3 || e4) {                    /* (2027-01-01) a full settings store forgot stored ROMs: every start copied again */
+        nvs_stats_t st = { 0 }; nvs_get_stats(NULL, &st);
+        ESP_LOGE(TAG, "ROM store: could not save its list (%s %s %s %s) | settings store: %u of %u entries used, %u free",
+                 esp_err_to_name(e1), esp_err_to_name(e2), esp_err_to_name(e3), esp_err_to_name(e4),
+                 (unsigned)st.used_entries, (unsigned)st.total_entries, (unsigned)st.free_entries);
+    }
 }
 
 static void rs_drop(int k)                        /* forget ROM k (its blocks become free unless shared) */
@@ -5892,10 +6059,13 @@ static uint32_t pg_count(const Emu *e)             /* pages holding data */
         if (pg_block(e, b)) for (int p = 0; p < 8; p++) if (pg_has(e->pg_map[b * 8 + p])) n++;
     return n;
 }
+static bool sd_rw(FILE *f, void *p, size_t n, bool wr);
 static bool pg_write_pages(FILE *f, uint8_t *const *pg, uint32_t n)   /* n pages; a missing one is written as zeros */
 {
     for (uint32_t k = 0; k < n; k++) {
-        if (pg[k]) { if (fwrite(pg[k], OVL_SIZE, 1, f) != 1) return false; }
+        /* (2027-01-01) through sd_rw: written straight from PSRAM, the SD driver asked for an 8 KB internal copy that was
+         * not free after an online room (failed requests + a problem report; the save still worked in smaller pieces) */
+        if (pg[k]) { if (!sd_rw(f, pg[k], OVL_SIZE, true)) return false; }
         else for (int i = 0; i < 1024; i++) if (fwrite(s_pg_zero, sizeof s_pg_zero, 1, f) != 1) return false;
     }
     return true;
@@ -6906,7 +7076,7 @@ static bool save_write_snap_(const char *romfile)
     if (!f) { ESP_LOGE(TAG, "Save: cannot create %s", tmp); report_problem("a save could not be written"); return false; }
     SaveHdr h = { SAVE_MAGIC, sizeof(Emu), OVL_SLOTS, OVL_SIZE, SAVE_GRAM_BYTES };
     size_t total = sizeof(Emu) + SAVE_POOL_BYTES + SAVE_GRAM_BYTES;
-    bool ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(s_snap, 1, total, f) == total;
+    bool ok = fwrite(&h, sizeof h, 1, f) == 1 && sd_rw(f, s_snap, total, true);   /* (s_snap is in PSRAM: see pg_write_pages) */
     if (ok && s_pg_snap_n) {                       /* flash page store, after the normal data */
         uint32_t pg_h[2] = { s_pg_snap_n <= PG_PAGES ? PG_MAGIC : PG_MAGIC2, s_pg_snap_n };
         ok = fwrite(pg_h, sizeof pg_h, 1, f) == 1 && pg_write_pages(f, s_pg_src, s_pg_snap_n);
@@ -7302,6 +7472,7 @@ static char mix_online_offer(void)
     return a && mix_now_can_switch(a=='s')?a:0;
 }
 
+bool irl_emu_out(void); void irl_emu_back(void); bool irl_emu_is_out(void);   /* (below: the emulator block to PSRAM for a radio) */
 static void emu_task(void *arg)
 {
     while (s_emu_hold && s_emu_running) vTaskDelay(1);   /* (game_start: until the screen is ready) */
@@ -7335,7 +7506,7 @@ static void emu_task(void *arg)
     uint32_t mix_windows=0;
     bool mix_guard=false;
     uint32_t mix_direct_begin=0, mix_peak_lag=0;
-    int64_t mix_poll=0,mix_loan_deadline=0;
+    int64_t mix_poll=0,mix_loan_deadline=0,mix_back_t=0;
     bool mix_loan_pending=false;
     if (mix) {
         tc_mix_reply_pending=false;
@@ -7351,6 +7522,10 @@ static void emu_task(void *arg)
             bool uart=tc_mix_ir_enabled(s_emu);
             if (!mix_guard && uart) {
                 mix_guard=true;
+                /* (TamaNest 2027-01-01) the M!X radio (ESP-NOW) needs ~27 KB of internal RAM; in the game often ~26 KB in pieces
+                 * of ~9 KB was left and it failed (failed requests + a problem report, local link gone). The emulator block goes
+                 * to PSRAM first, as for the infrared link, and comes back once the radio is off. */
+                if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 44 * 1024 || heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 20 * 1024) irl_emu_out();
                 mix_direct_begin=tc_hle.mix_direct;
                 mix_peak_lag=0;
                 s_mix_link_audio=true;
@@ -7368,6 +7543,10 @@ static void emu_task(void *arg)
                 mix_loan_pending=false;
                 ESP_LOGI(TAG,"MIX R24 | UART open | DMA loan %d",peer_strip_released);
             }
+            if (!mix_guard && !uart && irl_emu_is_out() && now - mix_back_t > 1000000) {   /* (not back yet: try again once a second) */
+                mix_back_t = now; irl_emu_back();
+                if (!irl_emu_is_out()) { peer_strip_request=false; xSemaphoreGive(s_present_req); }
+            }
             mix_now_service(uart,!mix_loan_pending,now);
             tc_mix_reply_pending=uart && mix_now_reply_pending();
             __atomic_store_n(&plus_offer,uart && mix_online_offer()!=0,__ATOMIC_RELEASE);
@@ -7377,7 +7556,8 @@ static void emu_task(void *arg)
                 mix_guard=false;
                 s_mix_link_audio=false;
                 if (s_pm_peer) esp_pm_lock_release(s_pm_peer);
-                peer_strip_request=false;
+                irl_emu_back();                     /* (the emulator block back before the strip is taken again) */
+                if (!irl_emu_is_out()) peer_strip_request=false;
                 xSemaphoreGive(s_present_req);
                 ESP_LOGI(TAG,"MIX R24 | UART closed | direct pixels %lu | peak lag %lu us",
                          (unsigned long)(tc_hle.mix_direct-mix_direct_begin),(unsigned long)mix_peak_lag);
@@ -7389,6 +7569,7 @@ static void emu_task(void *arg)
             if(u4_wait(&contact,mode,now,(s_btn_mask&4)!=0)){
                 last=now;owed=0;
             }else if(mode!='r')mode=0;
+            if(mode=='r')u4_r_seen=now;
             __atomic_store_n(&u4_offer,mode,__ATOMIC_RELEASE);
             __atomic_store_n(&plus_offer,mode!=0,__ATOMIC_RELEASE);
         }
@@ -9575,6 +9756,72 @@ static bool game_start(const char *filename)
     return true;
 }
 
+/* (2027-01-01) the local infrared link's radio needs ~27 KB of internal RAM: when it cannot start, the colour
+ * emulator's 65 KB block moves to PSRAM (called by irlink.c on the emulator task, between runs) and back once the
+ * radio is off. Same pointer fix-ups as the online code's colour_move (Rurounik R91). */
+static bool s_irl_ext;
+static uintptr_t s_lent_base;                     /* (defined again below: where the emulator block was) */
+static void lent_space_log(void);
+static bool irl_emu_swap(uint32_t caps)
+{
+    Emu *old = s_emu;
+    if (!old || old != s_emu_buf || s_emu_lent || s_bt_lent || s_snap_req || s_save_hold || s_t18 || s_cls) return false;
+    if (xTaskGetCurrentTaskHandle() != s_emu_task_h) return false;
+    if (heap_caps_get_largest_free_block(caps | MALLOC_CAP_8BIT) < sizeof(Emu)) return false;
+    Emu *next = heap_caps_malloc(sizeof(Emu), caps | MALLOC_CAP_8BIT);
+    if (!next) return false;
+    const bool pres = s_present_on;               /* (the display task reads the LCD settings in the block) */
+    s_present_on = false;
+    for (int i = 0; i < 100 && s_presenting; i++) vTaskDelay(1);
+    memcpy(next, old, sizeof(Emu));
+    uintptr_t d = (uintptr_t)old->fw_ptr - (uintptr_t)old;
+    if (d < sizeof(Emu)) next->fw_ptr = (const uint8_t *)next + d;
+    d = (uintptr_t)s_date - (uintptr_t)old;
+    if (d < sizeof(Emu)) s_date = (uint8_t *)next + d;
+    s_emu_buf = next; s_emu = next;
+    s_present_on = pres;
+    heap_caps_free(old);
+    return true;
+}
+bool irl_emu_is_out(void) { return s_irl_ext; }
+bool irl_emu_out(void)
+{
+    if (s_irl_ext || !s_emu || !esp_ptr_internal(s_emu)) return false;
+    const size_t f0 = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    /* the link sends its frames from this task: the Wi-Fi driver (and lwIP) make a lock for it on the first send and keep
+     * it while the task lives. Made now, it lands elsewhere, not in the space the block leaves (it did: an 84-byte lock
+     * there kept the block from coming back) */
+    wifi_task_prepare();
+    const uintptr_t was = (uintptr_t)s_emu;
+    const bool ok = irl_emu_swap(MALLOC_CAP_SPIRAM);
+    if (ok) { s_irl_ext = true; s_lent_base = was; }
+    ESP_LOGI(TAG, "Infrared link: %s (internal RAM free %u -> %u, largest %u)", ok ? "emulator memory moved to PSRAM for the radio" :
+             "no room for the radio and the emulator memory could not move", (unsigned)f0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    return ok;
+}
+void irl_emu_back(void)
+{
+    if (!s_irl_ext) return;
+    if (!s_emu || s_emu != s_emu_buf || esp_ptr_internal(s_emu)) { s_irl_ext = false; return; }
+    if (irl_emu_swap(MALLOC_CAP_INTERNAL)) {
+        s_irl_ext = false;
+#if !CONFIG_TAMANEST_BOARD_LCD154
+        s_strip2_off = false;                      /* (the second strip comes back at the next picture) */
+#endif
+        ESP_LOGI(TAG, "Infrared link: emulator memory back in internal RAM");
+    } else {
+        static int64_t s_warn_t;
+        if (esp_timer_get_time() - s_warn_t > 30000000) {
+            s_warn_t = esp_timer_get_time();
+            ESP_LOGW(TAG, "Infrared link: emulator memory cannot come back yet (largest internal block %u, needs %u)",
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), (unsigned)sizeof(Emu));
+#if TL_DEVLOG
+            lent_space_log();                      /* (what sits where the block was) */
+#endif
+        }
+    }
+}
 static void game_stop(void)
 {
     s_present_on = false;
@@ -9631,6 +9878,15 @@ static void game_stop(void)
         s_emu = NULL;                             /* s_emu_buf stays allocated for the next ROM */
         pg_free_all();                            /* (saved before game_stop) */
     }
+    if (s_emu_buf && !s_emu_lent && !s_bt_lent && !esp_ptr_internal(s_emu_buf)) {   /* (2027-01-01) a block left in PSRAM by a link: back to fast memory */
+        Emu *in = heap_caps_calloc(1, sizeof(Emu), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (in) { heap_caps_free(s_emu_buf); s_emu_buf = in; }
+        ESP_LOGI(TAG, "Emulator memory was in PSRAM after the game: %s", in ? "back in internal RAM" : "stays in PSRAM for now");
+    }
+    s_irl_ext = false;
+#if !CONFIG_TAMANEST_BOARD_LCD154
+    s_strip2_off = false;                         /* (the next game may take its second strip again) */
+#endif
     s_btn_mask = 0;
 }
 
@@ -10238,6 +10494,50 @@ static void game_loop_run(void)
                 if (offer && !opened && ms - offer_t >= 1500) { opened = true; s_net_auto = 'H'; s_net_auto_open = true; }
                 if (s_net_auto_done && !done_t) { done_t = ms; ESP_LOGW(TAG, "ONLINETEST: room over, the game carries on"); }
                 if ((done_t && ms - done_t > 20000) || ms > 400000) { at0 = 0; break; }
+            }
+#elif TL_AUTOTEST == 22
+            {   /* (2027-01-01) two-board ONLINE test: the route from the Mac's config; the offer opens the menu (HOST / JOIN);
+                 * no offer after the route: the retry route, up to s_nt_tries times; out 20 s after the room or at s_nt_max */
+                static int64_t offer_t, done_t, retry_t, rdone_t, on_t, on_seen; static bool opened, seen; static int tries;
+                if (ms < 1000) { offer_t = done_t = retry_t = rdone_t = 0; on_t = -1; on_seen = 0; tries = 0; opened = seen = false; s_net_auto_done = false; }
+                /* the route's clock starts once the game's screen has been on for 1.5 s (a saved pet may start asleep:
+                 * its wake press is not a game press, and the wake-up timing varies) - A pressed every 5 s until then */
+                if (on_t < 0) {
+                    if (game_scr_on()) { if (!on_seen) on_seen = ms; if (ms - on_seen >= 1500) { on_t = ms; ESP_LOGW(TAG, "NETTEST: screen on - route starts"); } }
+                    else on_seen = 0;
+                    s_btn_mask = (!on_seen && ms >= 3000 && ms % 5000 < 250) ? 1 : 0;
+                    if (s_t18 || s_mix_audio) kq_push(s_btn_mask);
+                    if (ms > 40000 && on_t < 0) { on_t = ms; ESP_LOGW(TAG, "NETTEST: the screen stayed off - route starts anyway"); }
+                }
+                const int64_t rms = ms;
+                if (on_t >= 0) {
+                ms -= on_t;                                  /* (route, retries and snapshots count from here) */
+                uint8_t m = 0; int last = 0;
+                for (int i = 0; i < s_ntk_n; i++) { if (ms >= s_ntk[i].t && ms < s_ntk[i].t + s_nt_hold) m = s_ntk[i].m; if (s_ntk[i].t > last) last = s_ntk[i].t; }
+                const bool offer0 = __atomic_load_n(&plus_offer, __ATOMIC_ACQUIRE);
+                const int rlast = s_ntr_n ? s_ntr[s_ntr_n - 1].t : 0;
+                if (!opened && !s_net_auto_done && !offer0 && s_ntr_n && tries < s_nt_tries &&
+                    ms > (retry_t ? retry_t + rlast + 8000 : last + 8000)) {
+                    retry_t = ms; tries++; ESP_LOGW(TAG, "NETTEST: no offer yet - walking the route again (%d)", tries);
+                }
+                if (retry_t) for (int i = 0; i < s_ntr_n; i++)
+                    if (ms - retry_t >= s_ntr[i].t && ms - retry_t < s_ntr[i].t + s_nt_hold) m = s_ntr[i].m;
+                if (!opened && (ms < last + 1000 || (retry_t && ms - retry_t < rlast + 1000))) {
+                    s_btn_mask = m;
+                    if (s_t18 || s_mix_audio) kq_push(s_btn_mask);
+                }
+                if (offer0 && !seen) { seen = true; offer_t = ms; ESP_LOGW(TAG, "NETTEST: the game offers ONLINE at %lld ms", (long long)ms); }
+                if (!offer0 && seen && !opened) { seen = false; ESP_LOGW(TAG, "NETTEST: the offer went away at %lld ms", (long long)ms); }
+                if (offer0 && seen && !opened && s_nt_role != 'N' && ms - offer_t >= s_nt_wait) {
+                    opened = true; s_net_auto = s_nt_role;
+                    if (s_nt_role == 'A') s_net_auto = id_offer == 'W' ? 'J' : 'H';   /* (P's: GO PLAY joins, INVITE hosts) */
+                    ESP_LOGW(TAG, "NETTEST: opening the ONLINE menu as %c (game mode '%c')", s_net_auto, id_offer ? id_offer : '-');
+                    s_net_auto_open = true;
+                }
+                for (int i = 0; i < s_nt_snap_n; i++) if (s_nt_snap[i] >= 0 && ms >= s_nt_snap[i]) { s_nt_snap[i] = -1; nt_snap(i); }
+                if (s_net_auto_done && !done_t) { done_t = ms; ESP_LOGW(TAG, "NETTEST: room over (%s), the game carries on", s_net_auto_result ? s_net_auto_result : "?"); }
+                if ((done_t && ms - done_t > 20000) || rms > s_nt_max * 1000LL) { at0 = 0; break; }
+                }
             }
 #elif TL_AUTOTEST == 7
             s_btn_mask = 0;                                  /* (M!X nap test: no keys, runs until reflashed) */
@@ -16045,6 +16345,11 @@ static void shot_grab(void)                        /* call while nothing is pres
     s_shot_bgr = s_emu && (s_emu->lcd.madctl & 0x08) != 0;   /* T18: plain RGB565 */
     s_shot_inv = s_emu && s_emu->lcd.inverted;
 }
+#if TL_AUTOTEST == 22
+static int nt_bgr(void) { return s_emu && (s_emu->lcd.madctl & 0x08) ? 1 : 0; }
+static int nt_inv(void) { return s_emu && s_emu->lcd.inverted ? 1 : 0; }
+static const uint8_t *nt_a0ram(void) { return s_emu ? s_emu->a0ram : NULL; }
+#endif
 static bool shot_save(char *name, size_t n)
 {
     if (!s_shot_ok) return false;
@@ -16513,11 +16818,13 @@ static void quick_menu_body(void)
         else if (id == Q_INFO) game_info_screen();
         else if (id == Q_DLC) { if (s_cls) figures_menu(); else dlc_menu(); }
         else if(id==Q_4U_RECEIVE){                 /* (Rurounik R99) */
-            if(__atomic_load_n(&u4_offer,__ATOMIC_ACQUIRE)!='r'){
+            /* (2027-01-01) "ready to receive" comes and goes with the 4U's animations: ready in the last 3 s is enough, the
+             * request then waits up to 4 s for the next ready moment (it was dropped when it met a not-ready moment) */
+            if(__atomic_load_n(&u4_offer,__ATOMIC_ACQUIRE)!='r' && esp_timer_get_time()-u4_r_seen>3000000){
                 tool_msg(IC_WIFI " 4U ONLINE","RECEIVE AT HOME WITH YOUR PET AWAKE. TO SEND, CHOOSE A 4U ACTIVITY IN THE GAME.",NULL);
                 continue;
             }
-            u4_request=true;
+            u4_request=true; u4_req_until=esp_timer_get_time()+4000000;
             break;
         }
         else if (id == Q_BUMP) {
@@ -19342,6 +19649,13 @@ static void ui_task(void *arg)
         ESP_LOGW(TAG, "AUTOTEST 5: Digimon Color naps");
         dmc_session("dmc_v1_played.bin");
     }
+#elif TL_AUTOTEST == 23
+    {   /* (2027-01-01) which internal blocks the local link's radio leaves behind */
+        void irl_selftest(void);
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        irl_selftest();
+        for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+    }
 #elif TL_AUTOTEST == 21
     {   /* (2027-01-01) ONLINE self-test: a Plus Color (export, started fresh: no TamaNest save loaded, none written) hosts
          * a room on the relay; the room code is logged for a Mac stand-in to join */
@@ -19367,6 +19681,78 @@ static void ui_task(void *arg)
         ESP_LOGW(TAG, "ONLINETEST end | PSRAM free %u | internal free %u largest %u",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    }
+#elif TL_AUTOTEST == 22
+    for (;;) {   /* (2027-01-01) two-board ONLINE test: ask the Mac what to do (tools/nettest/server.py), do it, restart */
+        static char cfg[1024];
+        cfg[0] = 0;
+        uint8_t mac[6] = {0}; esp_read_mac(mac, ESP_MAC_EFUSE_FACTORY);
+        for (int t = 0; t < 5 && !cfg[0]; t++) {
+            net_ui_begin(); wifi_creds_load(); wifi_txt_import();
+#ifdef TL_TESTWIFI_H                               /* (developer: a board without a network gets one from a local file) */
+#include TL_TESTWIFI_H
+            if (!s_wifi_ssid[0]) { snprintf(s_wifi_ssid, sizeof s_wifi_ssid, "%s", TL_TW_SSID); snprintf(s_wifi_pass, sizeof s_wifi_pass, "%s", TL_TW_PASS);
+                                   wifi_creds_save(); ESP_LOGW(TAG, "NETTEST: network saved from the test file"); }
+#endif
+            const char *why = NULL;
+            if (s_wifi_ssid[0] && r03_wifi_connect(s_wifi_ssid, s_wifi_pass, 15000, &why) == ESP_OK) {
+                char url[80]; snprintf(url, sizeof url, "http://%s/cfg?b=%02x%02x", TL_TESTHOST, mac[4], mac[5]);
+                if (net_get_text_quick(url, cfg, sizeof cfg) != ESP_OK) cfg[0] = 0;
+            } else ESP_LOGW(TAG, "NETTEST: Wi-Fi failed (%s)", why ? why : "?");
+            wifi_off(); net_ui_end();
+            if (!cfg[0]) { ESP_LOGW(TAG, "NETTEST: no config from the Mac (try %d)", t + 1); vTaskDelay(pdMS_TO_TICKS(8000)); }
+        }
+        if (!cfg[0]) { ESP_LOGW(TAG, "NETTEST: restarting"); vTaskDelay(pdMS_TO_TICKS(500)); esp_restart(); }
+        char game[72] = ""; bool nosave = false; int hour = -1;
+        s_ntk_n = s_ntr_n = 0; s_nt_snap_n = 0; s_nt_ramn = 0; s_nt_role = 'N'; s_nt_max = 300; s_nt_wait = 2000; s_nt_tries = 3; s_nt_hold = 200;
+        for (char *ln = strtok(cfg, "\n"); ln; ln = strtok(NULL, "\n")) {
+            char *v = strchr(ln, '='); if (!v) continue; *v++ = 0;
+            if (!strcmp(ln, "game")) snprintf(game, sizeof game, "%s", v);
+            else if (!strcmp(ln, "role")) s_nt_role = v[0];
+            else if (!strcmp(ln, "keys")) s_ntk_n = nt_keys(v, s_ntk, 48);
+            else if (!strcmp(ln, "retry")) s_ntr_n = nt_keys(v, s_ntr, 48);
+            else if (!strcmp(ln, "max")) s_nt_max = atoi(v);
+            else if (!strcmp(ln, "wait")) s_nt_wait = atoi(v);
+            else if (!strcmp(ln, "tries")) s_nt_tries = atoi(v);
+            else if (!strcmp(ln, "hold")) s_nt_hold = atoi(v);
+            else if (!strcmp(ln, "ram")) { s_nt_ramn = atoi(v); if (s_nt_ramn > A0RAM_MAX) s_nt_ramn = A0RAM_MAX; }
+            else if (!strcmp(ln, "nosave")) nosave = atoi(v) != 0;
+            else if (!strcmp(ln, "hour")) hour = atoi(v);
+            else if (!strcmp(ln, "now")) {            /* (the Mac's local time: puts the board clock right before each test) */
+                rtc_time_t t = { 0 };
+                if (sscanf(v, "%d %d %d %d %d %d", &t.year, &t.month, &t.day, &t.hour, &t.minute, &t.second) == 6 && t.year >= 2026) {
+                    rtc_time_t b = { 0 }; bool l = false; rtc_read(&b, &l);
+                    int d = (int)rtc_to_secs(&t) - (int)rtc_to_secs(&b);
+                    if (l || d > 60 || d < -60) { rtc_write(&t); sys_time_from_rtc(); ESP_LOGW(TAG, "NETTEST: board clock put right (%+d s)", d); }
+                }
+            }
+            else if (!strcmp(ln, "snap")) { s_nt_snap_n = 0; for (char *q = v; *q && s_nt_snap_n < 16;) { s_nt_snap[s_nt_snap_n++] = (int)strtol(q, &q, 10); while (*q == ',') q++; } }
+        }
+        if (!game[0] || !strcmp(game, "idle")) { vTaskDelay(pdMS_TO_TICKS(10000)); continue; }   /* (nothing to do yet) */
+        ESP_LOGW(TAG, "NETTEST start %s role %c (%d keys, %d retry keys) | internal free %u largest %u | PSRAM free %u", game, s_nt_role,
+                 s_ntk_n, s_ntr_n, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        /* hour=N: the board clock moved to N o'clock for the test (pets awake), the real time put back afterwards */
+        rtc_time_t real = { 0 }; bool lost = false, moved = false; int64_t t_mv = 0;
+        if (hour >= 0 && hour < 24 && rtc_read(&real, &lost) && !lost) {
+            rtc_time_t t = real; t.hour = hour; t.minute = 0;
+            moved = rtc_write(&t); t_mv = esp_timer_get_time(); sys_time_from_rtc();
+            ESP_LOGW(TAG, "NETTEST: board clock set to %02d:00 for the test (real %02d:%02d)", hour, real.hour, real.minute);
+        }
+        s_autotest = true; s_net_auto = 0; s_net_auto_result = NULL;
+        if (nosave) s_load_alt = "/sdcard/saves/__nettest_none__.sav";
+        if (rom_info(game)->family == 4) ESP_LOGW(TAG, "NETTEST: Digimon Color is not in this test");
+        else if (game_start(game)) game_loop();
+        else ESP_LOGE(TAG, "NETTEST: %s did not start: %s", game, s_load_err ? s_load_err : "?");
+        s_autotest = false; s_load_alt = NULL; s_net_auto = 0;
+        if (moved) {
+            rtc_time_t t; rtc_from_secs(rtc_to_secs(&real) + (uint32_t)((esp_timer_get_time() - t_mv) / 1000000), &t);
+            rtc_write(&t); sys_time_from_rtc(); ESP_LOGW(TAG, "NETTEST: board clock back to %02d:%02d", t.hour, t.minute);
+        }
+        ESP_LOGW(TAG, "NETTEST end %s | internal free %u largest %u", game, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        esp_restart();
     }
 #elif TL_AUTOTEST == 7
     {   /* (2026-12-23) M!X timed naps (Rurounik PIX13), naps allowed on USB power */
@@ -19600,11 +19986,11 @@ static void ui_task(void *arg)
 #endif
         static const char *const items[2] = { IC_PLUS " HOST: MAKE A ROOM", IC_KEYB " JOIN: TYPE A CODE" };
         draw_list(IC_WIFI " DIGIMON ONLINE", items, 2, 0, 0); vlcd_present(); ST_HOLD();
-        dc_net_card("ONLINE", "WI-FI", "CONNECTING"); ST_HOLD();
-        dc_net_card("ROOM CODE", "106594", "WAITING   C BACK"); ST_HOLD();
-        dc_net_card("CONNECTED", "B START", "C  CANCEL"); ST_HOLD();
-        dc_net_card("ONLINE", "BATTLE", "SYNCING"); ST_HOLD();
-        dc_net_card("ONLINE   C BACK", "ERROR", "ROOM NOT FOUND"); ST_HOLD();
+        dc_net_card("HOST A ROOM", "WI-FI..", "C:CANCEL"); ST_HOLD();
+        dc_net_card("ROOM CODE", "106594", "SHARE IT   C:BACK"); ST_HOLD();
+        dc_net_card("CONNECTED", "B:START", "C:CANCEL"); ST_HOLD();
+        dc_net_card("ONLINE", "SYNCING..", "BATTLE"); ST_HOLD();
+        dc_net_card("ONLINE   C:BACK", "ERROR", "ROOM NOT FOUND"); ST_HOLD();
         s_vlcd_direct = false;
         ESP_LOGW(TAG, "SCREENTEST end");
     }

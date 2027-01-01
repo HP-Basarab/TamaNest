@@ -49,8 +49,8 @@ static const char *on_exchange(esp_transport_handle_t ws,void *ctx,const char *p
                                              (char *)w->out,count,3500)!=count)return "LINK FAILED";
                 if(now>=redraw){
                     char msg[21];
-                    snprintf(msg,sizeof msg,"IR %u   C CANCEL",w->frames%10000u);
-                    dc_net_card(on_title(w->activity),"LINKING",msg);
+                    snprintf(msg,sizeof msg,"SENT %u  C:CANCEL",w->frames%10000u);
+                    dc_net_card(on_title(w->activity),"LINKING..",msg);
                     redraw=now+400000;
                 }
                 continue;
@@ -59,7 +59,7 @@ static const char *on_exchange(esp_transport_handle_t ws,void *ctx,const char *p
                 char ok='A';
                 if(!dc_net_send(ws,&ok,1))return "LINK FAILED";
                 finished=true;
-                dc_net_card(on_title(w->activity),"SYNC","WAITING FOR PEER");
+                dc_net_card(on_title(w->activity),"SAVING..","FOR YOUR FRIEND");
             }
         }
         // A held OK/HOST must not count as consent to the activity.
@@ -68,7 +68,7 @@ static const char *on_exchange(esp_transport_handle_t ws,void *ctx,const char *p
             char go[2]={'B',w->activity};
             if(!dc_net_send(ws,go,2))return "LINK FAILED";
             asked=true;
-            dc_net_card(on_title(w->activity),"READY","WAITING   C CANCEL");
+            dc_net_card(on_title(w->activity),"READY","FRIEND PRESSES B");
         }
         bool binary=false;
         int n=dc_net_frame(ws,in,ON_CAP,&binary);
@@ -81,19 +81,19 @@ static const char *on_exchange(esp_transport_handle_t ws,void *ctx,const char *p
         }
         if(n==7 && in[0]=='C' && !*pin && !code && !paired){
             for(int i=1;i<=6;i++)if(in[i]<'0' || in[i]>'9')return "BAD CODE";
-            dc_net_card("ROOM CODE",in+1,"WAITING   C BACK");
+            dc_net_card("ROOM CODE",in+1,"SHARE IT   C:BACK");
             code=true;
             until=now+93000000;
         }else if(n!=1)return "SYNC ERROR";
         else if(*in=='R' && !paired && (code || *pin)){
             paired=true;
             accept_b=!(s_keys&2);
-            dc_net_card(on_title(w->activity),"B START","B ON BOTH   C BACK");
+            dc_net_card(on_title(w->activity),"B:START","B ON BOTH  C:BACK");
             until=now+34000000;
         }else if((*in=='S' || *in=='W') && asked && !w->started){
             w->started=true;
             if(!t18_wifi_begin(w,*in=='S'))return "LOW MEMORY";
-            dc_net_card(on_title(w->activity),"LINKING","C  CANCEL");
+            dc_net_card(on_title(w->activity),"LINKING..","C:CANCEL");
             until=now+120000000;
         }else if(*in=='M')return "CHECK ACTIVITIES";
         else if(*in=='X')return "ROOM CLOSED";
@@ -155,8 +155,12 @@ static void on_menu(void *arg)
         t18_wifi_end(w,!error && w->active && w->result==ON_DONE);
         heap_caps_free(w);
     }
+#if TL_NETTEST
+    s_net_auto_b=false;s_net_auto_result=error?error:"OK";s_net_auto_done=true;
+    ESP_LOGW(TAG,"ONLINETEST: room result: %s",error?error:"OK");
+#endif
     if(error){
-        dc_net_card("ONLINE   C BACK","ERROR",error);
+        dc_net_card("ONLINE   C:BACK","ERROR",net_err_text(error));
         int64_t end=esp_timer_get_time()+20000000;
         while(esp_timer_get_time()<end && !keys_poll() && !s_power_req && !s_low_exit)
             vTaskDelay(pdMS_TO_TICKS(10));

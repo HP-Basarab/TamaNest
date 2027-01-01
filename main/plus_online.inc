@@ -184,8 +184,8 @@ static void plus_menu(void *arg)
 #endif
                 job.error=plus_connect(mode,pin);
         }
-#if TL_AUTOTEST == 21
-        s_net_auto_b=false;   /* (the self-test's held B ends with the room) */
+#if TL_NETTEST
+        s_net_auto_b=false;   /* (the self-test's B ends with the room) */
 #endif
         net_finish(&job);
     }
@@ -194,7 +194,7 @@ static void plus_menu(void *arg)
 #endif
     const char *error=job.error;
     if(error){
-        dc_net_card("ONLINE   C BACK","ERROR",error);
+        dc_net_card("ONLINE   C:BACK","ERROR",net_err_text(error));
         int64_t until=esp_timer_get_time()+20000000;
         while(esp_timer_get_time()<until && !keys_poll() && !s_power_req && !s_low_exit)vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -228,8 +228,8 @@ static void plus_menu(void *arg)
     s_present_on=true;
     xSemaphoreGive(s_present_req);
     pm_hold(s_pm_ui,false);
-#if TL_AUTOTEST == 21
-    s_net_auto_b=false;s_net_auto_done=true;
+#if TL_NETTEST
+    s_net_auto_b=false;s_net_auto_result=error?error:"OK";s_net_auto_done=true;
     ESP_LOGW(TAG,"ONLINETEST: room result: %s",error?error:"OK");
 #endif
 }
@@ -238,7 +238,7 @@ static void plus_menu(void *arg)
 static void ob_show(bool on)   /* (TamaNest 2027-01-01) the ONLINE button comes and goes with the game's offer */
 {
     if(on==s_ob_on)return;
-    s_ob_on=on;s_ob_pressed=false;
+    s_ob_on=on;s_ob_pressed=false;s_lb_pressed=false;
     ESP_LOGI(TAG,"ONLINE button %s",on?"shown":"hidden");
     s_shotbar_redraw=true;
     if(s_present_req)xSemaphoreGive(s_present_req);
@@ -265,45 +265,64 @@ static bool net_touch(PlusInput *input,bool offer,int64_t now,bool blocked)
     }
     int x=0,y=0;
     // (TamaNest 2027-01-01) only a touch on the ONLINE button counts, not anywhere on the picture
-    bool finger=offer && touch_panel(&x,&y) && ob_hit(x,y,s_dmc_active?dc_sb_y():sb_y());
-    if(finger!=s_ob_pressed){s_ob_pressed=finger;s_shotbar_redraw=true;if(s_present_req)xSemaphoreGive(s_present_req);}
-    bool tap=finger && !input->down && !s_keys && !s_btn_mask;
-    input->down=finger;
+    const int which=offer && touch_panel(&x,&y) ? ob_hit(x,y,s_dmc_active?dc_sb_y():sb_y()) : 0;
+    const bool finger=which==1,local=which==2;
+    if(finger!=s_ob_pressed || local!=s_lb_pressed){
+        s_ob_pressed=finger;s_lb_pressed=local;s_shotbar_redraw=true;if(s_present_req)xSemaphoreGive(s_present_req);
+    }
+    bool tap=which && !input->down && !s_keys && !s_btn_mask;
+    input->down=which!=0;
+    if(tap && local){   /* (Digimon LOCAL: the game gets a 150 ms B press, as if the player pressed it) */
+        s_lb_until=now+150000;
+        ESP_LOGI(TAG,"LOCAL button: B press for a local battle");
+        return false;
+    }
     return tap;
 }
 static bool plus_poll(PlusInput *input,int64_t now,bool allowed)
 {
     bool offer=allowed && __atomic_load_n(&plus_offer,__ATOMIC_ACQUIRE) &&
         !s_shotbar_on && !s_low_exit && !s_power_req && !s_lcd_off_shown;
+    bool btn=offer;
 #ifdef TN_4U_TASK
     bool four=!s_t18 && s_emu && s_emu->dev.nfc_pn512;
+    /* (TamaNest 2027-01-01, owner) no ONLINE button on the 4U's home screen: its "ready to receive" comes and goes with
+     * every animation, so the button blinked. Receiving at home stays in the quick menu (4U ONLINE); the button shows in
+     * the 4U's own connection activities. */
+    if(four && __atomic_load_n(&u4_offer,__ATOMIC_ACQUIRE)=='r')btn=false;
 #endif
-    ob_show(offer);
-    bool tap=net_touch(input,offer,now,s_shotbar_on);
+    ob_show(btn);
+    bool tap=net_touch(input,btn,now,s_shotbar_on);
     bool hold=dc_net_hold(&input->a,offer,s_keys,now);
 #ifdef TN_4U_TASK
     if(four){
         char mode=__atomic_load_n(&u4_offer,__ATOMIC_ACQUIRE);
         bool request=u4_request;
         if(request && input->warm && offer && mode=='r')return false;
+        /* (TamaNest 2027-01-01) a quick-menu request waits (up to 4 s) for the 4U's next ready-to-receive moment */
+        if(request && (!offer || mode!='r') && now<u4_req_until)return false;
+        if(request && (!offer || mode!='r'))ESP_LOGW(TAG,"4U ONLINE: the 4U was not ready to receive within 4 s");
         u4_request=false;
         if(!offer || !mode || (s_keys&4))return false;
         if(u4_returning(mode) && now<u4_dress.until){
             s_btn_mask=0;
-            return emu_call_here(plus_menu,&u4_dress);
+            {bool r=emu_call_here(plus_menu,&u4_dress);net_screens_done();return r;}
         }
         // The only shortcut is the explicit 4U WI-FI quick menu item.
         hold=mode=='r' && request;
+        /* (TamaNest 2027-01-01) the home screen shows no ONLINE button, so touch is still off: on for the room screen (off
+         * again by net_touch at the next poll after the room) */
+        if(hold && !input->touch){s_touch_game=true;touch_enable(true);input->touch=true;input->warm=0;}
     }
 #endif
-#if TL_AUTOTEST == 21
+#if TL_NETTEST
     if(offer && s_net_auto_open){s_net_auto_open=false;tap=true;}
 #endif
     if(!hold && !tap)return false;
     input->a=0;
     s_btn_mask=0;
 #ifdef TN_MEETS_TASK
-    if(s_t18 || mix_pet)return emu_call_here(on_menu,NULL);
+    if(s_t18 || mix_pet){bool r=emu_call_here(on_menu,NULL);net_screens_done();return r;}
 #endif
-    return emu_call_here(plus_menu,NULL);
+    {bool r=emu_call_here(plus_menu,NULL);net_screens_done();return r;}
 }

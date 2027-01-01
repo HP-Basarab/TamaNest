@@ -322,6 +322,7 @@ static void dc_worker(void *unused)
         debt-=us;
         // Never inject a wake button into the minute that already elapsed.
         uint8_t current=s_btn_mask;
+        if(s_lb_until && esp_timer_get_time()<s_lb_until)current|=2;   /* (the LOCAL button's B) */
         if(!catchup && wake_press){
             if(!wake_until)wake_until=ns+70000000;
             if(current || ns>=wake_until){wake_press=0;wake_until=0;}
@@ -1245,6 +1246,7 @@ static bool dc_net_open(Dmc *d)
     s_vlcd_direct=true;
     pm_hold(s_pm_ui,true);
     dc_net_menu(d);
+    net_screens_done();
     dc_release_keys();
     s_vlcd_direct=false;
     pm_hold(s_pm_ui,false);
@@ -1567,6 +1569,7 @@ static void dmc_session(const char *filename)
         if (s_shotbar_redraw) { s_shotbar_redraw = false; if (!s_lcd_off_shown) dc_sb_draw(); }   /* (also the ONLINE button coming and going) */
         bool offer=__atomic_load_n(&dc_net_offer,__ATOMIC_ACQUIRE) &&
             !s_lcd_off_shown && !dc_sb_on && !s_low_exit && !s_power_req;
+        s_ob_local=true;  /* (LOCAL beside it: a board-to-board battle) */
         ob_show(offer);   /* (TamaNest 2027-01-01) the ONLINE button */
         bool tap=net_touch(&online_touch,offer,now,dc_sb_on) && !host.held;
         bool shortcut=dc_net_hold(&online_touch.a,offer && !host.held,s_keys,now);
@@ -1687,7 +1690,7 @@ static void dmc_session(const char *filename)
     }
     key_irq(false);
     net_touch(&online_touch,false,0,dc_sb_on);
-    s_ob_on=false;s_ob_pressed=false;   /* (the ONLINE button goes with the session) */
+    s_ob_on=false;s_ob_pressed=false;s_ob_local=false;s_lb_pressed=false;s_lb_until=0;   /* (the ONLINE button goes with the session) */
     if (dc_sb_on) { dc_sb_on = false; s_shotbar_state = 0; touch_enable(false); }
     shotbar_free();
     gif_game_end();                                /* (2026-12-28: a clip still recording is saved) */

@@ -70,6 +70,12 @@ target_compile_options(
         -DLV_LVGL_H_INCLUDE_SIMPLE
         -Wno-attributes
 )
+if(TAMANEST_TESTWIFI)   # 2027-01-01 developer: a local header with a network for a board that has none (never in git)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_TESTWIFI_H="${TAMANEST_TESTWIFI}")
+endif()
+if(TAMANEST_TESTHOST)   # 2027-01-01 developer: the two-board test server (AUTOTEST 22), e.g. -DTAMANEST_TESTHOST=10.0.0.2:8123
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_TESTHOST="${TAMANEST_TESTHOST}")
+endif()
 if(TAMANEST_AUTOTEST)   # 2026-12-03: starts roms/on_magic_en.bin by itself, presses C every 1.5 s (with and without screen updates), no save
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_AUTOTEST=${TAMANEST_AUTOTEST})
 endif()

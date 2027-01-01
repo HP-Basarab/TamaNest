@@ -26,19 +26,47 @@ static void dc_net_card(const char *title,const char *big,const char *bottom)
 #endif
     /* (TamaNest 2027-01-01, owner) while something goes on in the background the SPIN egg turns under the box, so the
      * screen never looks frozen; a question (B ...) or an error has none */
-    const bool busy=big && strcmp(big,"ERROR") && !(big[0]=='B' && big[1]==' ');
+    const bool busy=big && strcmp(big,"ERROR") && !(big[0]=='B' && (big[1]==' ' || big[1]==':'));
     if(!busy)netegg_stop();
     if(s_neg_mtx)xSemaphoreTake(s_neg_mtx,portMAX_DELAY);
     s_neg_drawing=true;
     vlcd_clear(0);
     s_neg_drawing=false;
-    vlcd_text_center(19,title,2);
+    {   /* the egg sits top left, beside the title (owner 2027-01-01): a long title starts right of it */
+        const int tw=(int)strlen(title)*8;
+        if(busy && (VL-tw)/2<NEG_X1+2)vlcd_text(NEG_X1+2,19,title,2);
+        else vlcd_text_center(19,title,2);
+    }
     vlcd_rect(6,52,148,48,DCN_BOX);
     dc_net_big(-1,68,big);
     vlcd_text_center(130,bottom,2);
     netegg_begin(busy);
     vlcd_present();
     if(s_neg_mtx)xSemaphoreGive(s_neg_mtx);
+}
+/* (TamaNest 2027-01-01, owner) what an online error means, in words a player understands; the original code stays
+ * in the log */
+static const char *net_err_text(const char *e)
+{
+    if(!e)return "";
+    static const struct { const char *code, *text; } M[]={
+        {"TIMEOUT","TIMED OUT"},{"NET TIMEOUT","TIMED OUT"},
+        {"LINK FAILED","CONNECTION LOST"},{"DISCONNECTED","CONNECTION LOST"},{"EARLY END","CONNECTION LOST"},
+        {"ROOM CLOSED","FRIEND LEFT"},
+        {"BAD CODE","ROOM NOT FOUND"},{"CODE OR MODE","ROOM NOT FOUND"},{"HTTP 404","ROOM NOT FOUND"},
+        {"SAVE BUFFER BUSY","BUSY, TRY AGAIN"},{"SERVER ERROR","SERVER PROBLEM"},{"SYNC PS SERVER","SERVER PROBLEM"},
+        {"DNS FAILED","SERVER UNREACHABLE"},{"TCP CONNECT","SERVER UNREACHABLE"},
+    };
+    const char *t=NULL;
+    for(unsigned i=0;i<sizeof M/sizeof M[0] && !t;i++)if(!strcmp(e,M[i].code))t=M[i].text;
+    if(!t && (strstr(e,"LOW MEM") || strstr(e,"LOW RAM")))t="NOT ENOUGH MEMORY";
+    if(!t && (!strncmp(e,"SYNC",4) || !strncmp(e,"BAD ",4)))t="LINK ERROR, RETRY";
+    if(!t && (!strncmp(e,"CERT ",5) || !strncmp(e,"TLS ",4) || !strncmp(e,"NET ",4) || !strncmp(e,"LINK ",5)))t="SERVER UNREACHABLE";
+    if(!t && !strncmp(e,"HTTP 5",6))t="SERVER PROBLEM";
+    if(!t && !strncmp(e,"HTTP 4",6))t="SERVER REFUSED";
+    if(!t)return e;
+    ESP_LOGW(TAG,"Online: %s (shown as %s)",e,t);
+    return t;
 }
 static bool dc_net_cancel(void)
 {
@@ -63,10 +91,16 @@ static bool dc_net_choose(char pin[7],uint8_t mode)
 {
     // P's assigns roles and the room size in its own PLAY menu.
     if(mode>='2' && mode<='4')return true;
-#if TL_AUTOTEST == 21
-    if(s_net_auto){if(s_net_auto=='H'){pin[0]=0;s_net_auto_b=true;return true;}}
+#if TL_NETTEST
+    if(s_net_auto=='H'){pin[0]=0;s_net_auto_b=true;return true;}
+#if TL_AUTOTEST == 22
+    if(s_net_auto=='J'){pin[0]=0;s_net_auto_b=true;return nettest_code(pin);}   /* (the room code from the Mac) */
 #endif
-    bool held=true,pad=mode=='?',redraw=true;
+#endif
+    /* (2027-01-01) P's PLAY > GO PLAY can only join a room (the host is the toy on INVITE): straight to the room code.
+     * It showed HOST / JOIN under the Xros Wars title ('W' is both), and HOST always ended in HTTP 400. */
+    const bool psgo=mode=='W' && s_emu && id_kind==M_PS;
+    bool held=true,pad=mode=='?'||psgo,redraw=true;
     int focus=0,n=0;
 #ifdef TN_MEETS_TASK
     const bool quick=true;
@@ -141,7 +175,7 @@ static bool dc_net_choose(char pin[7],uint8_t mode)
         int hit=down && !held ? dc_net_hit(pad,x/3,y/3) : -1;
         held=down;
         if(key&4){
-            if(!pad || mode=='?')return false;
+            if(!pad || mode=='?' || psgo)return false;
             n=0;pin[0]=0;focus=1;pad=false;redraw=true;continue;
         }
         if(key&1){focus=(focus+1)%(pad?12:2);redraw=true;continue;}
@@ -212,7 +246,7 @@ static const char *dc_net_exchange(esp_transport_handle_t ws,void *context,const
             out[0]='B';
             if(!dc_net_send(ws,out,1))return "LINK FAILED";
             asked=true;
-            if(jog)dc_net_card("JOGRESS","WAIT PEER","C  CANCEL");
+            if(jog)dc_net_card("JOGRESS","WAITING..","FOR YOUR FRIEND");
         }
         int n=dc_net_read(ws,in,33);
         if(n<0)return "DISCONNECTED";
@@ -220,12 +254,12 @@ static const char *dc_net_exchange(esp_transport_handle_t ws,void *context,const
         if(n==7 && *in=='C' && !pin[0] && !code && !paired){
             for(int j=1;j<=6;j++)if(in[j]<'0'||in[j]>'9')return "BAD CODE";
             code=true;
-            dc_net_card("ROOM CODE",in+1,"WAITING   C BACK");
+            dc_net_card("ROOM CODE",in+1,"SHARE IT   C:BACK");
             until=esp_timer_get_time()+93000000;
         }else if(n==1 && *in=='R' && !paired && (code||pin[0])){
             paired=true;
             released=!(s_keys&2);
-            dc_net_card(jog?"JOGRESS":"CONNECTED",jog?"B FUSE?":"B START",jog?"B ON BOTH   C BACK":"C  CANCEL");
+            dc_net_card(jog?"JOGRESS":"CONNECTED",jog?"B:FUSE?":"B:START",jog?"B ON BOTH  C:BACK":"C:CANCEL");
             until=esp_timer_get_time()+34000000;
         }else{
             if(n==1 && *in=='E')return "SYNC ERROR";
@@ -233,7 +267,7 @@ static const char *dc_net_exchange(esp_transport_handle_t ws,void *context,const
             if(!paired)return "LINK FAILED";
             if(!b->started){
                 if(jog && !asked)return "NOT CONFIRMED";
-                dc_net_card("ONLINE",jog?"JOGRESS":"BATTLE","SYNCING");
+                dc_net_card("ONLINE","SYNCING..",jog?"JOGRESS":"BATTLE");
                 until=esp_timer_get_time()+19000000;
             }
             int send=dc_net_step(b,in,n,out);
@@ -330,10 +364,10 @@ typedef const char *(*RoomExchange)(esp_transport_handle_t,void *,const char *);
 static const char *dc_net_room(uint8_t mode,const char *pin,void *context,RoomExchange exchange)
 {
 #ifdef TN_4U_TASK
-    if(u4_returning(mode))dc_net_card(u4_title(mode),"REJOIN","CONNECTING   C BACK");
+    if(u4_returning(mode))dc_net_card(u4_title(mode),"SERVER..","REJOINING  C:BACK");
     else
 #endif
-    dc_net_card("ONLINE",pin[0]?"JOIN":"HOST","CONNECTING   C BACK");
+    dc_net_card(pin[0]?"JOIN A ROOM":"HOST A ROOM","SERVER..","C:CANCEL");
     esp_transport_handle_t ssl=esp_transport_ssl_init();
     if(!ssl)return "TLS LOW MEMORY";
     esp_transport_ssl_crt_bundle_attach(ssl,esp_crt_bundle_attach);
@@ -355,6 +389,10 @@ static const char *dc_net_room(uint8_t mode,const char *pin,void *context,RoomEx
 #endif
         snprintf(header,sizeof header,"X-TamaNest: %s%c%c%.6s\r\n",four?"V":stream?"9":ps?"P":"",pin[0]?'J':'H',four?'n':mode,pin);
         esp_transport_ws_set_path(ws,mode=='K'?"/mix":mode=='Z'?"/meets":battle?"/battle":four?"/4u":stream?"/id":ps?"/ps":"/plus-color");
+#if TL_DEVLOG
+        ESP_LOGI(TAG,"Online room: mode '%c' (0x%02x), %s, route %s",mode>=32&&mode<127?mode:'?',mode,pin[0]?"join":"host",
+                 mode=='K'?"/mix":mode=='Z'?"/meets":battle?"/battle":four?"/4u":stream?"/id":ps?"/ps":"/plus-color");
+#endif
         if(esp_transport_ws_set_headers(ws,header)!=ESP_OK)goto cleanup;
         int rc;
 #ifdef ESP_PLATFORM
@@ -371,7 +409,7 @@ static const char *dc_net_room(uint8_t mode,const char *pin,void *context,RoomEx
         while(!__atomic_load_n(&job.finished,__ATOMIC_ACQUIRE)){
             if(!cancel && dc_net_cancel()){
                 cancel=true;
-                dc_net_card("ONLINE","CANCEL","CLOSING");
+                dc_net_card("ONLINE","CLOSING..","CANCELLED");
             }
             vTaskDelay(pdMS_TO_TICKS(10)?pdMS_TO_TICKS(10):1);
         }
@@ -439,7 +477,7 @@ static void dc_net_menu(Dmc *d)
     }
     net_finish(&j);
     if(j.error){
-        dc_net_card("ONLINE   C BACK","ERROR",j.error);
+        dc_net_card("ONLINE   C:BACK","ERROR",net_err_text(j.error));
         int64_t until=esp_timer_get_time()+20000000;
         while(esp_timer_get_time()<until && !keys_poll() && !s_power_req)vTaskDelay(pdMS_TO_TICKS(10)?pdMS_TO_TICKS(10):1);
     }

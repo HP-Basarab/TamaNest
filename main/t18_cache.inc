@@ -69,7 +69,10 @@ static void t18_cache_attach(bool extra)
 static void t18_cache_grow(void)
 {
     if(!t18_pin)return;
+    /* (TamaNest 2027-01-01) a try: when the 65 KB does not fit the smaller block stays, so it is not a memory problem */
+    s_af_quiet=xTaskGetCurrentTaskHandle();
     void *p=heap_caps_realloc(t18_pin,sizeof(Emu),T18_FAST);
+    s_af_quiet=NULL;
     if(!p)return;
     heap_caps_free(s_emu_buf);
     s_emu_buf=p;
