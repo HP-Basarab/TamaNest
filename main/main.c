@@ -19404,7 +19404,7 @@ static void about_screen(void)
                                       "THE 4U BUMP AND TOUCH", "SPOT CARDS, MYMEETS", "BLUETOOTH, THE LCD 1.54",
                                       "PORT AND SPEED-UP IDEAS" };
     static const char *const P6[] = { "ALSO BY RUROUNIK:", "M!X SUPPORT, DIGIMON",   /* (2026-12-22: his R26 work) */
-                                      "COLOR AND PENDULUM COLOR,", "NEST-TO-NEST LINKS", "",
+                                      "COLOR AND PENDULUM COLOR,", "NEST-TO-NEST LINKS AND", "ONLINE PLAY",
                                       "DIGIMON COLOR CORE:", "FAKONOV'S GPCE4, AFTER", "MAME (UNSP: S. BOESSEN-",
                                       "KOOL, R. HOLTZ, D. HAYWOOD)" };
     enum { NPG = 6 };
