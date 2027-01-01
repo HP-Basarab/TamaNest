@@ -729,9 +729,10 @@ static void dc_bars(void)
          * hidden while the screenshot bar sits there, drawn again when it closes */
         static int drawn=-2; static bool sb;
         const int cm=s_mistakes_on ? s_dc_cm : -1;
-        if(cm!=drawn || dc_cm_force || sb!=dc_sb_on){
-            if(!dc_sb_on){ s_bar_cm=cm; mistakes_draw(true); }
-            drawn=cm; sb=dc_sb_on; dc_cm_force=false;
+        const bool sbn=dc_sb_on || s_ob_on;   /* (or the ONLINE button) */
+        if(cm!=drawn || dc_cm_force || sb!=sbn){
+            if(!sbn){ s_bar_cm=cm; mistakes_draw(true); }
+            drawn=cm; sb=sbn; dc_cm_force=false;
         }
     }
     unsigned v=__atomic_load_n(&dc_stats,__ATOMIC_ACQUIRE);
@@ -791,7 +792,7 @@ static void dc_sb_draw(void)
 {
     if (dc_zoom >= 5) return;
     const int y0 = dc_sb_y();
-    const bool on = dc_sb_on && shotbar_render();
+    const bool on = (dc_sb_on || s_ob_on) && shotbar_render_bar(dc_sb_on);   /* (or the ONLINE button) */
     const int rows = (STRIP_BYTES / 2 / SB_W) & ~1;
     for (int Y = 0; Y < SB_H * 3; Y += rows) {
         const int ye = Y + rows < SB_H * 3 ? Y + rows : SB_H * 3;
@@ -1227,6 +1228,7 @@ static void dc_release_keys(void)
 #include "dmc_online.inc"   /* (Rurounik R83-R85) online battles */
 
 static bool net_touch(PlusInput *input,bool offer,int64_t now,bool blocked);
+static void ob_show(bool on);
 static bool dc_net_open(Dmc *d)
 {
     int old=DC_RUN;
@@ -1562,9 +1564,10 @@ static void dmc_session(const char *filename)
         if (s_gif_rec && !s_lcd_off_shown) gif_capture();
         gif_loop_step(now);
         if (s_clock_redraw) { s_clock_redraw = false; if (!s_lcd_off_shown && dc_zoom < 5) game_clock_draw(); }
-        if (s_shotbar_redraw) { s_shotbar_redraw = false; if (dc_sb_on && !s_lcd_off_shown) dc_sb_draw(); }
+        if (s_shotbar_redraw) { s_shotbar_redraw = false; if (!s_lcd_off_shown) dc_sb_draw(); }   /* (also the ONLINE button coming and going) */
         bool offer=__atomic_load_n(&dc_net_offer,__ATOMIC_ACQUIRE) &&
             !s_lcd_off_shown && !dc_sb_on && !s_low_exit && !s_power_req;
+        ob_show(offer);   /* (TamaNest 2027-01-01) the ONLINE button */
         bool tap=net_touch(&online_touch,offer,now,dc_sb_on) && !host.held;
         bool shortcut=dc_net_hold(&online_touch.a,offer && !host.held,s_keys,now);
         if((tap || shortcut) && dc_net_open(d)){
@@ -1684,6 +1687,7 @@ static void dmc_session(const char *filename)
     }
     key_irq(false);
     net_touch(&online_touch,false,0,dc_sb_on);
+    s_ob_on=false;s_ob_pressed=false;   /* (the ONLINE button goes with the session) */
     if (dc_sb_on) { dc_sb_on = false; s_shotbar_state = 0; touch_enable(false); }
     shotbar_free();
     gif_game_end();                                /* (2026-12-28: a clip still recording is saved) */

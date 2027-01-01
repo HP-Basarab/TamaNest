@@ -235,6 +235,14 @@ static void plus_menu(void *arg)
 }
 // A new touch is required after enabling the controller. The 120 ms
 // sensor startup never sleeps the UI task or delays physical buttons.
+static void ob_show(bool on)   /* (TamaNest 2027-01-01) the ONLINE button comes and goes with the game's offer */
+{
+    if(on==s_ob_on)return;
+    s_ob_on=on;s_ob_pressed=false;
+    ESP_LOGI(TAG,"ONLINE button %s",on?"shown":"hidden");
+    s_shotbar_redraw=true;
+    if(s_present_req)xSemaphoreGive(s_present_req);
+}
 static bool net_touch(PlusInput *input,bool offer,int64_t now,bool blocked)
 {
     if(input->touch!=offer){
@@ -256,7 +264,9 @@ static bool net_touch(PlusInput *input,bool offer,int64_t now,bool blocked)
         input->warm=0;
     }
     int x=0,y=0;
-    bool finger=offer && touch_panel(&x,&y);
+    // (TamaNest 2027-01-01) only a touch on the ONLINE button counts, not anywhere on the picture
+    bool finger=offer && touch_panel(&x,&y) && ob_hit(x,y,s_dmc_active?dc_sb_y():sb_y());
+    if(finger!=s_ob_pressed){s_ob_pressed=finger;s_shotbar_redraw=true;if(s_present_req)xSemaphoreGive(s_present_req);}
     bool tap=finger && !input->down && !s_keys && !s_btn_mask;
     input->down=finger;
     return tap;
@@ -268,6 +278,7 @@ static bool plus_poll(PlusInput *input,int64_t now,bool allowed)
 #ifdef TN_4U_TASK
     bool four=!s_t18 && s_emu && s_emu->dev.nfc_pn512;
 #endif
+    ob_show(offer);
     bool tap=net_touch(input,offer,now,s_shotbar_on);
     bool hold=dc_net_hold(&input->a,offer,s_keys,now);
 #ifdef TN_4U_TASK

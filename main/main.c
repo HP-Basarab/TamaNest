@@ -432,6 +432,10 @@ static void shot_grab(void);
  * The keys stay with the game the whole time. */
 static volatile bool s_shotbar_on, s_shotbar_redraw, s_shotbar_req, s_in_quick;   /* (s_in_quick: the quick menu or a live picker is up) */
 static volatile int s_shotbar_state;               /* 0 idle, 1 camera pressed, 2 X pressed, 3 "SAVED", 4 "FAILED" */
+/* (2027-01-01, owner) the ONLINE button: while the game waits at its own connection screen, a button in the screenshot
+ * bar's place opens the online menu (a tap on it; holding A still works) - so players see the option */
+static volatile bool s_ob_on, s_ob_pressed;
+static inline bool sb_shown(void) { return s_shotbar_on || s_ob_on; }   /* (something sits in the bar's place) */
 static void shotbar_draw(void);
 static bool shotbar_possible(void);
 static bool shot_save(char *name, size_t n);
@@ -1112,11 +1116,17 @@ static void screen_flush(void)
 static int s_ovpic_n;
 static volatile int64_t s_scr_on_t;               /* when the game last switched its screen on */
 static volatile bool s_anim_on;                    /* the loading screen draws itself (loading_anim_task) */
+/* (2027-01-01, owner) the ONLINE screens' spinning egg while something goes on in the background (Wi-Fi, waiting for the
+ * friend, linking): a small task turns it a frame at a time and sends only its rows; a new screen stops it */
+static volatile bool s_neg_on, s_neg_drawing;
+static TaskHandle_t s_neg_task;
+static void netegg_stop(void);
 static TaskHandle_t s_anim_task;
 static void loading_anim_stop(void);
 static void vlcd_clear(uint8_t c)                  /* (a new screen: no pictures yet) */
 {
     if (s_anim_on && xTaskGetCurrentTaskHandle() != s_anim_task) loading_anim_stop();   /* (another screen: an error, a question) */
+    if (s_neg_on && !s_neg_drawing && xTaskGetCurrentTaskHandle() != s_neg_task) netegg_stop();   /* (the online egg too) */
     memset(s_vlcd, c, VL * VL); s_ovpic_n = 0;
 }
 
@@ -1522,7 +1532,8 @@ static bool s_show_all;
 static void vlcd_panel_present(const uint16_t *pal, const uint16_t *grid)
 {
     if(on_pad_mask && on_pad_blit(pal,grid))return;
-    for (int Y = 0; Y < SCR_H; Y += 12) {
+    const int Y0 = (s_present_y0 * 3) / 12 * 12, Y1 = s_present_y1 * 3;   /* (2027-01-01: only some rows, e.g. the online egg) */
+    for (int Y = Y0; Y < Y1 && Y < SCR_H; Y += 12) {
         uint16_t *o = s_strip;
         for (int yy = Y; yy < Y + 12; yy++) {
             const uint8_t *src = s_vlcd + (yy / 3) * VL;
@@ -2146,7 +2157,7 @@ static void border_text(int x0, int y0, int vrow, int vw, int sc, const char *te
 static void mistakes_draw(bool here)               /* display task */
 {
     if (!s_dmc_active && s_size_q > 12) return;
-    if (s_shotbar_on) return;                      /* (the screenshot bar sits there; redrawn with the border when it closes) */
+    if (sb_shown()) return;                        /* (the screenshot bar / ONLINE button sits there; redrawn when it closes) */
     if (s_in_quick) return;                        /* (2026-12-27, owner: a live picker's box sits there - SHELL COLOURS) */
     static bool shown;
     const bool show = s_mistakes_on && here && s_bar_cm >= 0;
@@ -2162,7 +2173,7 @@ static char s_petline_name[20], s_petline_age[20];  /* (ui task writes, display 
 #define PETL_VW 120                              /* (AGE 12 - GEN 2 = 14 letters: 100 cut the last one) */
 static void petline_draw(bool here)                /* display task */
 {
-    if (s_size_q != 8 || s_shotbar_on || s_in_quick) return;
+    if (s_size_q != 8 || sb_shown() || s_in_quick) return;
     static bool shown;
     const bool show = here && s_bars_on && s_petline_on;
     if (!show && !shown) return;
@@ -2804,7 +2815,7 @@ static void bezel_rect(int x0, int y0, int x1, int y1)    /* render [x0,x1)x[y0,
 static void bezel_draw(void)
 {
     s_pad_redraw = true;
-    if (s_shotbar_on) s_shotbar_redraw = true;
+    if (sb_shown()) s_shotbar_redraw = true;
     if (s_size_q > 12) return;                     /* bigger sizes: black around the game */
     if (!s_bezel_col) return;
     const int g0 = s_ax, ge = s_ax + s_area;      /* the game area (48..432 at 3x) */
@@ -2940,7 +2951,7 @@ static int pad_hit(int px, int py)                 /* the button under a touch a
  * s_sb_buf (panel pixels, swapped; s_sb_a 0 = see-through). PERFECT size: sent into the border under the game; bigger
  * sizes: laid over the bottom of the game picture by game_present (owner 2026-12-22). */
 /* (2026-12-27, owner) a third box between them: GIF (records a clip of the GIF LENGTH, see RECORD GIF) */
-enum { SB_H = 14, SB_CW = 40, SB_GW = 40, SB_XW = 16, SB_GAP = 6, SB_W = (SB_CW + SB_GAP + SB_GW + SB_GAP + SB_XW) * 3 };
+enum { SB_H = 14, SB_CW = 40, SB_GW = 40, SB_XW = 16, SB_GAP = 6, SB_W = (SB_CW + SB_GAP + SB_GW + SB_GAP + SB_XW) * 3, SB_OW = 60 };
 #define SB_X0 (((SCR_W - SB_W) / 2) & ~1)          /* (even panel coordinates: the AMOLED wants them) */
 #define SB_XG (SB_X0 + (SB_CW + SB_GAP) * 3)       /* GIF box */
 #define SB_X1 (SB_XG + (SB_GW + SB_GAP) * 3)       /* X box */
@@ -2964,7 +2975,10 @@ static void shotbar_box(int bx, int w, bool pressed, const char *icon, const cha
     vlcd_rect(1, 0, w - 2, 1, 2); vlcd_rect(1, SB_H - 1, w - 2, 1, 2);
     vlcd_rect(0, 1, 1, SB_H - 2, 2); vlcd_rect(w - 1, 1, 1, SB_H - 2, 2);
     const uint8_t ink = pressed ? 0 : 2;
-    if (text) vlcd_text_small((w - vlcd_text_small(0, 0, text, 0, true)) / 2 + 1, 4, text, ink, false);
+    if (text && icon) {                            /* (the ONLINE button: icon and word) */
+        const int tw = vlcd_text_small(0, 0, text, 0, true), x0 = (w - (8 + 3 + tw)) / 2;
+        vlcd_text(x0, 3, icon, ink); vlcd_text_small(x0 + 11, 4, text, ink, false);
+    } else if (text) vlcd_text_small((w - vlcd_text_small(0, 0, text, 0, true)) / 2 + 1, 4, text, ink, false);
     else vlcd_text((w - 8) / 2, 3, icon, ink);
     uint16_t pal[4], grid[4];
     const bool fx = colour_fx_on() && s_col_lut && s_grid_lut;
@@ -2983,7 +2997,9 @@ static void shotbar_box(int bx, int w, bool pressed, const char *icon, const cha
             s_sb_a[i] = 1;
         }
 }
-static bool shotbar_render(void)
+static bool shotbar_render_bar(bool shot);
+static bool shotbar_render(void) { return shotbar_render_bar(s_shotbar_on); }
+static bool shotbar_render_bar(bool shot)          /* shot: the screenshot bar, else the ONLINE button */
 {
     if (!s_sb_buf) {
         s_sb_buf = heap_caps_malloc(SB_W * SB_H * 3 * 2, MALLOC_CAP_SPIRAM);
@@ -2991,6 +3007,10 @@ static bool shotbar_render(void)
         if (!s_sb_buf || !s_sb_a) { heap_caps_free(s_sb_buf); heap_caps_free(s_sb_a); s_sb_buf = NULL; s_sb_a = NULL; return false; }
     }
     memset(s_sb_a, 0, SB_W * SB_H * 3);
+    if (!shot) {                                   /* the ONLINE button alone, in the middle */
+        shotbar_box(((SB_W / 3 - SB_OW) / 2) * 3, SB_OW, s_ob_pressed, IC_WIFI, "ONLINE");
+        return true;
+    }
     const int st = s_shotbar_state;
     shotbar_box(0, SB_CW, st == 1, IC_CAMERA, st == 3 ? "SAVED" : st == 4 ? "FAILED" : NULL);
     {   char g[12]; const int gs = s_gif_show;
@@ -3002,6 +3022,11 @@ static bool shotbar_render(void)
         shotbar_box(SB_XG - SB_X0, SB_GW, gs > 0, NULL, g); }
     shotbar_box(SB_X1 - SB_X0, SB_XW, st == 2, IC_CANCEL, NULL);
     return true;
+}
+static bool ob_hit(int x, int y, int y0)            /* (ONLINE button, a little margin round it) */
+{
+    const int bx = SB_X0 + ((SB_W / 3 - SB_OW) / 2) * 3;
+    return x >= bx - 24 && x < bx + SB_OW * 3 + 24 && y >= y0 - 24 && y < y0 + SB_H * 3 + 24;
 }
 static void shotbar_free(void) { heap_caps_free(s_sb_buf); heap_caps_free(s_sb_a); s_sb_buf = NULL; s_sb_a = NULL; s_sb_over = false; }
 static void shotbar_overlay(int X0, int X1, int Y, int Ye, uint16_t *sb)   /* game_present: the bar over a strip */
@@ -3017,13 +3042,13 @@ static void shotbar_overlay(int X0, int X1, int Y, int Ye, uint16_t *sb)   /* ga
 static void shotbar_draw(void)                     /* display task */
 {
     if (s_size_q > 12) {                           /* bigger sizes: over the picture, sent with the next full redraw */
-        s_sb_over = s_shotbar_on && shotbar_render();
+        s_sb_over = sb_shown() && shotbar_render();
         s_show_all = true;
         return;
     }
     s_sb_over = false;
     const int y0 = sb_y();
-    if (!s_shotbar_on || !shotbar_render()) {      /* closed: the shell back */
+    if (!sb_shown() || !shotbar_render()) {        /* closed: the shell back */
         if (s_bezel_col) bezel_rect(SB_X0, y0, SB_X0 + SB_W, y0 + SB_H * 3);
         else panel_fill_black(SB_X0, y0, SB_X0 + SB_W, y0 + SB_H * 3);
         s_bars_redraw = true; if (s_present_req) xSemaphoreGive(s_present_req);   /* (2026-12-27, owner: MISTAKES / the pet line under the game share this
@@ -3084,6 +3109,7 @@ void irl_strip_release(bool off)
 }
 static void game_display_end(void)
 {
+    s_ob_on = false; s_ob_pressed = false;       /* (2027-01-01: the ONLINE button goes with the game) */
     s_present_on = false;
     while (s_presenting) vTaskDelay(pdMS_TO_TICKS(2));
     pic_game_end();                                /* (the menus get the SETTINGS > PICTURE look back) */
@@ -4705,6 +4731,57 @@ static char s_loading_name[24];
  * feet alternate and the body bobs. '#' = dark pixel. */
 /* Rolling egg (owner's idea, 2026-11-22) at the end of a loading bar whose top is at y `by`: the frame follows the
  * distance travelled, so it really rolls (one 1/8 turn per 5 px; the egg's outline is ~40 px round). */
+static void egg_draw(int which, int fill, int xc, int by);
+/* the online egg: SPIN egg, centred under the status line (menu rows NEG_Y0..NEG_Y1) */
+#define NEG_Y0 105                                 /* (between Rurounik's box, rows 52..99, and the bottom line at 130) */
+#define NEG_Y1 126
+static volatile bool s_neg_done;
+static SemaphoreHandle_t s_neg_mtx;                /* the online screen and the egg task take turns on the menu picture */
+static int s_neg_frame;
+static void netegg_paint(void)
+{
+    vlcd_rect(VL / 2 - 13, NEG_Y0, 26, NEG_Y1 - NEG_Y0 + 1, 0);
+    egg_draw(1, s_neg_frame * 5, VL / 2, NEG_Y1 + 1);
+}
+/* The task and its lock are made once at start-up (netegg_init): made during an online room they landed in the space the
+ * game leaves for Wi-Fi, and the game could not move back. The task sleeps until an online screen wakes it. */
+static void netegg_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (!s_neg_on) { s_neg_done = true; ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }
+        s_neg_done = false;
+        vTaskDelay(pdMS_TO_TICKS(160));
+        xSemaphoreTake(s_neg_mtx, portMAX_DELAY);
+        if (s_neg_on && s_vlcd_direct) {
+            s_neg_frame++;
+            netegg_paint();
+            s_present_y0 = NEG_Y0; s_present_y1 = NEG_Y1 + 1;
+            vlcd_present();
+            s_present_y0 = 0; s_present_y1 = VL;
+        }
+        xSemaphoreGive(s_neg_mtx);
+    }
+}
+static void netegg_init(void)                      /* start-up, before the emulator's block exists */
+{
+    s_neg_mtx = xSemaphoreCreateMutex();
+    if (xTaskCreatePinnedToCoreWithCaps(netegg_task, "netegg", 4096, NULL, 3, &s_neg_task, 1, MALLOC_CAP_SPIRAM) != pdPASS) s_neg_task = NULL;
+}
+static void netegg_stop(void)                      /* any task but the egg's: the egg stops turning */
+{
+    if (!s_neg_on) return;
+    s_neg_on = false;
+    if (s_neg_mtx) { xSemaphoreTake(s_neg_mtx, portMAX_DELAY); xSemaphoreGive(s_neg_mtx); }   /* (its frame in progress ends) */
+}
+static void netegg_begin(bool busy)                /* the online screen was just drawn (its caller holds s_neg_mtx) */
+{
+    if (!busy || !s_neg_task) return;
+    netegg_paint();
+    if (s_neg_on) return;
+    s_neg_on = true;
+    xTaskNotifyGive(s_neg_task);
+}
 static void egg_draw(int which, int fill, int xc, int by)
 {
     const uint8_t (*f)[EGG_N] = which == 0 ? EGG_A[(fill / 5) & 7] : EGG_B[(fill / 5) & 7];
@@ -10150,7 +10227,7 @@ static void game_loop_run(void)
                 uint8_t m = 0;
                 for (unsigned i = 0; i < sizeof K / sizeof K[0]; i++) if (ms >= K[i].t && ms < K[i].t + 200) m = K[i].m;
                 const bool offer0 = __atomic_load_n(&plus_offer, __ATOMIC_ACQUIRE);
-                if (!opened && !offer0 && tries < 4 && ms > (retry_t ? retry_t + 19000 : 25000)) {
+                if (!opened && !s_net_auto_done && !offer0 && tries < 4 && ms > (retry_t ? retry_t + 19000 : 25000)) {
                     retry_t = ms; tries++; ESP_LOGW(TAG, "ONLINETEST: no offer yet - walking the route again (%d)", tries);
                 }
                 if (retry_t) for (unsigned i = 0; i < sizeof R / sizeof R[0]; i++)
@@ -16354,7 +16431,7 @@ static void quick_menu(void)
     quick_menu_body();
     s_in_quick = false;
     s_bars_redraw = true;                          /* (MISTAKES / the pet line were kept off under the pickers) */
-    if (s_shotbar_on) s_shotbar_redraw = true;
+    if (sb_shown()) s_shotbar_redraw = true;
     if (s_present_req) xSemaphoreGive(s_present_req);
 }
 static void quick_menu_body(void)
@@ -19523,8 +19600,6 @@ static void ui_task(void *arg)
 #endif
         static const char *const items[2] = { IC_PLUS " HOST: MAKE A ROOM", IC_KEYB " JOIN: TYPE A CODE" };
         draw_list(IC_WIFI " DIGIMON ONLINE", items, 2, 0, 0); vlcd_present(); ST_HOLD();
-        { const int d[6] = { 1, 0, 6, 5, 0, 0 }; dc_net_code_draw(IC_WIFI " DIGIMON ONLINE", d, 3); ST_HOLD();
-          dc_net_code_draw(IC_WIFI " DIGIMON ONLINE", d, 6); ST_HOLD(); }
         dc_net_card("ONLINE", "WI-FI", "CONNECTING"); ST_HOLD();
         dc_net_card("ROOM CODE", "106594", "WAITING   C BACK"); ST_HOLD();
         dc_net_card("CONNECTED", "B START", "C  CANCEL"); ST_HOLD();
@@ -20645,6 +20720,7 @@ void app_main(void)
     esp_phy_modem_deinit();
 #if !TL_T18BENCH
     wifi_warmup();       /* (2026-12-29) one Wi-Fi start + stop BEFORE the big blocks are taken: its keep-for-good pieces sit low */
+    netegg_init();       /* (2027-01-01) the online screens' egg: its task and lock, made now for the same reason */
 #endif
 #if CONFIG_ESP_SYSTEM_MEMPROT || CONFIG_ESP_SYSTEM_MEMPROT_FEATURE
     {   /* (2026-12-05) memory protection on; the Meets/On translator opens "code from RAM" only while it runs */
