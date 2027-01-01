@@ -1,25 +1,46 @@
-# TamaNest 1.23.0 (in progress)
+# TamaNest 1.23.0
 
 ## Thank you, Rurounik
 
-Online play in this update is Rurounik's work. Thank you!
+Online play in this update is Rurounik's work, including the relay server it runs on. Thank you!
 
 ## New
 
-- **Online battles for Digimon Color and Pendulum Color:** battle a friend anywhere in the world over Wi-Fi. At
-  BATTLE > CONNECT, tap the screen (or hold A for a second) and choose HOST to get a six-digit room code. Your friend
-  chooses JOIN and types the code, then you both press B. Each TamaNest runs its own game; only the data the game would
-  send to the other toy travels. If the connection drops before the end, your game goes back to where it was before the
-  battle.
+- **Online play:** play with a friend anywhere in the world over Wi-Fi.
+  - **Digimon Color and Pendulum Color:** online battles (Pendulum Color: Xros Wars and Jogress too).
+  - **Tamagotchis:** the games' own connections: Plus Color and Hexagontchi, iD and iD L, P's (up to four players),
+    4U and 4U+, M!X and Meets/On/Some.
+  - **How:** go to the game's own connection screen (for example BATTLE > CONNECT, or the Tamagotchi's connection
+    menu). An **ONLINE** button appears under the game: tap it (or hold A for a second). Choose HOST to get a six-digit
+    room code; your friend chooses JOIN and types it; then you both press B. On the 4U, receiving at home is quick
+    menu > 4U ONLINE.
+  - Each TamaNest runs its own game; only the data the game would send to the other toy travels. If the connection drops
+    before the end, your game goes back to where it was before.
 - **Online play and your data:** online play goes through TamaNest's own relay server, hosted on Cloudflare. It passes the
   game's link data on and stores nothing: no ROMs, saves, Wi-Fi passwords or pictures are sent. Both players need the same
   TamaNest version.
+- **LOCAL button (Digimon Color / Pendulum Color):** at BATTLE > CONNECT a LOCAL button sits beside ONLINE. Tap it on one
+  of the two TamaNests to start a battle between two TamaNests nearby (it does the same as pressing B there).
 
 ## Better
 
 - **The ROM list tells English ROMs apart by themselves:** iD L (and its editions), P's, 4U+, On and the English Meets
   patches are marked EN from the text inside the ROM, whatever the file is called. (Plus Color, Hexagontchi and iD still
   need EN in the file name.)
+
+## Fixes
+
+- **Connecting two TamaNests** (P's, Plus Color, iD, iD L, M!X) could fail to start its radio when memory was short,
+  for example on the LCD 1.54. TamaNest now makes room for the radio while it is on.
+- **With many different ROMs used over time**, TamaNest could copy a big game into its fast storage again at every start
+  (a much longer PLEASE WAIT). Fixed.
+
+## Known issues
+
+- **Meets/On online:** in testing, one playdate stopped at LINKING.. and ended with LINK ERROR, RETRY. Trying again
+  worked.
+- **RECORD GIF** and **PINK POOP** can still say there is not enough memory in a big game running from memory (for
+  example some M!X editions). Pin the game in SETTINGS > ROMS > FAST LOAD.
 
 # TamaNest 1.22.0
 
