@@ -6,10 +6,12 @@
 #include <errno.h>
 #include "dmc_damage.h"
 #include "dmc_link.h"
+#include "dmc_online.h"   /* (Rurounik R83-R85) online battles through the TamaNest relay */
 #include "dmc_keys.h"
 #include "penc_motion.h"
 static unsigned dc_stats,dc_drawn_stats;
-enum { DC_RUN, DC_REQUEST, DC_PAUSED, DC_END, DC_FAULT, DC_DONE, DC_NAP_REQUEST, DC_PARKED, DC_RETURN };
+enum { DC_RUN, DC_REQUEST, DC_PAUSED, DC_END, DC_FAULT, DC_DONE, DC_NAP_REQUEST, DC_PARKED, DC_RETURN, DC_NET_REQUEST };
+static uint32_t dc_net_offer;   /* (Rurounik R83) the toy waits at BATTLE > CONNECT and no local link is busy */
 static int dc_phase;
 static Dmc *dc_guest;
 static bool dc_light, dc_picture;   /* guarded by s_ready_mtx */
@@ -222,18 +224,32 @@ static void dc_worker(void *unused)
             }
             continue;
         }
+        bool online_pause=dc_state()==DC_NET_REQUEST;
+        if (online_pause) {
+            // Local B or an incoming ESP-NOW turn can win the race with a tap.
+            if(!__atomic_load_n(&dc_net_offer,__ATOMIC_ACQUIRE)){
+                dc_set(DC_RUN);
+                continue;
+            }
+            dc_set(DC_REQUEST);
+        }
         if (dc_state() == DC_REQUEST) {
-            dc_radio_abort(&wire);
+            __atomic_store_n(&dc_net_offer,0,__ATOMIC_RELEASE);
+            if(!online_pause)dc_radio_abort(&wire);
             dc_motion_off(&motion);
             // An autosave can land between BC and release. Keep the latch
             // so a held button never becomes a fresh press in settings.
             bool autosave=dc_periodic && !lit && s_time_warp==1;
             if(!autosave)debt=0;
             dc_set(DC_PAUSED);
+            // The UI can present HOST/JOIN now. Finish stopping ESP-NOW on
+            // this same worker before accepting a station setup request.
+            if(online_pause)dc_radio_abort(&wire);
             pm_hold(s_pm_emu, false);
             while (dc_state() == DC_PAUSED) {
-                /* Only the Bank can hand us a finished image while paused.
-                 * This path does not read the guest, the SD or the controls. */
+                /* Allow station preparation while the UI owns the keypad.
+                 * TLS still has its own stack. No guest cycles while parked. */
+                plus_service();
                 db_lcd_send();
                 vTaskDelay(1);
             }
@@ -306,6 +322,7 @@ static void dc_worker(void *unused)
         debt-=us;
         // Never inject a wake button into the minute that already elapsed.
         uint8_t current=s_btn_mask;
+        if(s_lb_until && esp_timer_get_time()<s_lb_until)current|=2;   /* (the LOCAL button's B) */
         if(!catchup && wake_press){
             if(!wake_until)wake_until=ns+70000000;
             if(current || ns>=wake_until){wake_press=0;wake_until=0;}
@@ -321,7 +338,14 @@ static void dc_worker(void *unused)
         const uint8_t buttons=dc_wire_keys(&wire,keys,now,2,4);
         if(speed>1)tone_push(ns,0);
         if(!penc_step(&s_penc_fx,d,us,buttons,ns,speed==1 ? tone_push : NULL)){fault=true;break;}
-        dc_radio_step(&wire,(DcGuest){.dmc=d},dmc_pins(d),now);
+        DmcPins port=dmc_pins(d);
+        dc_radio_step(&wire,(DcGuest){.dmc=d},port,now);
+        {   /* (Rurounik R83) online battles are offered while the toy waits at BATTLE > CONNECT and no local link is busy */
+            bool available=dc_net_port(port) && !wire.sent && !wire.received &&
+                !wire.driving && !wire.pending && !wire.closing && !wire.held &&
+                !wire.request_until && !wire.grant && !wire.asked && now>=wire.reserved_until;
+            __atomic_store_n(&dc_net_offer,available,__ATOMIC_RELEASE);
+        }
         /* (2026-12-22) the pet's picture for the game list and the loading screen's walking pet, like the other games:
          * a look every second until there are frames, then every 30 s; not during a link */
         if(lit && !real && now>=pet_at){
@@ -706,9 +730,10 @@ static void dc_bars(void)
          * hidden while the screenshot bar sits there, drawn again when it closes */
         static int drawn=-2; static bool sb;
         const int cm=s_mistakes_on ? s_dc_cm : -1;
-        if(cm!=drawn || dc_cm_force || sb!=dc_sb_on){
-            if(!dc_sb_on){ s_bar_cm=cm; mistakes_draw(true); }
-            drawn=cm; sb=dc_sb_on; dc_cm_force=false;
+        const bool sbn=dc_sb_on || s_ob_on;   /* (or the ONLINE button) */
+        if(cm!=drawn || dc_cm_force || sb!=sbn){
+            if(!sbn){ s_bar_cm=cm; mistakes_draw(true); }
+            drawn=cm; sb=sbn; dc_cm_force=false;
         }
     }
     unsigned v=__atomic_load_n(&dc_stats,__ATOMIC_ACQUIRE);
@@ -768,7 +793,7 @@ static void dc_sb_draw(void)
 {
     if (dc_zoom >= 5) return;
     const int y0 = dc_sb_y();
-    const bool on = dc_sb_on && shotbar_render();
+    const bool on = (dc_sb_on || s_ob_on) && shotbar_render_bar(dc_sb_on);   /* (or the ONLINE button) */
     const int rows = (STRIP_BYTES / 2 / SB_W) & ~1;
     for (int Y = 0; Y < SB_H * 3; Y += rows) {
         const int ye = Y + rows < SB_H * 3 ? Y + rows : SB_H * 3;
@@ -1200,6 +1225,34 @@ static void dc_release_keys(void)
 #pragma GCC push_options
 #pragma GCC optimize ("Os")   /* (2026-12-30, app space: menu screens) */
 #include "digi_bank.inc"   /* (Rurounik's Digimon Bank / Digidex, 2026-12-29) */
+#define DC_ROOM_HOST online_host()   /* (TamaNest 2026-12-31) the relay address, which our website can change */
+#include "dmc_online.inc"   /* (Rurounik R83-R85) online battles */
+
+static bool net_touch(PlusInput *input,bool offer,int64_t now,bool blocked);
+static void ob_show(bool on);
+static bool dc_net_open(Dmc *d)
+{
+    int old=DC_RUN;
+    dc_periodic=false;
+    if(!__atomic_compare_exchange_n(&dc_phase,&old,DC_NET_REQUEST,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+        return false;
+    while(dc_state()==DC_NET_REQUEST || dc_state()==DC_REQUEST){
+        if(s_emu_task_h)xTaskNotifyGive(s_emu_task_h);
+        vTaskDelay(1);
+    }
+    if(dc_state()!=DC_PAUSED)return false;
+    s_btn_mask=0;
+    tone_reset();
+    s_vlcd_direct=true;
+    pm_hold(s_pm_ui,true);
+    dc_net_menu(d);
+    net_screens_done();
+    dc_release_keys();
+    s_vlcd_direct=false;
+    pm_hold(s_pm_ui,false);
+    dc_set(DC_RUN);
+    return true;
+}
 #include "digi_theme.inc"  /* (its colours from the menu THEME, or his ORIGINAL ones) */
 #pragma GCC pop_options
 /* (owner 2026-12-22) the same quick menu as the other games: BRIGHTNESS, SOUND, PICTURE >, SHELL >, GAME >, SCREENSHOT,
@@ -1435,6 +1488,7 @@ static void dmc_session(const char *filename)
     tone_reset(); publish_cycles(0); s_game_hz = 96000000;
     s_emu_task_alive = s_emu_running = true;
     __atomic_store_n(&dc_radio_loan,false,__ATOMIC_RELEASE);
+    __atomic_store_n(&dc_net_offer,0,__ATOMIC_RELEASE);
     dc_minute_reset();
     dc_set(DC_RUN);
     if (!emu_task_create(dc_worker, "dmc_task", 8192)) {
@@ -1458,6 +1512,7 @@ static void dmc_session(const char *filename)
     int64_t display_at=esp_timer_get_time();
     bool quit = false, force = true;
     DcHostKeys host={0};
+    PlusInput online_touch={0};
     int64_t low = 0, autosave = esp_timer_get_time() + 60000000;
     while (!quit && dc_state() != DC_FAULT) {
         keys_poll();
@@ -1511,7 +1566,20 @@ static void dmc_session(const char *filename)
         if (s_gif_rec && !s_lcd_off_shown) gif_capture();
         gif_loop_step(now);
         if (s_clock_redraw) { s_clock_redraw = false; if (!s_lcd_off_shown && dc_zoom < 5) game_clock_draw(); }
-        if (s_shotbar_redraw) { s_shotbar_redraw = false; if (dc_sb_on && !s_lcd_off_shown) dc_sb_draw(); }
+        if (s_shotbar_redraw) { s_shotbar_redraw = false; if (!s_lcd_off_shown) dc_sb_draw(); }   /* (also the ONLINE button coming and going) */
+        bool offer=__atomic_load_n(&dc_net_offer,__ATOMIC_ACQUIRE) &&
+            !s_lcd_off_shown && !dc_sb_on && !s_low_exit && !s_power_req;
+        s_ob_local=true;  /* (LOCAL beside it: a board-to-board battle) */
+        ob_show(offer);   /* (TamaNest 2027-01-01) the ONLINE button */
+        bool tap=net_touch(&online_touch,offer,now,dc_sb_on) && !host.held;
+        bool shortcut=dc_net_hold(&online_touch.a,offer && !host.held,s_keys,now);
+        if((tap || shortcut) && dc_net_open(d)){
+            online_touch.a=0;
+            force=true;
+            host=(DcHostKeys){0};
+            display_at=esp_timer_get_time();
+            continue;
+        }
         if (s_bat_pct > 8 || s_bat_chg) s_low_ack = false;
         if (s_bat_pct >= 0 && s_bat_pct <= LOW_BAT_PCT && !s_bat_chg && !s_low_ack) {
             if (!low) low = now;
@@ -1621,6 +1689,8 @@ static void dmc_session(const char *filename)
         }
     }
     key_irq(false);
+    net_touch(&online_touch,false,0,dc_sb_on);
+    s_ob_on=false;s_ob_pressed=false;s_ob_local=false;s_lb_pressed=false;s_lb_until=0;   /* (the ONLINE button goes with the session) */
     if (dc_sb_on) { dc_sb_on = false; s_shotbar_state = 0; touch_enable(false); }
     shotbar_free();
     gif_game_end();                                /* (2026-12-28: a clip still recording is saved) */
@@ -1646,6 +1716,7 @@ static void dmc_session(const char *filename)
         dc_error(DMC_CORE, pen);
     }
     dmc_close(d); dc_guest = NULL;
+    dc_net_return();
     s_ui_poke = esp_timer_get_time();
     if (s_low_exit) low_battery_screen();
 }

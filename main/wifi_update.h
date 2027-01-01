@@ -12,6 +12,8 @@ esp_err_t wifi_peer_prepare(void);
 typedef struct { char ssid[33]; int8_t rssi; bool secure; } wifi_ap_t;
 
 extern bool g_wifi_wpa3_compat;                             /* WPA3 "Compatibility" routers: false = join them with WPA2 */
+// Non-null only while joining Wi-Fi for an online room. Points at the menu's cancel flag.
+extern const bool *g_wifi_online_cancel;
 extern bool g_wifi_lean;                                    /* (2026-12-20) next wifi_on: 6 send buffers (radio inside a game) */
 esp_err_t wifi_on(void);                                   /* start the Wi-Fi station (no connection yet) */
 int wifi_scan(wifi_ap_t *out, int max);                    /* networks nearby, strongest first; -1 = error */
@@ -24,6 +26,7 @@ int wifi_rssi(void);                                     /* signal of the last c
 
 /* HTTPS GET into a buffer (text, zero-terminated). Follows redirects. */
 esp_err_t net_get_text(const char *url, char *buf, size_t max);
+esp_err_t net_get_text_quick(const char *url, char *buf, size_t max);   /* one try, no retries */
 /* HTTPS GET into a file: downloaded into PSRAM first, then Wi-Fi is SWITCHED OFF and the file written (as
  * path.tmp, renamed when complete). progress(done, total) may be NULL; total is 0 if the server did not say.
  * Returns ESP_OK only for a complete file. Up to 3 tries. */

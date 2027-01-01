@@ -22,7 +22,7 @@ idf_component_register(
     SRCS "main.c" "mix_air.c" "mix_now.c" "wg_panel.c" "rtc_pcf85063.c" "battery_axp2101.c" "wifi_update.c" "file_server.c" "png_out.c" "gif_out.c" "gif_in.c" "font_p2_woff2.c" "dlc.c" "t18_bench.c" "t18_game.c" "t18_ble.c" "t18_nest_link.c" "tn4u_ble.c" "battery_lcd154.c" "classic_game.c" "classic/mini191x.c" "classic/v3/v3cpu.c" "classic/ura/vintage_uracpu.c" "classic/t7/t7.c" "classic/t7/t7_cpu.c" "classic/t7/t7_memory.c" "classic/t7/t7_eeprom.c" "classic/t7/t7_sound.c" "classic/t7/figure_data.c" "classic/t7/tn_t7_port.c" "classic/friends_link.c" "classic/cls_pet.c" "classic/dpower/dpower_port.cpp" "classic/devil/devil_bridge.cpp" ${TN_PMMINI_SOURCES} "skin_img.c" "jpg_thumb.c" "motion.c" "irlink.c" "food_rom.c" "poop_paint.c" "report.c"
     INCLUDE_DIRS "."
     LDFRAGMENTS "classic.lf"
-    REQUIRES dmc tama_core t18_core fatfs esp_timer esp_partition nvs_flash esp_driver_gpio perfmon esp_pm esp_driver_usb_serial_jtag app_update esp_wifi esp_netif esp_event esp_http_client mbedtls esp_http_server dns_server bt esp_adc
+    REQUIRES dmc tama_core t18_core tcp_transport esp-tls fatfs esp_timer esp_partition nvs_flash esp_driver_gpio perfmon esp_pm esp_driver_usb_serial_jtag app_update esp_wifi esp_netif esp_event esp_http_client mbedtls esp_http_server dns_server bt esp_adc
 )
 
 # 2026-12-29 NestManager: the web page (main/web/nest.html) is compressed at build time and built into the firmware;
@@ -49,9 +49,14 @@ endif()
 if(TAMANEST_MPTEST)   # 2026-12-05: one-time memory protection test at start-up (must end in a protection fault)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_MPTEST=1)
 endif()
-if(DEFINED TAMANEST_DIGIVICE)   # 2026-12-31: Digivice games in the lists (default: developer builds only)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_DIGIVICE=${TAMANEST_DIGIVICE})
+# 2026-12-31: Digivice games in the lists (only with -DTAMANEST_DIGIVICE=1, also in developer builds: room for online play). Without them the Digivice emulator is not
+# built at all (components/dmc uses digivice_lite.cpp: ~144 KB of app space for online play)
+if(DEFINED TAMANEST_DIGIVICE)
+    set(TN_DV ${TAMANEST_DIGIVICE})
+else()
+    set(TN_DV 0)
 endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_DIGIVICE=${TN_DV})
 if(TAMANEST_SNAP)   # quick menu SNAPSHOT items (RAM + screen to SD:/snaps, for finding pet data addresses)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_RAMDUMP=3)
 endif()
@@ -65,6 +70,12 @@ target_compile_options(
         -DLV_LVGL_H_INCLUDE_SIMPLE
         -Wno-attributes
 )
+if(TAMANEST_TESTWIFI)   # 2027-01-01 developer: a local header with a network for a board that has none (never in git)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_TESTWIFI_H="${TAMANEST_TESTWIFI}")
+endif()
+if(TAMANEST_TESTHOST)   # 2027-01-01 developer: the two-board test server (AUTOTEST 22), e.g. -DTAMANEST_TESTHOST=10.0.0.2:8123
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_TESTHOST="${TAMANEST_TESTHOST}")
+endif()
 if(TAMANEST_AUTOTEST)   # 2026-12-03: starts roms/on_magic_en.bin by itself, presses C every 1.5 s (with and without screen updates), no save
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TL_AUTOTEST=${TAMANEST_AUTOTEST})
 endif()

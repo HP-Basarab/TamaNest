@@ -3,11 +3,13 @@
  * TLS buffers go to PSRAM (CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP, CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC), and Wi-Fi is
  * only on while it is needed. */
 #include "wifi_update.h"
+#include "esp_private/wifi_os_adapter.h"   /* (g_wifi_osi_funcs: wifi_task_prepare) */
 #include "mix_now.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "esp_wifi.h"
+#include "esp_now.h"
 #include "esp_timer.h"
 #include "esp_netif.h"
 #include "esp_event.h"
@@ -72,6 +74,11 @@ static esp_err_t base_init(void)                     /* network stack + event lo
 }
 
 bool g_wifi_lean;
+const bool *g_wifi_online_cancel;
+static bool join_cancelled(void)
+{
+    return g_wifi_online_cancel && __atomic_load_n(g_wifi_online_cancel,__ATOMIC_ACQUIRE);
+}
 esp_err_t wifi_on(void)
 {
     if (s_on) return ESP_OK;
@@ -92,6 +99,16 @@ esp_err_t wifi_on(void)
      * 100 KB/s once seen with 6 buffers turned out to be the router's distance. */
     const bool lean = g_wifi_lean || heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 70000;
     if (lean) cfg.static_tx_buf_num = 6;
+    if (g_wifi_online_cancel) {
+        /* One request/response stream. Leave internal memory for the
+         * TLS task, display DMA and the paused emulator. */
+        cfg.static_tx_buf_num=4;
+        if (cfg.cache_tx_buf_num>4) cfg.cache_tx_buf_num=4;
+        if (cfg.mgmt_sbuf_num>8) cfg.mgmt_sbuf_num=8;
+        if (cfg.rx_mgmt_buf_num>3) cfg.rx_mgmt_buf_num=3;
+        cfg.ampdu_tx_enable=cfg.ampdu_rx_enable=cfg.amsdu_tx_enable=0;
+        cfg.rx_ba_win=0;
+    }
     if (lean && !g_wifi_lean) ESP_LOGI(TAG, "Wi-Fi with 6 send buffers (internal RAM short)");
     esp_err_t e = esp_wifi_init(&cfg);
     if (e != ESP_OK) {
@@ -174,20 +191,45 @@ esp_err_t wifi_connect(const char *ssid, const char *pass, int timeout_ms, const
     wc.sta.threshold.authmode = (pass && pass[0]) ? WIFI_AUTH_WEP : WIFI_AUTH_OPEN;
     wc.sta.pmf_cfg.capable = true;
     wc.sta.disable_wpa3_compatible_mode = !g_wifi_wpa3_compat;
-    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    // First try the last successful channel (RAM only). Retry with
+    // the original all-channel policy if the access point moved.
+    static uint8_t recent;
+    wc.sta.scan_method = g_wifi_online_cancel ? WIFI_FAST_SCAN : WIFI_ALL_CHANNEL_SCAN;
+    if(g_wifi_online_cancel)wc.sta.channel=recent;
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     esp_err_t e=esp_wifi_set_config(WIFI_IF_STA,&wc);
     memset(&wc,0,sizeof wc);
     if (e!=ESP_OK) { ESP_LOGE(TAG,"[R03] Wi-Fi config: %s",esp_err_to_name(e)); if (why) *why="WI-FI CONFIG FAILED"; return e; }
     for (int attempt = 0; attempt < 3; attempt++) {   /* the first try sometimes fails with a busy router */
+        if(join_cancelled())return ESP_FAIL;
+        if(g_wifi_online_cancel && attempt==1){
+            wifi_config_t retry={0};
+            e=esp_wifi_get_config(WIFI_IF_STA,&retry);
+            if(e==ESP_OK){
+                retry.sta.channel=0;
+                retry.sta.scan_method=WIFI_ALL_CHANNEL_SCAN;
+                e=esp_wifi_set_config(WIFI_IF_STA,&retry);
+            }
+            memset(&retry,0,sizeof retry);
+            if(e!=ESP_OK)return e;
+        }
         xEventGroupClearBits(s_ev, BIT_UP | BIT_FAIL);
         s_reason = 0;
         e=esp_wifi_connect();
         if (e!=ESP_OK) { ESP_LOGE(TAG,"[R03] esp_wifi_connect: %s",esp_err_to_name(e)); if (why) *why="WI-FI CONNECT FAILED"; return e; }
-        EventBits_t b = xEventGroupWaitBits(s_ev, BIT_UP | BIT_FAIL, pdFALSE, pdFALSE, pdMS_TO_TICKS(timeout_ms));
+        TickType_t remaining=pdMS_TO_TICKS(timeout_ms);
+        EventBits_t b;
+        do {
+            if(join_cancelled()){esp_wifi_disconnect();return ESP_FAIL;}
+            TickType_t part=g_wifi_online_cancel && remaining>pdMS_TO_TICKS(25) ? pdMS_TO_TICKS(25):remaining;
+            b=xEventGroupWaitBits(s_ev,BIT_UP|BIT_FAIL,pdFALSE,pdFALSE,part);
+            remaining-=part;
+        }while(!(b&(BIT_UP|BIT_FAIL)) && remaining);
         if (b & BIT_UP) {                             /* no network names in the log */
             wifi_ap_record_t ap;
-            s_rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+            if(esp_wifi_sta_get_ap_info(&ap)==ESP_OK){
+                s_rssi=ap.rssi;recent=ap.primary;
+            }else s_rssi=0;
             ESP_LOGI(TAG, "Connected (signal %d dBm)", s_rssi);
             return ESP_OK;
         }
@@ -205,7 +247,9 @@ esp_err_t wifi_connect(const char *ssid, const char *pass, int timeout_ms, const
             else *why = unknown;
         }
         if (r == WIFI_REASON_AUTH_FAIL || r == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT) break;   /* retrying won't help */
-        vTaskDelay(pdMS_TO_TICKS(500));
+        if(g_wifi_online_cancel){
+            if(attempt<2)for(int i=0;i<20 && !join_cancelled();i++)vTaskDelay(pdMS_TO_TICKS(25));
+        }else vTaskDelay(pdMS_TO_TICKS(500));
     }
     return ESP_FAIL;
 }
@@ -268,6 +312,10 @@ esp_err_t net_get_text(const char *url, char *buf, size_t max)
         vTaskDelay(pdMS_TO_TICKS(1500));
     }
     return e;
+}
+esp_err_t net_get_text_quick(const char *url, char *buf, size_t max)   /* (2026-12-31) one try, for small optional files */
+{
+    return net_get_text_once(url, buf, max);
 }
 esp_err_t net_download(const char *url, const char *path, void (*progress)(long done, long total))
 {
@@ -635,7 +683,18 @@ void wifi_warmup(void)
     const int64_t t0 = esp_timer_get_time();
     portal_prepare();
     esp_err_t e = wifi_on();
-    if (e == ESP_OK) wifi_off();
+    if (e == ESP_OK) {
+        /* (2027-01-01) ESP-NOW (the local infrared link) makes an 84-byte lock on its first use and keeps it: made during a
+         * game it landed in the space the emulator left for the radio, and the emulator could not move back */
+        if (esp_now_init() == ESP_OK) {
+            static const uint8_t bc[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+            esp_now_peer_info_t p = { .channel = 0, .ifidx = WIFI_IF_STA }; memcpy(p.peer_addr, bc, 6);
+            if (esp_now_add_peer(&p) == ESP_OK) { uint8_t z[4] = { 0 }; esp_now_send(bc, z, 0); }
+            vTaskDelay(pdMS_TO_TICKS(20));
+            esp_now_deinit();
+        }
+        wifi_off();
+    }
     ESP_LOGI(TAG, "Wi-Fi warm-up at power-on: %s (%u ms) | internal free %u -> %u, largest %u -> %u", e == ESP_OK ? "done" : esp_err_to_name(e),
              (unsigned)((esp_timer_get_time() - t0) / 1000), f0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              b0, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
@@ -646,6 +705,9 @@ void wifi_task_prepare(void)                    /* lwIP keeps a semaphore per ta
     if (!s_base) return;
     int sk = socket(AF_INET, SOCK_DGRAM, 0);
     if (sk >= 0) close(sk);
+    /* (2027-01-01) the Wi-Fi driver keeps one too (84 + 12 bytes), made the first time a task calls it: an online room starts
+     * Wi-Fi from the game's task after the game has left its internal block, and it landed there */
+    (void)g_wifi_osi_funcs._wifi_thread_semphr_get();
 }
 
 esp_err_t portal_start(const char *ap_ssid, const char *ap_pass, const wifi_ap_t *nets, int n)

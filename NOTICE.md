@@ -100,6 +100,15 @@ Parts of TamaNest are based on the work of other people. Their copyright and lic
 
 ## Contributions
 
+- **Rurounik**: online play (TamaNest contribution of December 2026 and January 2027, GNU GPL version 3): the online
+  rooms and the relay server they use (a Cloudflare Worker run by Rurounik; not part of this repository) and the
+  online code for each game family - `main/dmc_online.h`, `dmc_online.inc` (Digimon Color / Pendulum Color),
+  `plus_online.inc`, `plus_exchange.inc`, `plus_wire.h`, `plus_lcd_memory.inc` (Plus Color / Hexagontchi), `id_online.inc`,
+  `id_pages.h`, `id_stream.h`, `id_wire.h` (iD / iD L), `ps_online.inc`, `ps_peer.h`, `ps_wire.h` (P's), `u4_online.inc`,
+  `u4_dress.h`, `u4_link.h` (4U / 4U+), `t18_online.inc`, `t18_wifi.inc`, `t18_wifi.h`, `t18_peer_turn.h`, `t18_pad.h`,
+  `t18_nest_link.c` (Meets/On/Some), `mix_session.h`, `mix_wifi.h` (M!X) and `online_setup.inc`; the rest was merged
+  into TamaNest's own files (the online menus' look, the ONLINE and LOCAL buttons and the memory handling around the
+  radios are TamaNest's).
 - **Rurounik**: the classic toys (CLASSIC TMGC: the E0C6200 and GPL191X cores and the T7 adapter above, ROM list and
   key mapping from their 2026-12-06 handoff, and the D-Tector's inputs: the step detector, followed in TamaNest's own
   `main/main.c`, and the light sensor / trigger on the two halves of the touch screen), their 2026-12-08 handover

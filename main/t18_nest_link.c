@@ -23,6 +23,7 @@ static bool pending,phone,home,shrunk,lent,retried,completed;
 static unsigned armed;
 static int64_t last_arm;
 static int64_t next_poll,last_io,loan_until,started;
+static uint64_t wait_cycle;
 static NestNowView air;
 /* R70: keep the R63 discovery budget in PSRAM until the peer is bound.
  * 30 s of 28-byte HELLOs every 180 ms already exceeds 4 KiB. */
@@ -108,7 +109,7 @@ static void close_peer(int64_t now,bool preempt)
 static void start_peer(int64_t now)
 {
     started=last_io=now;
-    loan_until=now+100000;
+    loan_until=0;
     state=OPENING;
     retried=pending=completed=false;
     sent_bytes=read_bytes=holds=0;
@@ -134,6 +135,10 @@ static void begin_slice(int64_t now)
 static void service_peer(int64_t now)
 {
     if (state==OPENING) {
+        /* Let a tap or an 800 ms A hold select online before opening
+         * ESP-NOW. A native transmit always bypasses this grace period. */
+        if(!saved && now-started<950000)return;
+        if(!loan_until)loan_until=now+100000;
         /* Do not wait for the display task on the emulator thread. */
         if (!t18_peer_dma_ready() && now<loan_until) return;
         unsigned caps=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
@@ -185,7 +190,8 @@ void t18link_service(void)
         return;
     }
     if (io) {last_io=now;io=false;}
-    if ((armed && state!=ACTIVE) || (state==ACTIVE && now>=next_poll)) {
+    if ((armed && (state==IDLE || state==CLOSING)) ||
+        ((state==OPENING || state==ACTIVE) && now>=next_poll)) {
         next_poll=now+20000;
         int menu=t18g_ir_menu();
         bool rx=t18g_ir_rx_enabled()!=0;
@@ -245,6 +251,8 @@ void t18link_stop_now(void)
     t18ble_stop_now();
     next_poll=last_io=loan_until=started=0;
     pending=phone=home=io=retried=completed=false;
-    armed=0;last_arm=0;
+    armed=0;last_arm=0;wait_cycle=0;
     saved=overflow=0;
 }
+
+#include "t18_wifi.inc"

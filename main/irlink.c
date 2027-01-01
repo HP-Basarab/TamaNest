@@ -21,6 +21,13 @@
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "tc.h"
+#include "plus_wire.h"
+#include "id_wire.h"
+#include "ps_wire.h"
+PsLink *irl_ps;
+IdLink *irl_id;
+PcLink *irl_plus;  /* Set only with the emulator parked and ESP-NOW stopped. */
+static bool plus_sent;
 #include "wifi_update.h"
 #include "irlink.h"
 
@@ -48,7 +55,7 @@ typedef struct __attribute__((packed)) { uint32_t magic; uint32_t run; uint16_t 
 typedef struct { uint8_t mac[6]; uint16_t len; irl_frame_t f; } irl_item_t;
 
 static bool s_game;                    /* the running game uses the link */
-static uint8_t s_kind;                 /* game kind sent in frames (log only) */
+static uint8_t s_kind, s_peer_kind;    /* models in the existing ESP-NOW header */
 static TaskHandle_t s_emu;
 static atomic_int s_radio;             /* 0 off, 1 starting, 2 on, 3 stopping, 4 failed this game */
 static irl_item_t *s_q;                /* PSRAM ring, written by the Wi-Fi task, read by the emulator task */
@@ -93,6 +100,8 @@ static void head_calc(void);
 void irl_chunk_begin(uint64_t c0, uint32_t hz) { s_c0 = c0; s_hz = hz ? hz : 20000000; s_us0 = (int64_t)s_run * 1000 + (int64_t)(s_run_ns / 1000); if (s_gpio) head_calc(); }
 void tc_irg_tx(int on, uint64_t c)
 {
+    if(irl_plus){pc_mark(irl_plus,on,c);return;}
+    plus_sent=true;
     const int64_t us = link_us(c);
     if (s_tx_n + 5 <= sizeof s_tx) { s_tx[s_tx_n] = (uint8_t)(0xE0 | (on & 1)); uint32_t u = (uint32_t)us; memcpy(s_tx + s_tx_n + 1, &u, 4); s_tx_n += 5; }
     n_mk_out++;
@@ -112,11 +121,13 @@ static void head_calc(void)
 static inline void mk_drop(uint64_t c) { while (s_h_ok && c >= s_he_c) { s_mh++; head_calc(); } }
 int tc_irg_rx_low(uint64_t c)
 {
+    if(irl_plus)return pc_low(irl_plus,c);
     mk_drop(c);
     return s_h_ok && c >= s_hs_c;
 }
 uint64_t tc_irg_rx_next(uint64_t c)
 {
+    if(irl_plus)return pc_next(irl_plus,c);
     mk_drop(c);
     if (!s_h_ok) return 0;
     if (c < s_hs_c) return s_hs_c - c;
@@ -136,10 +147,12 @@ static void mk_take(const uint8_t *d, unsigned n, int32_t off)   /* events from 
 
 /* ---- core side (emulator task) ---- */
 static inline bool rx_due(void) { return s_rx_h != s_rx_t && (int32_t)(s_run - s_rx_st[s_rx_h % sizeof s_rx]) >= 0; }
-int tc_ir_avail(void) { return rx_due(); }
-int tc_ir_in(void) { if (!rx_due()) return -1; n_rxb++; return s_rx[s_rx_h++ % sizeof s_rx]; }
+int tc_ir_avail(void) { return irl_ps ? ps_avail(irl_ps) : irl_id ? id_avail(irl_id) : rx_due(); }
+int tc_ir_in(void) { if(irl_ps)return ps_get(irl_ps); if(irl_id)return id_get(irl_id); if (!rx_due()) return -1; n_rxb++; return s_rx[s_rx_h++ % sizeof s_rx]; }
 void tc_ir_out(uint8_t b)
 {
+    if(irl_ps){ps_tx(irl_ps,b);return;}
+    if(irl_id){id_tx(irl_id,b);return;}
     if (s_tx_n < sizeof s_tx) s_tx[s_tx_n++] = b;
     n_txb++;
     s_use_t = s_act_t = esp_timer_get_time();
@@ -157,6 +170,12 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *data, int le
     if (s_emu) xTaskNotifyGive(s_emu);
 }
 void irl_strip_release(bool off);                 /* main.c: the screen's second strip (12 KB) gives way to the radio */
+/* main.c (2027-01-01): the radio needs ~27 KB of internal RAM; in a colour game often only ~31 KB free in pieces of
+ * 15 KB is left, and it could not start. Then the emulator moves its 65 KB block to PSRAM (on its own task, between
+ * runs) and the radio tries again; once the radio is off the block moves back. */
+bool irl_emu_out(void);
+void irl_emu_back(void);
+bool irl_emu_is_out(void);
 static volatile int64_t s_fail_t;                 /* when the radio last failed to start (tried again 5 s later) */
 /* (2026-12-31) something went wrong with the link: main.c's ui task writes SD:/logs/last_log.txt (report_problem) */
 volatile const char *irl_problem;
@@ -178,7 +197,11 @@ static void radio_task(void *arg)
                  (unsigned)f0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)l0,
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024));
-        if (e != ESP_OK) { esp_now_deinit(); wifi_off(); irl_strip_release(false); s_fail_t = esp_timer_get_time(); atomic_store(&s_radio, 4); irl_problem = "infrared link: the radio could not start"; }
+        if (e != ESP_OK) {
+            esp_now_deinit(); wifi_off(); irl_strip_release(false); s_fail_t = esp_timer_get_time();
+            if (!irl_emu_is_out()) atomic_store(&s_radio, 5);   /* (the emulator makes room, then the radio tries again) */
+            else { atomic_store(&s_radio, 4); irl_problem = "infrared link: the radio could not start"; }
+        }
         else atomic_store(&s_radio, 2);
     } else {
         esp_now_deinit();
@@ -199,7 +222,7 @@ static void radio(bool on)
 }
 static void peer_set(const uint8_t *mac)
 {
-    memcpy(s_peer, mac, 6); s_have_peer = true; s_peer_seq_ok = false; s_nak = false; s_nak_t = 0;
+    memcpy(s_peer, mac, 6); s_have_peer = true; s_peer_kind = 0; s_peer_seq_ok = false; s_nak = false; s_nak_t = 0;
     esp_now_peer_info_t p = { .channel = IRL_CH, .ifidx = WIFI_IF_STA }; memcpy(p.peer_addr, mac, 6);
     esp_now_add_peer(&p);
     esp_now_rate_config_t rc = { .phymode = WIFI_PHY_MODE_11G, .rate = WIFI_PHY_RATE_24M };
@@ -215,7 +238,8 @@ void irl_game_start(uint32_t mode_flag, uint32_t ctx_ptr, uint8_t kind, TaskHand
     if (!s_hist) s_hist = heap_caps_calloc(IRL_HIST, sizeof(irl_frame_t), MALLOC_CAP_SPIRAM);
     if (!s_q || !s_hist) return;
     tc_ir_setup(mode_flag, ctx_ptr);
-    s_game = true; s_kind = kind; s_emu = emu;
+    plus_sent=false;
+    s_game = true; s_kind = kind; s_peer_kind = 0; s_emu = emu;
     atomic_store(&s_qh, 0); atomic_store(&s_qt, 0);
     s_tx_n = 0; s_rx_h = s_rx_t = 0; s_run = 0; s_run_ns = 0;
     s_use_t = s_act_t = s_last_rx_t = 0; s_lk_on = false; s_have_peer = false; s_seq = 0; n_resync = 0; s_peer_seq_ok = false;
@@ -236,6 +260,7 @@ void irl_game_end(void)
     if (atomic_load(&s_radio) == 2) { radio(false); for (int i = 0; i < 400 && atomic_load(&s_radio) == 3; i++) vTaskDelay(pdMS_TO_TICKS(10)); }
 }
 bool irl_radio_on(void) { int st = atomic_load(&s_radio); return s_game && (st == 1 || st == 2); }
+uint8_t irl_peer_kind(void) { return s_game && s_have_peer ? s_peer_kind : 0; }
 bool irl_busy(void) { return s_game && atomic_load(&s_radio) == 2 && s_lk_on; }
 static void take_frames(int64_t now);
 static int64_t s_ctl_t;
@@ -327,8 +352,8 @@ static void take_frames(int64_t now)
                 if (n_resync++ < 3) ESP_LOGI(TAG, "Infrared link: clock difference %ld -> %ld ms (the other board keeps time)", (long)s_off, (long)-it->f.off);
                 s_off = -it->f.off;
             }
-            if (it->f.n) s_act_t = s_use_t = now;
-            if (s_gpio) { mk_take(it->f.d, it->f.n, s_off); atomic_store(&s_qh, h + 1); continue; }
+            if (it->f.n) { s_act_t = s_use_t = now; s_peer_kind = it->f.kind; }
+            if (s_gpio) { if(it->f.n)plus_sent=true; mk_take(it->f.d, it->f.n, s_off); atomic_store(&s_qh, h + 1); continue; }
             const uint32_t due = it->f.run - (uint32_t)s_off + (uint32_t)s_delay;   /* the sender's ms in our time + the fixed delay */
             for (unsigned i = 0; i < it->f.n; i++) if (s_rx_t - s_rx_h < sizeof s_rx) { s_rx_st[s_rx_t % sizeof s_rx] = due; s_rx[s_rx_t++ % sizeof s_rx] = it->f.d[i]; }
         }
@@ -336,6 +361,24 @@ static void take_frames(int64_t now)
     }
 }
 /* after each emulator chunk: ns of game time it ran; trig = the game's IR receiver is armed */
+// Sample on the emulator task or while it is parked. Never take a local
+// exchange away from the radio after a mark has been sent or received.
+bool irl_plus_idle(bool armed)
+{
+    if(!armed)plus_sent=false;
+    return armed && s_gpio && s_game && !s_lk_on && !plus_sent && !s_tx_n &&
+        s_mh==s_mt && atomic_load(&s_qh)==atomic_load(&s_qt);
+}
+bool irl_id_idle(void)
+{
+    return s_game && !s_gpio && !s_lk_on && !s_tx_n && s_rx_h==s_rx_t &&
+        atomic_load(&s_qh)==atomic_load(&s_qt);
+}
+bool irl_plus_stopped(void)
+{
+    int r=atomic_load(&s_radio);
+    return !s_game && (r==0 || r==4);
+}
 void irl_after_chunk(uint64_t ns, bool trig)
 {
     if (!s_game) return;
@@ -346,10 +389,19 @@ void irl_after_chunk(uint64_t ns, bool trig)
     int st = atomic_load(&s_radio);
     tc_ir_quiet = st == 2;                         /* (link session: IR status reads quiet, waiting loops retried soon) */
     if (st == 4 && now - s_fail_t > 5000000) { atomic_store(&s_radio, 0); st = 0; }
+    if (st == 5) {                                 /* (no room for the radio: the emulator's block to PSRAM, then again) */
+        if (irl_emu_out()) { atomic_store(&s_radio, 0); st = 0; s_use_t = now; }
+        else { atomic_store(&s_radio, 4); irl_problem = "infrared link: the radio could not start"; return; }
+    }
     if (st == 0 && s_use_t && now - s_use_t < 1000000) {
         ESP_LOGI(TAG, "Infrared link: the game %s - radio starting", trig ? "is listening for another toy" : setup ? "set up its infrared port" : "sent a byte");
+        /* clearly too little internal RAM for the radio (~27 KB, pieces up to ~8 KB): make room first rather than
+         * after a failed start (which also logs failed memory requests) */
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 44 * 1024 || heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 20 * 1024) irl_emu_out();
         radio(true); return;                       /* (2026-12-20) bytes kept: irl_hold stops the game until the radio is on */
     }
+    static int64_t s_back_t;                       /* (radio off and not about to start: the emulator block back) */
+    if (st == 0 && irl_emu_is_out() && now - s_use_t > 2000000 && now - s_back_t > 1000000) { s_back_t = now; irl_emu_back(); }
     if (st == 1) return;
     if (st != 2) { n_lost_pre += s_tx_n; s_tx_n = 0; return; }           /* (not on yet: bytes lost, the game repeats them) */
     if (now - s_use_t > IRL_IDLE_US) { radio(false); s_lk_on = false; s_have_peer = false; return; }
@@ -381,4 +433,77 @@ void irl_log(void)
              (unsigned long)n_txf, (unsigned long)n_rxf, (unsigned long)n_other, (unsigned long)n_send_err, n_send_err ? esp_err_to_name(s_send_e) : "-", (unsigned long)n_txb, (unsigned long)n_rxb,
              (unsigned long)n_wait, t_wait / 1000.0, t_wait_max / 1000.0, s_lk_on ? "in step" : "idle", s_lk_on ? (long)(int32_t)(s_run + (uint32_t)s_off - s_peer_run) : 0L);
     n_txf = n_rxf = n_txb = n_rxb = n_wait = n_send_err = n_other = 0; t_wait = t_wait_max = 0;
+}
+
+/* ---- (2027-01-01) developer self-test (TL_AUTOTEST 23): which internal blocks outlive a radio on/off ----
+ * The radio is started on one task and stopped on another (both deleted, like irlink-on/off) and frames are sent from a
+ * third that stays alive (like the emulator task). Blocks that appear and stay are listed with the step that made them. */
+typedef struct { uintptr_t a; uint32_t n; } IrtBlk;
+static IrtBlk *s_irt; static int s_irt_n, s_irt_cap;
+static bool irt_walk(walker_heap_into_t h, walker_block_info_t b, void *u)
+{
+    (void)h; (void)u;
+    if (b.used && s_irt_n < s_irt_cap) { s_irt[s_irt_n].a = (uintptr_t)b.ptr; s_irt[s_irt_n].n = (uint32_t)b.size; s_irt_n++; }
+    return true;
+}
+static int irt_snap(IrtBlk *out, int cap)
+{
+    s_irt = out; s_irt_n = 0; s_irt_cap = cap;
+    heap_caps_walk(MALLOC_CAP_INTERNAL, irt_walk, NULL);
+    return s_irt_n;
+}
+static void irt_diff(const char *step, const IrtBlk *a, int na, const IrtBlk *b, int nb)
+{
+    for (int i = 0; i < nb; i++) {
+        bool old = false;
+        for (int j = 0; j < na && !old; j++) if (a[j].a == b[i].a && a[j].n == b[i].n) old = true;
+        if (!old) {
+            const uint8_t *d = (const uint8_t *)b[i].a;
+            ESP_LOGW(TAG, "IRTEST %s: new block %08x, %u bytes (%02x %02x %02x %02x %02x %02x %02x %02x)", step, (unsigned)b[i].a,
+                     (unsigned)b[i].n, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+        }
+    }
+}
+static volatile int s_irt_step;
+static void irt_on(void *a) { (void)a; g_wifi_lean = true; esp_err_t e = wifi_on(); g_wifi_lean = false;
+    if (e == ESP_OK) e = esp_wifi_set_channel(IRL_CH, WIFI_SECOND_CHAN_NONE);
+    if (e == ESP_OK) e = esp_now_init();
+    if (e == ESP_OK) e = esp_now_register_recv_cb(on_recv);
+    if (e == ESP_OK) { esp_now_peer_info_t p = { .channel = IRL_CH, .ifidx = WIFI_IF_STA }; memcpy(p.peer_addr, BCAST, 6); e = esp_now_add_peer(&p); }
+    ESP_LOGW(TAG, "IRTEST radio on: %s", esp_err_to_name(e)); s_irt_step = 1; vTaskDelete(NULL); }
+static void irt_off(void *a) { (void)a; esp_now_deinit(); wifi_off(); s_irt_step = 3; vTaskDelete(NULL); }
+static void irt_send(void *a)
+{
+    (void)a;
+    for (;;) {
+        if (s_irt_step == 1) {
+            uint8_t f[16] = { 0 };
+            for (int i = 0; i < 5; i++) { esp_now_send(BCAST, f, sizeof f); vTaskDelay(pdMS_TO_TICKS(20)); }
+            s_irt_step = 2;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+void irl_selftest(void)
+{
+    const int CAP = 700;
+    IrtBlk *b0 = heap_caps_malloc(CAP * sizeof(IrtBlk), MALLOC_CAP_SPIRAM), *b1 = heap_caps_malloc(CAP * sizeof(IrtBlk), MALLOC_CAP_SPIRAM);
+    if (!b0 || !b1) return;
+    xTaskCreatePinnedToCoreWithCaps(irt_send, "irt-send", 4096, NULL, 5, NULL, 1, MALLOC_CAP_SPIRAM);   /* (stack in PSRAM: not a heap block of its own here) */
+    vTaskDelay(pdMS_TO_TICKS(200));
+    for (int round = 1; round <= 2; round++) {
+        int n0 = irt_snap(b0, CAP);
+        s_irt_step = 0;
+        xTaskCreatePinnedToCore(irt_on, "irt-on", 4096, NULL, 5, NULL, 0);
+        while (s_irt_step < 1) vTaskDelay(pdMS_TO_TICKS(10));
+        while (s_irt_step < 2) vTaskDelay(pdMS_TO_TICKS(10));
+        xTaskCreatePinnedToCore(irt_off, "irt-off", 4096, NULL, 5, NULL, 0);
+        while (s_irt_step < 3) vTaskDelay(pdMS_TO_TICKS(10));
+        vTaskDelay(pdMS_TO_TICKS(1500));                 /* (deleted tasks cleaned up by the idle task) */
+        int n1 = irt_snap(b1, CAP);
+        char st[24]; snprintf(st, sizeof st, "round %d", round);
+        ESP_LOGW(TAG, "IRTEST round %d: %d used blocks before, %d after | internal free %u", round, n0, n1, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        irt_diff(st, b0, n0, b1, n1);
+    }
+    ESP_LOGW(TAG, "IRTEST done");
 }
