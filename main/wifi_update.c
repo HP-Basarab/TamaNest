@@ -154,6 +154,8 @@ int wifi_scan(wifi_ap_t *out, int max)
     return k;
 }
 
+bool g_wifi_wpa3_compat = true;   /* SETTINGS > UPDATE > WPA3 COMPAT (set from NVS by main.c) */
+
 esp_err_t wifi_connect(const char *ssid, const char *pass, int timeout_ms, const char **why)
 {
     static const char *const unknown = "COULD NOT CONNECT";
@@ -171,6 +173,7 @@ esp_err_t wifi_connect(const char *ssid, const char *pass, int timeout_ms, const
     if (pl) memcpy(wc.sta.password,pass,pl);
     wc.sta.threshold.authmode = (pass && pass[0]) ? WIFI_AUTH_WEP : WIFI_AUTH_OPEN;
     wc.sta.pmf_cfg.capable = true;
+    wc.sta.disable_wpa3_compatible_mode = !g_wifi_wpa3_compat;
     wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     esp_err_t e=esp_wifi_set_config(WIFI_IF_STA,&wc);
