@@ -132,7 +132,9 @@ static bool dc_net_choose(char pin[7],uint8_t mode)
 #if TL_AUTOTEST == 21
     if(s_net_auto){if(s_net_auto=='H'){s_net_auto_b=true;return true;}}
 #endif
-    const char *title=mode=='Z'?"MEETS / ON ONLINE":
+    const char *title=mode=='K'?"M!X ONLINE":mode=='Z'?"MEETS / ON ONLINE":
+                    mode=='J'?"JOGRESS ONLINE":
+                    mode=='W'?"XROS WARS ONLINE":
                     mode==DMC_PORT_PEN?"PENDULUM ONLINE":
                     mode==DMC_PORT_COLOR?"DIGIMON ONLINE":
                     mode>='a' && mode<='z'?u4_title(mode):
@@ -155,13 +157,13 @@ static bool dc_net_choose(char pin[7],uint8_t mode)
     if(strlen(title)<=17)snprintf(t,sizeof t,IC_WIFI " %s",title); else snprintf(t,sizeof t,"%s",title);
     static const char *const items[2]={IC_PLUS " HOST: MAKE A ROOM",IC_KEYB " JOIN: TYPE A CODE"};
     while(!s_power_req && !s_low_exit){
-        if(mode!='W'){
+        if(mode!='?'){   /* ('?' = P's group guest: the code only) */
             const int r=run_list(t,items,2,0);
             if(r<0)return false;
             if(r==0){pin[0]=0;return true;}
         }
         if(dc_net_code(t,pin))return true;
-        if(mode=='W')return false;
+        if(mode=='?')return false;
     }
     return false;
 }
@@ -202,17 +204,20 @@ static const char *dc_net_exchange(esp_transport_handle_t ws,void *context,const
 {
     DcBattle *b=context;
     char in[34],out[34];
-    bool paired=false,asked=false,code=false;
+    bool paired=false,asked=false,code=false,released=false;
+    bool jog=b->mode==DMC_PORT_JOGRES;
     int64_t until=esp_timer_get_time()+12000000;
     while(!b->done){
         if(esp_timer_get_time()>=until)return "TIMEOUT";
         if(dc_net_cancel()){
             out[0]='X';dc_net_send(ws,out,1);return "CANCELLED";
         }
-        if(paired && !asked && !b->started && (s_keys&2)){
+        if(!(s_keys&2))released=true;
+        if(paired && released && !asked && !b->started && (s_keys&2)){
             out[0]='B';
             if(!dc_net_send(ws,out,1))return "LINK FAILED";
             asked=true;
+            if(jog)dc_net_card("JOGRESS","WAIT PEER","C  CANCEL");
         }
         int n=dc_net_read(ws,in,33);
         if(n<0)return "DISCONNECTED";
@@ -224,14 +229,16 @@ static const char *dc_net_exchange(esp_transport_handle_t ws,void *context,const
             until=esp_timer_get_time()+93000000;
         }else if(n==1 && *in=='R' && !paired && (code||pin[0])){
             paired=true;
-            dc_net_card("CONNECTED","B START","C  CANCEL");
+            released=!(s_keys&2);
+            dc_net_card(jog?"JOGRESS":"CONNECTED",jog?"B FUSE?":"B START",jog?"B ON BOTH   C BACK":"C  CANCEL");
             until=esp_timer_get_time()+34000000;
         }else{
             if(n==1 && *in=='E')return "SYNC ERROR";
             if(n==1 && *in=='X')return "ROOM CLOSED";
             if(!paired)return "LINK FAILED";
             if(!b->started){
-                dc_net_card("ONLINE","BATTLE","SYNCING");
+                if(jog && !asked)return "NOT CONFIRMED";
+                dc_net_card("ONLINE",jog?"JOGRESS":"BATTLE","SYNCING");
                 until=esp_timer_get_time()+19000000;
             }
             int send=dc_net_step(b,in,n,out);
@@ -342,7 +349,9 @@ static const char *dc_net_room(uint8_t mode,const char *pin,void *context,RoomEx
         /* Register in the upgrade. Never log the PIN or put it in the URL. */
         char header[64];
         bool four=mode>='a' && mode<='z';
-        bool ps=strchr("WSNAOQ",mode)!=NULL || (mode>='2' && mode<='4');
+        // W is also used by the group keypad. Route by exchange first.
+        bool battle=exchange==dc_net_exchange;
+        bool ps=!battle && (strchr("WSNAOQ",mode)!=NULL || (mode>='2' && mode<='4'));
         bool stream=strchr("IVLGRFMUB",mode)!=NULL;
 #ifdef TN_4U_TASK
         if(four && u4_returning(mode))
@@ -350,15 +359,14 @@ static const char *dc_net_room(uint8_t mode,const char *pin,void *context,RoomEx
         else
 #endif
         snprintf(header,sizeof header,"X-TamaNest: %s%c%c%.6s\r\n",four?"V":stream?"9":ps?"P":"",pin[0]?'J':'H',four?'n':mode,pin);
-        bool battle=mode==DMC_PORT_COLOR || mode==DMC_PORT_PEN;
-        esp_transport_ws_set_path(ws,mode=='Z'?"/meets":battle?"/battle":four?"/4u":stream?"/id":ps?"/ps":"/plus-color");
+        esp_transport_ws_set_path(ws,mode=='K'?"/mix":mode=='Z'?"/meets":battle?"/battle":four?"/4u":stream?"/id":ps?"/ps":"/plus-color");
         if(esp_transport_ws_set_headers(ws,header)!=ESP_OK)goto cleanup;
         int rc;
 #ifdef ESP_PLATFORM
         DcDial job={.ws=ws};
 #ifdef TN_PLUS_TASK
         // The Plus guest is between frames. Reuse its 16 KiB stack for TLS.
-        if(!battle && mode!='Z'){
+        if(!battle && mode!='Z' && !(mode=='K' && s_t18)){
             job.parked=true;
             plus_dispatch(dc_net_dial_task,&job);
         }else
@@ -411,47 +419,32 @@ cleanup:
     esp_transport_destroy(ssl);
     return error;
 }
-static const char *dc_net_connect(Dmc *d,uint8_t mode,const char *pin)
-{
-    DcBattle b={.guest=d,.mode=mode};
-    const char *error="WI-FI FAILED";
-    dc_release_keys();
-    dc_net_card("ONLINE","WI-FI","CONNECTING");
-#ifdef ESP_PLATFORM
-    dc_net_memory(d);
-    ESP_LOGW(TAG,"[R85] Wi-Fi begin free=%u largest=%u psram=%u loan=%d",
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),dc_borrowed);
-#endif
-    g_wifi_lean=true;
-    esp_err_t e=wifi_connect(s_wifi_ssid,s_wifi_pass,12000,&error);
-    g_wifi_lean=false;
-    if(e==ESP_OK){online_host_refresh();error=dc_net_room(mode,pin,&b,dc_net_exchange);}   /* (TamaNest: online_host_refresh) */
-    wifi_off();
-#ifdef ESP_PLATFORM
-    dc_net_return();
-    ESP_LOGW(TAG,"[R85] %s, UI stack min %u",error?error:"battle confirmed",
-             (unsigned)uxTaskGetStackHighWaterMark(NULL));
-#endif
-    return error;
-}
+typedef struct {
+    Dmc *dmc;
+    const char *error;
+    char mode;
+    bool cancel,station,strip,colour;
+} NetJob;
+static bool net_choose(NetJob *j,char pin[7],bool resume);
+static void net_finish(NetJob *j);
+
 static void dc_net_menu(Dmc *d)
 {
     DmcPins port=dmc_pins(d);
     if(!dc_net_port(port))return;
     char pin[7]={0};
-    if(!dc_net_choose(pin,port.service))return;
-    wifi_creds_load();
-    wifi_txt_import();
-    const char *error="SET WI-FI FIRST";
-    if(s_wifi_ssid[0])error="NOT READY";
-    if(s_wifi_ssid[0] && dmc_online_checkpoint(d,false)){
-        error=dc_net_connect(d,port.service,pin);
-        if(error && !dmc_online_checkpoint(d,true))error="RESTORE FAILED";
+    NetJob j={.dmc=d,.mode=port.service};
+    if(net_choose(&j,pin,false)){
+        DcBattle b={.guest=d,.mode=port.service};
+        if(!dmc_online_checkpoint(d,false))j.error="NOT READY";
+        else{
+            j.error=dc_net_room(port.service,pin,&b,dc_net_exchange);
+            if(j.error && !dmc_online_checkpoint(d,true))j.error="RESTORE FAILED";
+        }
     }
-    if(error){
-        dc_net_card("ONLINE   C BACK","ERROR",error);
+    net_finish(&j);
+    if(j.error){
+        dc_net_card("ONLINE   C BACK","ERROR",j.error);
         int64_t until=esp_timer_get_time()+20000000;
         while(esp_timer_get_time()<until && !keys_poll() && !s_power_req)vTaskDelay(pdMS_TO_TICKS(10)?pdMS_TO_TICKS(10):1);
     }

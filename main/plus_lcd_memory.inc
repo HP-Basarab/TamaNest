@@ -8,7 +8,7 @@ static bool colour_move(uint32_t caps)
 {
     Emu *old=s_emu;
 #ifdef TN_ID_TASK
-    if(!s_date_plus && !id_kind && !(old && old->dev.nfc_pn512))return false;
+    if(!s_date_plus && !id_kind && !(old && (old->dev.nfc_pn512 || tc_is_mix(old))))return false;
 #else
     if(!s_date_plus)return false;
 #endif
@@ -42,7 +42,10 @@ static void colour_reserve(void)
     // (TamaNest 2027-01-01) TLS runs on the colour task (plus_dispatch). lwIP makes that task's socket semaphore
     // (84 + 2 x 12 bytes) on its first socket call and keeps it until the task ends: make it now, while the guest
     // still fills the internal block, or it lands in the space the guest leaves and the guest cannot move back.
-    if(esp_ptr_internal(s_emu)){plus_dispatch(colour_net_prepare,NULL);plus_sync();}
+    if(esp_ptr_internal(s_emu)){
+        if(xTaskGetCurrentTaskHandle()==s_emu_task_h)wifi_task_prepare();   /* (R102+: net_prepare runs on it) */
+        else{plus_dispatch(colour_net_prepare,NULL);plus_sync();}
+    }
     if(esp_ptr_internal(s_emu))
         colour_external=colour_move(MALLOC_CAP_SPIRAM);
     ESP_LOGW(TAG,"[R91] before Wi-Fi: moved=%d internal=%u largest=%u external=%u",
