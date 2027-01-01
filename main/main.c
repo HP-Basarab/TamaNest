@@ -34,6 +34,7 @@
 #include "t18_nest_link.h"
 #include "t18_wifi.h"                      /* (Rurounik R98-R100) ON / Meets online */
 #include "mix_now.h"
+#include "mix_wifi.h"
 #include "tn4u_ble.h"                       /* (Rurounik: 4U/4U+ NFC over Bluetooth, BUMP) */
 #include "irlink.h"                         /* (2026-12-20: infrared between boards over ESP-NOW) */
 #include <strings.h>
@@ -82,7 +83,7 @@ static uint32_t id_rv,id_ctx;
 static uint8_t id_kind;
 static char id_offer;
 extern bool irl_id_idle(void);
-typedef struct { bool touch,down; int64_t a; } PlusInput;
+typedef struct { bool touch,down; int64_t a,warm; } PlusInput;
 static void on_menu(void *arg);
 static bool plus_poll(PlusInput *input,int64_t now,bool allowed);
 static void plus_service(void);
@@ -1517,8 +1518,10 @@ static uint16_t (*s_gram)[GRAM_W];
 static bool s_show_all;
 
 /* The menu's virtual LCD sent straight to the panel (while a game owns the screen), 8 panel rows at a time. */
+#include "t18_pad.h"
 static void vlcd_panel_present(const uint16_t *pal, const uint16_t *grid)
 {
+    if(on_pad_mask && on_pad_blit(pal,grid))return;
     for (int Y = 0; Y < SCR_H; Y += 12) {
         uint16_t *o = s_strip;
         for (int yy = Y; yy < Y + 12; yy++) {
@@ -7215,6 +7218,13 @@ static void ezgrow_stop(void);
 #include "mix_minute.h"
 #include "mix_sleep_session.inc"
 
+static char mix_online_offer(void)
+{
+    if(!mix_pet || s_time_warp!=1 || !s_emu)return 0;
+    char a=mix_wifi_activity(s_emu);
+    return a && mix_now_can_switch(a=='s')?a:0;
+}
+
 static void emu_task(void *arg)
 {
     while (s_emu_hold && s_emu_running) vTaskDelay(1);   /* (game_start: until the screen is ready) */
@@ -7283,6 +7293,7 @@ static void emu_task(void *arg)
             }
             mix_now_service(uart,!mix_loan_pending,now);
             tc_mix_reply_pending=uart && mix_now_reply_pending();
+            __atomic_store_n(&plus_offer,uart && mix_online_offer()!=0,__ATOMIC_RELEASE);
             mix_poll=now+1500;
             if (!uart && !mix_now_busy() && mix_guard) {
                 mix_now_shutdown();
@@ -7570,6 +7581,11 @@ static void emu_task(void *arg)
                 // (Rurounik) the online exchange already serviced RTC ticks during the link.
                 // Do not replay time spent waiting for Wi-Fi or the other user.
                 last=esp_timer_get_time();owed=0;irl_defer=0;plus_reanchor=false;
+                if(mix){
+                    mix_keys=0;mix_key_until=mix_boost_end=0;
+                    mix_note=(StableNote){0};
+                    mix_poll=last;
+                }
                 memset(&r02_gate,0,sizeof r02_gate);r02_colour_area=0;
             }
             s_emu_job=NULL;s_emu_job_done=true;
@@ -8183,15 +8199,16 @@ static void t18_emu_task(void *arg)
                 int64_t s0_ = esp_timer_get_time();
                 if (dg_last && s0_ - dg_last > dg_gap) dg_gap = s0_ - dg_last;   /* (2026-12-03 diagnostics) */
                 t18link_service();                          /* phone BLE or automatic native UART bridge */
-                /* (Rurounik R98) ON / Meets online: only the touch hint is sampled here; the ROM is checked again at entry */
-                if(!t18link_on()){
-                    if(offer_due)__atomic_store_n(&plus_offer,false,__ATOMIC_RELEASE);
-                    offer_due=0;
-                }else if(s0_>=offer_due){
-                    __atomic_store_n(&plus_offer,t18link_wifi_ready(),__ATOMIC_RELEASE);
+                /* Only the touch hint is sampled. Recheck the live ROM at entry. */
+                if(s0_>=offer_due){
+                    bool offer=t18link_wifi_ready();
+                    // Ask while the game presenter is running, as for M!X.
+                    if(offer)(void)t18_peer_dma_ready();
+                    __atomic_store_n(&plus_offer,offer,__ATOMIC_RELEASE);
                     offer_due=s0_+16000;
                 }
-                if (peer_strip_request && !t18link_on()) t18_peer_strip(false);
+                if (peer_strip_request && !t18link_on() &&
+                    !__atomic_load_n(&plus_offer,__ATOMIC_ACQUIRE)) t18_peer_strip(false);
                 if (peer_lock != t18link_peer_active()) {
                     peer_lock=t18link_peer_active();
                     s_t18_link_audio=peer_lock;
@@ -8355,7 +8372,7 @@ static void t18_emu_task(void *arg)
 #if TL_DEVLOG
                 if (!s_t18_scr_on) s_ob_step += esp_timer_get_time() - s0_;
 #endif
-                if (esp_timer_get_time() - now > 20000) break;  /* yield at least every 20 ms */
+                if (s_emu_job || esp_timer_get_time() - now > 20000) break;  /* yield at least every 20 ms */
             }
             st_busy += esp_timer_get_time() - now;
             ad_busy += esp_timer_get_time() - now;
@@ -8405,7 +8422,7 @@ static void t18_emu_task(void *arg)
             if (s_btn_mask) key_t = tn;                /* (not while keys are used: up to 28 ms per look) */
             /* (2026-12-15) only when the board has room (game under ~80% of its time lately), so the look's time is caught
              * up without falling behind - busy On scenes dipped to x0.85-0.94 */
-            if (tn - pet_t > (pet_look_often(tn) ? 1000000 : 30000000) && owed < 2000000 && tn - key_t > 2000000 && s_t18_busy < 205) {
+            if (tn - pet_t > (pet_look_often(tn) ? 1000000 : 30000000) && owed < 2000000 && tn - key_t > 2000000 && s_t18_busy < 205 && !s_emu_job && !peer_lock) {
                 pet_t = tn; pet_grab_t18(false); pet_why_log(tn);
             }   }
             /* pet picture (2026-12-14): a look every second until there is a good picture, then every 30 s (the newest one is
@@ -10009,8 +10026,8 @@ static void game_loop_run(void)
             if ((s_keys & 4) && !(tn4u_last_keys & 4) && tn4u_ble_busy()) tn4u_ble_cancel();
             tn4u_last_keys = s_keys;
         }
-        if((s_t18 || (s_emu && !s_cls && (s_emu->dev.nfc_pn512 || s_date_plus || (id_kind && (s_bar_game==3 || s_bar_game==2))))) &&
-           plus_poll(&online_plus,now,!scr_off && !qm_hold && !c_block)){   /* (Rurounik R86-R100) */
+        if((s_t18 || (s_emu && !s_cls && (s_emu->dev.nfc_pn512 || mix_pet || s_date_plus || (id_kind && (s_bar_game==3 || s_bar_game==2))))) &&
+           plus_poll(&online_plus,now,!scr_off && !qm_hold && !c_block)){   /* (Rurounik R86-R103) */
             qm_hold=s_keys;
             continue;
         }
@@ -10125,11 +10142,20 @@ static void game_loop_run(void)
                  * once the game offers ONLINE for 1.5 s the menu opens by itself (HOST); 20 s after the room, out */
                 static const struct { int t; uint8_t m; } K[] = { {7000,2},{10000,1},{11000,1},{12000,1},{13000,1},{14000,1},
                                                                   {15000,2},{16500,2} };
-                static int64_t offer_t, done_t; static bool opened;
-                if (ms < 1000) { offer_t = done_t = 0; opened = false; s_net_auto_done = false; }
+                /* a retry (no offer 8 s after the route): C x4 back to the home screen, then icon 5 and TMGC+COLOR again */
+                static const struct { int t; uint8_t m; } R[] = { {0,4},{700,4},{1400,4},{2100,4},{4000,1},{5000,1},{6000,1},
+                                                                  {7000,1},{8000,1},{9000,2},{10500,2} };
+                static int64_t offer_t, done_t, retry_t; static bool opened; static int tries;
+                if (ms < 1000) { offer_t = done_t = 0; retry_t = 0; tries = 0; opened = false; s_net_auto_done = false; }
                 uint8_t m = 0;
                 for (unsigned i = 0; i < sizeof K / sizeof K[0]; i++) if (ms >= K[i].t && ms < K[i].t + 200) m = K[i].m;
-                if (!opened && ms < 17000) s_btn_mask = m;   /* (after the script, real key presses reach the game) */
+                const bool offer0 = __atomic_load_n(&plus_offer, __ATOMIC_ACQUIRE);
+                if (!opened && !offer0 && tries < 4 && ms > (retry_t ? retry_t + 19000 : 25000)) {
+                    retry_t = ms; tries++; ESP_LOGW(TAG, "ONLINETEST: no offer yet - walking the route again (%d)", tries);
+                }
+                if (retry_t) for (unsigned i = 0; i < sizeof R / sizeof R[0]; i++)
+                    if (ms - retry_t >= R[i].t && ms - retry_t < R[i].t + 200) m = R[i].m;
+                if (!opened && (ms < 17000 || (retry_t && ms - retry_t < 11000))) s_btn_mask = m;   /* (else real keys reach the game) */
                 const bool offer = __atomic_load_n(&plus_offer, __ATOMIC_ACQUIRE);
                 if (offer && !offer_t) { offer_t = ms; ESP_LOGW(TAG, "ONLINETEST: the game offers ONLINE at %lld ms", (long long)ms); }
                 if (offer && !opened && ms - offer_t >= 1500) { opened = true; s_net_auto = 'H'; s_net_auto_open = true; }
@@ -14463,7 +14489,7 @@ static bool emu_call_here(void (*fn)(void *), void *arg)
     if (!s_emu_task_alive) { fn(arg); return true; }
     s_emu_parked = false; s_emu_unpark = false;
     s_emu_job_done = false; s_emu_job_arg = NULL; s_emu_job = emu_park_job;
-    for (int i = 0; i < 400 && !s_emu_parked && !s_emu_job_done; i++) { if (s_emu_task_h) xTaskNotifyGive(s_emu_task_h); vTaskDelay(pdMS_TO_TICKS(10)); }
+    for (int i = 0; i < 400 && !s_emu_parked && !s_emu_job_done; i++) { if (s_emu_task_h) xTaskNotifyGive(s_emu_task_h); vTaskDelay(i<16 ? 1 : pdMS_TO_TICKS(10)); }
     if (!s_emu_parked) { s_emu_unpark = true; s_emu_job = NULL; ESP_LOGW(TAG, "The emulator did not pause"); return false; }
     fn(arg);
     s_emu_unpark = true;
@@ -17382,7 +17408,10 @@ static void online_host_refresh(void)              /* Wi-Fi is connected: look a
             ESP_LOGI(TAG, "Online server: %s (from the website)", h);
         }
         nvs_commit(nvs);
-    } else ESP_LOGI(TAG, "Online server: website not reached (%s), using %s", esp_err_to_name(e), s_online_host);
+    } else {
+        if (e == ESP_ERR_NOT_FOUND) { nvs_set_u32(nvs, "day", day); nvs_commit(nvs); }   /* (no online.json: an answer too) */
+        ESP_LOGI(TAG, "Online server: website not reached (%s), using %s", esp_err_to_name(e), s_online_host);
+    }
     nvs_close(nvs);
 }
 static void wifi_creds_save(void)
@@ -17626,13 +17655,12 @@ static void net_ui_end(void)
 /* Touch (only on the keyboard screen; the touch chip is otherwise held in reset to save power). Panel
  * coordinates; BUTTONS BOTTOM turns the picture 180 degrees in the panel itself, so the touch point is turned too. */
 static lv_indev_t *s_touch;
-static void touch_enable(bool on)
+static void touch_ready(bool on)
 {
 #if CONFIG_TAMANEST_BOARD_LCD154
     if (!s_touch_game) { (void)on; return; }        /* (1.54: touch chip stays in reset, keys only - except for a game
                                                     * with on-screen buttons, Yasashii, owner 2026-12-07) */
 #endif
-    if (on) { gpio_set_level(BSP_LCD_TOUCH_RST, 1); vTaskDelay(pdMS_TO_TICKS(120)); }   /* chip starts up */
     s_touch_fresh = on;                            /* (2026-12-28) the last reading may be a stale press: wait for a release */
     bsp_display_lock(-1);
     s_touch = bsp_display_get_input_dev();
@@ -17640,6 +17668,14 @@ static void touch_enable(bool on)
     bsp_display_unlock();
     if (!on) gpio_set_level(BSP_LCD_TOUCH_RST, 0);
     ESP_LOGI(TAG, "Touch %s%s", on ? "on" : "off", s_touch ? "" : " (no input device)");
+}
+static void touch_enable(bool on)
+{
+#if CONFIG_TAMANEST_BOARD_LCD154
+    if (!s_touch_game) return;
+#endif
+    if (on) { gpio_set_level(BSP_LCD_TOUCH_RST, 1); vTaskDelay(pdMS_TO_TICKS(120)); }
+    touch_ready(on);
 }
 static bool touch_panel(int *px, int *py)          /* pressed? and where, in panel pixels (as the picture is turned) */
 {
@@ -18044,6 +18080,8 @@ static void update_online(const char *now)
     char url[200], *txt = heap_caps_malloc(2048, MALLOC_CAP_SPIRAM);
     snprintf(url, sizeof url, "%s/manifest.json", s_upd_url);
     esp_err_t e = txt ? net_get_text(url, txt, 2048) : ESP_ERR_NO_MEM;
+    if (e == ESP_OK) online_host_refresh();   /* (2027-01-01) the online relay's address: here, with no game running (in a
+                                               * room its one-time pieces landed where the game has to move back) */
     if (e != ESP_OK && txt && !s_emu_lent) { ESP_LOGW(TAG, "Update check failed without the lent memory - lending and trying again"); emu_lend(); e = net_get_text(url, txt, 2048); }
     if (e == ESP_OK) {
         const char *p = strstr(txt, "\"version\"");
@@ -19176,8 +19214,12 @@ static void settings_menu(void)
 
 #pragma GCC pop_options
 #include "dmc_session.inc"
-#include "plus_online.inc"   /* (Rurounik R86-R100) online play for the Tamagotchis */
-#include "t18_online.inc"    /* (Rurounik R98-R100) ON / Meets online */
+// Keep cold connection menus compact. The UART and CPU run in their own units. (Rurounik R103)
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#include "plus_online.inc"   /* (Rurounik R86-R103) online play for the Tamagotchis */
+#include "t18_online.inc"    /* (Rurounik R98-R103) ON / Meets online */
+#pragma GCC pop_options
 #if TL_DIGIVICE
 #include "digivice_host.h"
 #include "digivice_session.inc"   /* (Rurounik R71-R78) */
